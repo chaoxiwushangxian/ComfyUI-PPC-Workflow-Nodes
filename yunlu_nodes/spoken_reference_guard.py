@@ -1,0 +1,122 @@
+"""Check one decoded shot against actual reference images before segment encoding."""
+import json
+import re
+import torch
+import torch.nn.functional as F
+
+# This node is for spoken shots. The existing visual-only path owns silent shots.
+# Explicit editorial directions are resolved from the user's shot, before prompt augmentation.
+SLOT = re.compile(r"(?:<Picture\s*|(?:图片|参考图|图)\s*)(\d+)", re.I)
+FRAME = re.compile(r"首帧|尾帧|定格画面|作为.{0,6}(?:场景|镜头)|当作.{0,6}(?:场景|镜头)|(?:first|last|key)[ -]?frame|as (?:the |a )?(?:shot|scene)", re.I)
+SHOW = re.compile(r"(?:展示|显示|呈现|插入|切至|切到)(?:这张|该|那张)?(?:原图|照片|图\s*\d+)|(?:display|show|insert|cut to|hold) (?:the |a )?(?:source|original|reference) (?:picture|photo|image)", re.I)
+PHOTO = re.compile(r"参考图|照片|原图|reference (?:picture|photo|image)|source (?:photo|image)|<Picture\s*\d+>", re.I)
+NEGATIVE = re.compile(r"不要|禁止|不得|不可|不能|do not|must not|never|without",re.I)
+
+
+def permitted_slots(source, seg):
+    source = re.sub(r"<d>.*?</d>", "", source, flags=re.I|re.S)
+    if seg.get("first_frame_enabled") is True or seg.get("last_frame_enabled") is True:
+        return None
+    parts = list(re.finditer(r"(?im)^\s*\[Shot\s+(\d+)\]",source))
+    if parts:
+        n = seg.get("shot")
+        if not isinstance(n,int):
+            raise ValueError("Cannot resolve authored shot index")
+        i = next((i for i,m in enumerate(parts) if int(m[1])==n+1), None)
+        if i is None:
+            raise ValueError("Missing authored shot for reference permission")
+        section = source[parts[i].end():parts[i+1].start() if i+1<len(parts) else len(source)]
+        # The project-wide brief can explicitly request a reference photo throughout.
+        header = source[:parts[0].start()]
+        global_rules = [line for line in header.splitlines() if re.search(r"全片|每一镜|每个镜头|every shot|throughout",line,re.I)]
+        source = section + "\n" + "\n".join(global_rules)
+    allowed=set()
+    for line in re.split(r"[。！？;；\n]|(?<=[.!?])\s+",source):
+        if NEGATIVE.search(line):
+            continue
+        if SHOW.search(line) or (FRAME.search(line) and (SLOT.search(line) or PHOTO.search(line))):
+            numbers = SLOT.findall(line)
+            if not numbers:
+                return None
+            allowed.update(map(int,numbers))
+    return allowed
+
+def probe(images):
+    return F.interpolate(images.permute(0,3,1,2)[:, :3],size=(48,32),mode="area").float().cpu()
+
+
+def thumbnails(reference, aspect):
+    x = reference[:1]
+    h,w = x.shape[1:3]
+    refs = [probe(x)]
+    if w / h > aspect:
+        width = max(1,round(h*aspect))
+        left = (w-width)//2
+        refs.append(probe(x[:,:,left:left+width]))
+    else:
+        height = max(1,round(w/aspect))
+        top = (h-height)//2
+        refs.append(probe(x[:,top:top+height]))
+    return torch.cat(refs)
+
+
+def matched_frames(frames, refs):
+    hits = torch.zeros(len(frames),dtype=torch.bool)
+    for ref in refs:
+        # Uniform backgrounds cannot establish identity of a photograph.
+        detail = ref-ref.mean(dim=(1,2),keepdim=True)
+        if float(detail.square().mean()) < .004:
+            continue
+        centered = frames-frames.mean(dim=(2,3),keepdim=True)
+        corr = (centered*detail).mean(dim=(1,2,3))/(centered.square().mean(dim=(1,2,3))*detail.square().mean()).clamp_min(1e-12).sqrt()
+        hits |= ((frames-ref).abs().mean(dim=(1,2,3)) < .08) & (corr > .78)
+    return hits
+
+
+class PPCSpokenReferenceFrameGuard:
+    CATEGORY="PPC/Shot isolation"
+    FUNCTION="apply"
+    RETURN_TYPES=("IMAGE","INT")
+    RETURN_NAMES=("images","replaced_frames")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),
+                "authored_shot":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0})},
+                "optional":{f"ref_{i}":("IMAGE",) for i in range(1,10)}}
+
+    def apply(self, images, segment_json, authored_shot, fps, **references):
+        seg=json.loads(segment_json)
+        if seg.get("visual_only") is True or not (seg.get("speaker_units") or seg.get("text")):
+            return images,0
+        if not authored_shot.strip():
+            raise ValueError("The original shot directions are required for photographic reference checking")
+        allowed = permitted_slots(authored_shot,seg)
+        if allowed is None:
+            return images,0
+        refs=[]
+        for port,r in references.items():
+            local_slot=int(port.split("_")[1])
+            slot=seg.get(f"route_slot_{local_slot}",seg.get(f"slot_{local_slot}",local_slot))
+            if slot not in allowed and isinstance(r,torch.Tensor) and r.ndim==4 and r.numel()>0:
+                refs.append(r)
+        if not refs or len(images)<2:
+            return images,0
+        small=torch.cat([probe(images[i:i+16]) for i in range(0,len(images),16)])
+        bank=torch.cat([thumbnails(r,images.shape[2]/images.shape[1]) for r in refs])
+        hits=matched_frames(small,bank)
+        if not hits.any():
+            return images,0
+        bad=torch.where(hits)[0].tolist()
+        # A short static photographic leader followed by a definite cut can be replaced in place.
+        # A match in the body, at the end, or during continuous motion requires a new render.
+        n=len(bad)
+        if (bad!=list(range(n)) or n>round(fps*.25) or n+2>=len(images)
+            or float((small[n]-small[n-1]).abs().mean())<.12
+            or (n>1 and float((small[1:n]-small[:n-1]).abs().mean(dim=(1,2,3)).max())>.04)):
+            raise ValueError("Source photograph match outside a short static shot opening; review authored shot or regenerate")
+        # Only the suspect image slots change; subsequent mouth positions stay at their original times.
+        return torch.cat((images[n:n+1].expand(n,-1,-1,-1),images[n:])),n
+
+
+NODE_CLASS_MAPPINGS={"PPCSpokenReferenceFrameGuard":PPCSpokenReferenceFrameGuard}

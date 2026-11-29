@@ -208,3 +208,9 @@ NODE_CLASS_MAPPINGS = {
     "PPCShotVoiceVisualScopeV2": PPCShotVoiceVisualScopeV2,
     "PPCShotLocalPromptV1": PPCShotLocalPromptV1,
 }
+
+from .fixed_workflow_ops import NODE_CLASS_MAPPINGS as FIXED_WORKFLOW_OPS
+
+if NODE_CLASS_MAPPINGS.keys() & FIXED_WORKFLOW_OPS.keys():
+    raise RuntimeError("Duplicate shot isolation node class")
+NODE_CLASS_MAPPINGS.update(FIXED_WORKFLOW_OPS)

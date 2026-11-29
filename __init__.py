@@ -15,6 +15,7 @@ from .yunlu_nodes import (
     reference_tools,
     same_take_plan,
     shot_isolation,
+    visual_opening_guard,
     wenxi_dialogue_guard,
     wenxi_product_reference,
 )
@@ -26,6 +27,7 @@ for group in (
     ppc_workflow_nodes,
     reference_tools,
     shot_isolation,
+    visual_opening_guard,
     same_take_plan,
     h3_pause_guard,
     wenxi_dialogue_guard,

@@ -4,7 +4,7 @@
 
 ## 安装
 
-把整个仓库放在 `ComfyUI/custom_nodes/ComfyUI-Wenxi-Product-Reference/`，确保该目录直接包含 `__init__.py`。节点只用 Python 标准库。下次启动 ComfyUI 后，在 `Wenxi` 分类中搜索「文系商品参考图」。在托管环境中，运行工作流的实例也需要安装节点。
+把整个仓库放在 `ComfyUI/custom_nodes/ComfyUI-PPC-Workflow-Nodes/`，确保该目录直接包含 `__init__.py`。节点只用 Python 标准库。下次启动 ComfyUI 后，在 `Wenxi` 分类中搜索「文系商品参考图」。在托管环境中，运行工作流的实例也需要安装节点。
 
 ## 接线
 

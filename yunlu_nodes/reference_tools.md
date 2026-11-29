@@ -10,7 +10,7 @@
 
 ## 本地安装
 
-把仓库克隆或解压到 `ComfyUI/custom_nodes/ComfyUI-Yunlu-Reference-Tools`，再启动 ComfyUI。使用 ComfyUI 自带的 PyTorch 环境。云端托管环境需由平台加载对应节点。
+把仓库克隆或解压到 `ComfyUI/custom_nodes/ComfyUI-PPC-Workflow-Nodes`，再启动 ComfyUI。使用 ComfyUI 自带的 PyTorch 环境。云端托管环境需由平台加载对应节点。
 
 ## 路由节点接线
 

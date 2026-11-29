@@ -13,10 +13,30 @@ PHOTO = re.compile(r"参考图|照片|原图|reference (?:picture|photo|image)|s
 NEGATIVE = re.compile(r"不要|禁止|不得|不可|不能|do not|must not|never|without",re.I)
 
 
+OPENING = re.compile(r"首帧|first[ -]?frame", re.I)
+ENDING = re.compile(r"尾帧|last[ -]?frame", re.I)
+
+
+def edge_clauses(line):
+    """Keep each numbered reference with its own boundary in a combined direction."""
+    if NEGATIVE.search(line) or not (OPENING.search(line) and ENDING.search(line) and len(set(SLOT.findall(line))) > 1):
+        return [line]
+    clauses = re.split(r"[,，、]|以及|并且|并将|而将|和|\band\b", line, flags=re.I)
+    mapped = [clause for clause in clauses if OPENING.search(clause) or ENDING.search(clause)]
+    if (len(mapped) < 2
+        or any(not SLOT.search(clause) or (OPENING.search(clause) and ENDING.search(clause))
+               for clause in mapped)
+        or any(SLOT.search(clause) for clause in clauses if clause not in mapped)):
+        raise ValueError("Specify each reference picture and its first or last frame in a separate clause")
+    return mapped
+
+
 def permitted_slots(source, seg):
     source = re.sub(r"<d>.*?</d>", "", source, flags=re.I|re.S)
-    if seg.get("first_frame_enabled") is True or seg.get("last_frame_enabled") is True:
-        return None
+    permits = {"shot": set(), "opening": set(), "ending": set()}
+    for flag, edge, key in (("first_frame_enabled","opening","first_frame_slot"),("last_frame_enabled","ending","last_frame_slot")):
+        if seg.get(flag) is True:
+            permits[edge].add(seg.get(key) or 0)
     parts = list(re.finditer(r"(?im)^\s*\[Shot\s+(\d+)\]",source))
     if parts:
         n = seg.get("shot")
@@ -30,16 +50,22 @@ def permitted_slots(source, seg):
         header = source[:parts[0].start()]
         global_rules = [line for line in header.splitlines() if re.search(r"全片|每一镜|每个镜头|every shot|throughout",line,re.I)]
         source = section + "\n" + "\n".join(global_rules)
-    allowed=set()
-    for line in re.split(r"[。！？;；\n]|(?<=[.!?])\s+",source):
+    sentences = re.split(r"[。！？;；\n]|(?<=[.!?])\s+", source)
+    for line in (clause for sentence in sentences for clause in edge_clauses(sentence)):
         if NEGATIVE.search(line):
             continue
         if SHOW.search(line) or (FRAME.search(line) and (SLOT.search(line) or PHOTO.search(line))):
             numbers = SLOT.findall(line)
-            if not numbers:
-                return None
-            allowed.update(map(int,numbers))
-    return allowed
+            slots = set(map(int,numbers)) or {0}
+            first = OPENING.search(line)
+            last = ENDING.search(line)
+            if first:
+                permits["opening"].update(slots)
+            if last:
+                permits["ending"].update(slots)
+            if not first and not last:
+                permits["shot"].update(slots)
+    return permits
 
 def probe(images):
     return F.interpolate(images.permute(0,3,1,2)[:, :3],size=(48,32),mode="area").float().cpu()
@@ -92,19 +118,29 @@ class PPCSpokenReferenceFrameGuard:
         if not authored_shot.strip():
             raise ValueError("The original shot directions are required for photographic reference checking")
         allowed = permitted_slots(authored_shot,seg)
-        if allowed is None:
-            return images,0
         refs=[]
         for port,r in references.items():
             local_slot=int(port.split("_")[1])
             slot=seg.get(f"route_slot_{local_slot}",seg.get(f"slot_{local_slot}",local_slot))
-            if slot not in allowed and isinstance(r,torch.Tensor) and r.ndim==4 and r.numel()>0:
-                refs.append(r)
+            if {0,slot} & allowed["shot"]:
+                continue
+            if isinstance(r,torch.Tensor) and r.ndim==4 and r.numel()>0:
+                refs.append((slot,r))
         if not refs or len(images)<2:
             return images,0
         small=torch.cat([probe(images[i:i+16]) for i in range(0,len(images),16)])
-        bank=torch.cat([thumbnails(r,images.shape[2]/images.shape[1]) for r in refs])
-        hits=matched_frames(small,bank)
+        hits=torch.zeros(len(small),dtype=torch.bool)
+        for slot,ref in refs:
+            current=matched_frames(small,thumbnails(ref,images.shape[2]/images.shape[1]))
+            # A licensed opening photograph does not license its return later in the shot.
+            for edge, indices in (("opening",range(len(current))),("ending",range(len(current)-1,-1,-1))):
+                if not ({0,slot} & allowed[edge]):
+                    continue
+                for index in indices:
+                    if not current[index]:
+                        break
+                    current[index]=False
+            hits |= current
         if not hits.any():
             return images,0
         bad=torch.where(hits)[0].tolist()

@@ -22,6 +22,24 @@ def sections(text):
 def clauses(text):
     return re.split(r"[\n。；;]|(?<=[.!?])\s+",text)
 
+SCENE_CATALOG = re.compile(r"^(?:\s*\**)(?:场景设定|场景清单|scene settings|location list)\**\s*[:：]",re.I)
+def scope_scene_catalog(text, mapping):
+    lines=[]
+    for line in text.splitlines(keepends=True):
+        if SCENE_CATALOG.match(line):
+            entries=re.split(r"(?=[①②③④⑤⑥⑦⑧⑨])",line)
+            if len(entries)>2:
+                selected=[e.strip().rstrip("；;。") for e in entries[1:]
+                          if not TAG.search(e) or any(int(t[1]) in mapping for t in TAG.finditer(e))]
+                prefix=SCENE_CATALOG.match(line)[0]
+                # Retain general constraints that follow the enumeration.
+                tail=re.search(r"(?<=[。.!])(?:场景内不得|所有场景|全片禁止|For all scenes).*$",line,re.I)
+                extra=tail[0].strip() if tail else ""
+                if extra:selected=[item.replace(extra.rstrip("。"),"").rstrip("。") for item in selected]
+                line=prefix+"；".join(selected)+"。"+extra+("\n" if line.endswith("\n") else "")
+        lines.append(line)
+    return "".join(lines)
+
 def route(plan_text,source,meta_text,inventory):
     plan=json.loads(plan_text); meta=json.loads(meta_text)
     header,shots=sections(source)
@@ -83,6 +101,7 @@ def route(plan_text,source,meta_text,inventory):
     p=plan.get('prompt','')
     chunks=re.split(r'(<d>.*?</d>)',p,flags=re.S)
     for k in range(0,len(chunks),2):
+        chunks[k]=scope_scene_catalog(chunks[k],mapping)
         chunks[k]=TAG.sub(lambda m:f'<Picture {mapping[int(m[1])] }>' if int(m[1]) in mapping else 'an unbound reference',chunks[k])
     plan['prompt']=''.join(chunks)
     if background:

@@ -17,6 +17,7 @@ from .yunlu_nodes import (
     shot_isolation,
     visual_opening_guard,
     spoken_reference_guard,
+    explicit_empty_scene,
     wenxi_dialogue_guard,
     wenxi_product_reference,
 )
@@ -30,6 +31,7 @@ for group in (
     shot_isolation,
     visual_opening_guard,
     spoken_reference_guard,
+    explicit_empty_scene,
     same_take_plan,
     h3_pause_guard,
     wenxi_dialogue_guard,

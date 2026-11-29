@@ -7,6 +7,35 @@ _ROOT = Path(__file__).resolve().parent
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
-from ppc_workflow_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
+import ppc_workflow_nodes
+
+from .yunlu_nodes import (
+    h3_pause_guard,
+    product_refmod,
+    reference_tools,
+    same_take_plan,
+    shot_isolation,
+    wenxi_dialogue_guard,
+    wenxi_product_reference,
+)
+
+NODE_CLASS_MAPPINGS = {}
+NODE_DISPLAY_NAME_MAPPINGS = {}
+
+for group in (
+    ppc_workflow_nodes,
+    reference_tools,
+    shot_isolation,
+    same_take_plan,
+    h3_pause_guard,
+    wenxi_dialogue_guard,
+    wenxi_product_reference,
+    product_refmod,
+):
+    duplicates = NODE_CLASS_MAPPINGS.keys() & group.NODE_CLASS_MAPPINGS.keys()
+    if duplicates:
+        raise RuntimeError(f"Duplicate ComfyUI node IDs in {group.__name__}: {sorted(duplicates)}")
+    NODE_CLASS_MAPPINGS.update(group.NODE_CLASS_MAPPINGS)
+    NODE_DISPLAY_NAME_MAPPINGS.update(getattr(group, "NODE_DISPLAY_NAME_MAPPINGS", {}))
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]

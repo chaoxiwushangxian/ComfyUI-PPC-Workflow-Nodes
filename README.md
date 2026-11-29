@@ -1,4 +1,21 @@
-# PPC Workflow Nodes
+# Yunlu ComfyUI Workflow Nodes
+
+Install this repository as one folder under ComfyUI/custom_nodes and restart ComfyUI. Use the host ComfyUI Python environment. When migrating, remove the standalone copies from custom_nodes to avoid duplicate node registrations.
+
+| Node group | Documentation |
+| --- | --- |
+| PPC workflow and fixed-function nodes | [PPC workflow](#ppc-workflow-nodes) |
+| Image and voice reference routing | [Node guide](yunlu_nodes/reference_tools.md) |
+| Shot isolation | [Node guide](yunlu_nodes/shot_isolation.md) |
+| Same-take planning | [Node guide](yunlu_nodes/same_take_plan.md) |
+| H3 pause guard | [Node guide](yunlu_nodes/h3_pause_guard.md) |
+| Wenxi dialogue guard | [Node guide](yunlu_nodes/wenxi_dialogue_guard.md) |
+| Wenxi product reference | [Node guide](yunlu_nodes/wenxi_product_reference.md) |
+| Product RefMod assets | [Node guide](yunlu_nodes/product_refmod.md) |
+
+The existing ComfyUI class IDs and display names are preserved. RunningHub must install and register the relevant classes in the target runtime before a workflow can use them.
+
+## PPC Workflow Nodes
 
 **PRE_RH_VALIDATION / PARTIAL / NOT DEPLOYABLE.** 211 classes replace 224 executor instances in the private 539-node workflow. No GPU inference has been run. RunningHub has not accepted this package. Importing these nodes is not a finished film render and is not RunningHub usability.
 

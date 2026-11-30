@@ -1,0 +1,39 @@
+"""Plan per-role audio reference visibility for a continuous H3 packed layout."""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class VoiceWindow:
+    start: int
+    stop: int
+    speaker: str | None
+
+
+def speaker_rows(segments, audio_times, windows, reference_roles):
+    """Return target row intervals and excluded reference key intervals.
+
+    The caller supplies the owners in actual packed reference order. Embedded
+    soundtracks require their own explicit classification before using this path.
+    Rows outside the target audio stream keep the native attention behavior.
+    """
+    segments = tuple(segments)
+    refs = [(lo, hi) for lo, hi, kind in segments if kind == "ref_audio"]
+    targets = [(lo, hi) for lo, hi, kind in segments if kind == "audio"]
+    if len(refs) != len(reference_roles) or set(reference_roles) != {"A", "B"} or len(refs) != 2:
+        raise ValueError("Expected exactly two identified standalone voice references")
+    if len(targets) != 1 or targets[0][1] - targets[0][0] != 2 * audio_times:
+        raise ValueError("Unexpected native target audio layout")
+    windows = tuple(windows)
+    cursor = 0
+    for w in windows:
+        if w.start != cursor or not cursor < w.stop <= audio_times or w.speaker not in ("A", "B", None):
+            raise ValueError("Invalid speaker timeline")
+        cursor = w.stop
+    if cursor != audio_times:
+        raise ValueError("Incomplete speaker timeline")
+    rows = []
+    for offset in (targets[0][0], targets[0][0] + audio_times):
+        for w in windows:
+            excluded = tuple(interval for owner, interval in zip(reference_roles, refs) if owner != w.speaker)
+            rows.append((offset + w.start, offset + w.stop, excluded))
+    return rows

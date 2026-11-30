@@ -1,0 +1,108 @@
+"""Build a native grouped-attention route for a verified H3 A/B layout."""
+from dataclasses import dataclass
+
+import torch
+from torch.nn.functional import scaled_dot_product_attention
+from .speaker_route import speaker_rows
+
+
+@dataclass(frozen=True)
+class PackedRange:
+    start: int
+    stop: int
+    scope: tuple[tuple[int, int], ...]
+
+
+def build_speaker_attention(layout, windows, ordered_reference_roles):
+    audio_times = layout.signature[-1]
+    blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles)
+    spans = []
+    matrix_end = layout.seq_len
+    cursor = 0
+    unrestricted = ()
+    for start, stop, excluded in blocked_rows:
+        if start > cursor:
+            spans.append(PackedRange(cursor, start, unrestricted))
+        spans.append(PackedRange(start, stop, excluded))
+        cursor = stop
+    if cursor < matrix_end:
+        spans.append(PackedRange(cursor, matrix_end, unrestricted))
+
+    route = SpeakerAttention(spans, layout)
+    for span in spans:
+        excluded = span.scope
+        route.queries.setdefault(excluded, []).append(span)
+        if excluded in route.allowed:
+            continue
+        allowed = []
+        cursor = 0
+        for lo, hi in excluded:
+            if cursor < lo:
+                allowed.append((cursor, lo))
+            cursor = hi
+        if cursor < matrix_end:
+            allowed.append((cursor, matrix_end))
+        route.allowed[excluded] = allowed
+    return route
+
+
+class SpeakerAttention:
+    def __init__(self, spans, layout):
+        self.ranges = spans
+        self.packed_signature = layout.signature, tuple(layout.segments)
+        self.queries = {}
+        self.allowed = {}
+        self.head_tile = 4
+        self.calls = 0
+
+    def __call__(self, _native, q, k, v, heads, *, mask=None, skip_reshape=False, kernel=None, **_):
+        if (mask is not None or not skip_reshape or q.ndim != 4 or q.shape != k.shape
+                or q.shape != v.shape or q.shape[1] != heads or q.shape[2] != self.ranges[-1].stop):
+            raise ValueError('Incompatible H3 attention tensors or pre-existing mask')
+        batch, _, rows, width = q.shape
+        out = q.new_empty((batch, rows, heads, width))
+        for head in range(0, heads, self.head_tile):
+            end = min(heads, head + self.head_tile)
+            for scope, queries in self.queries.items():
+                intervals = self.allowed[scope]
+                query = torch.cat([q[:, head:end, item.start:item.stop] for item in queries], dim=2)
+                keys = torch.cat([k[:, head:end, lo:hi] for lo, hi in intervals], dim=2)
+                values = torch.cat([v[:, head:end, lo:hi] for lo, hi in intervals], dim=2)
+                attended = (scaled_dot_product_attention(query, keys, values)
+                            if kernel is None else kernel(query, keys, values, end - head))
+                if attended.shape != query.shape:
+                    raise ValueError('The packed attention backend changed native head geometry')
+                cursor = 0
+                for item in queries:
+                    next_row = cursor + item.stop - item.start
+                    out[:, item.start:item.stop, head:end] = attended[:, :, cursor:next_row].transpose(1, 2)
+                    cursor = next_row
+        self.calls += 1
+        return out.flatten(2)
+
+    def run_block(self, arguments, callbacks, *, compatible_delegate=None):
+        before = self.calls
+        result = self._run_block(arguments, callbacks, compatible_delegate=compatible_delegate)
+        if self.calls == before:
+            raise RuntimeError("The active H3 attention implementation bypassed the voice route")
+        return result
+
+    def _run_block(self, arguments, callbacks, *, compatible_delegate=None):
+        options = arguments['transformer_options']
+        previous = options.get('optimized_attention_override')
+        if previous is not None and previous is not compatible_delegate:
+            raise ValueError('An existing model attention override needs explicit composition')
+        layout = arguments['layout']
+        if (layout.signature, tuple(layout.segments)) != self.packed_signature:
+            raise ValueError('The attention route was built for another packed layout')
+        override = self
+        if previous is not None:
+            def override(native, *args, **kwargs):
+                def evaluate(query, key, value, heads):
+                    return previous(native, query, key, value, heads, mask=None,
+                                    skip_reshape=True, skip_output_reshape=True,
+                                    transformer_options=options, _inside_attn_wrapper=True)
+                return self(native, *args, kernel=evaluate, **kwargs)
+        return callbacks['original_block']({
+            **arguments, 'transformer_options': {**options, 'optimized_attention_override': override},
+        })

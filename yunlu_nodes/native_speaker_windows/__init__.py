@@ -1,0 +1,85 @@
+import logging
+import re
+from bisect import bisect_left
+from fractions import Fraction
+
+from .speaker_route import VoiceWindow
+
+
+LINE = re.compile(r"^([AB]) alone speaks with <Audio ([12])> from ([0-9]+:[0-5][0-9](?:[.][0-9]+)?), finishes by ([0-9]+:[0-5][0-9](?:[.][0-9]+)?): <d>[^<>]+</d>", re.MULTILINE)
+
+
+def seconds(clock):
+    minutes, value = clock.split(":")
+    return int(minutes) * 60 + Fraction(value)
+
+
+def parse_turns(prompt):
+    matches = list(LINE.finditer(prompt))
+    # An untimed or partly timed script already has a native route. Only apply
+    # a hard reference window when every authored line has a known interval.
+    if not matches or len(matches) != prompt.count("<d>") or {m[1] for m in matches} != {"A", "B"}:
+        return None
+    turns = []
+    for role, slot, start, stop in (m.groups() for m in matches):
+        lo, hi = seconds(start), seconds(stop)
+        if slot != {"A": "1", "B": "2"}[role] or hi <= lo or (turns and lo < turns[-1][1]):
+            raise ValueError("Conflicting speaker, reference or time interval")
+        turns.append((lo, hi, role))
+    return turns
+
+
+def windows_for(turns, audio_times):
+    # Native H3 audio tokens span 0.6 frames at 24 fps.
+    centres = [Fraction(2 * i + 1, 80) for i in range(audio_times)]
+    cursor = 0
+    windows = []
+    for start, stop, role in turns:
+        lo, hi = bisect_left(centres, start), bisect_left(centres, stop)
+        if stop > Fraction(audio_times, 40) or lo >= hi:
+            raise ValueError("Voice window outside native H3 audio")
+        if cursor < lo:
+            windows.append(VoiceWindow(cursor, lo, None))
+        windows.append(VoiceWindow(lo, hi, role))
+        cursor = hi
+    if cursor < audio_times:
+        windows.append(VoiceWindow(cursor, audio_times, None))
+    return windows
+
+
+class PPCNativeSpeakerWindows:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",), "prompt": ("STRING", {"forceInput": True})}}
+
+    RETURN_TYPES = ("MODEL",)
+    FUNCTION = "apply"
+    CATEGORY = "PPC/H3"
+
+    def apply(self, model, prompt):
+        turns = parse_turns(prompt)
+        if turns is None:
+            logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
+            return (model,)
+        from .speaker_attention import build_speaker_attention
+
+        clone = model.clone()
+        routes = {}
+        def route_block(args, callbacks):
+            layout = args["layout"]
+            if sum(kind == "ref_audio" for _, _, kind in layout.segments) != 2:
+                raise ValueError("Expected the two-reference positive H3 branch")
+            key = layout.signature, tuple(layout.segments)
+            if key not in routes:
+                windows = windows_for(turns, layout.signature[-1])
+                routes[key] = build_speaker_attention(layout, windows, ("A", "B"))
+            return routes[key].run_block(args, callbacks)
+        existing = clone.model_options.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
+        for index in range(len(clone.get_model_object("diffusion_model").blocks)):
+            if ("double_block", index) in existing:
+                raise ValueError("Existing DiT block requires explicit composition")
+            clone.set_model_patch_replace(route_block, "dit", "double_block", index)
+        return (clone,)
+
+
+NODE_CLASS_MAPPINGS = {"PPCNativeSpeakerWindows": PPCNativeSpeakerWindows}

@@ -9,6 +9,7 @@ Install this repository as one folder under ComfyUI/custom_nodes and restart Com
 | Shot isolation | [Node guide](yunlu_nodes/shot_isolation.md) |
 | Same-take planning | [Node guide](yunlu_nodes/same_take_plan.md) |
 | H3 pause guard | [Node guide](yunlu_nodes/h3_pause_guard.md) |
+| H3 native speaker windows | [Node guide](yunlu_nodes/native_speaker_windows/README.md) |
 | Wenxi dialogue guard | [Node guide](yunlu_nodes/wenxi_dialogue_guard.md) |
 | Wenxi product reference | [Node guide](yunlu_nodes/wenxi_product_reference.md) |
 | Product RefMod assets | [Node guide](yunlu_nodes/product_refmod.md) |

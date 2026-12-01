@@ -62,6 +62,17 @@ class SceneContract(unittest.TestCase):
         self.assertFalse(actual["compose_scene_1"])
         self.assertNotIn(4,[actual[f"route_slot_{j}"] for j in range(1,10)])
 
+    def test_same_photo_can_be_an_insert_and_a_different_shots_product_reference(self):
+        mixed=SOURCE.replace("The actor stands still.","The actor holds the item from <Picture 4>.")
+        args=list(self.inputs(2,[4]));args[1]=mixed
+        inserted=self.evaluate(*args)
+        self.assertEqual(inserted["authored_insert_slot"],4)
+        self.assertNotIn(4,[inserted[f"route_slot_{j}"] for j in range(1,10)])
+        args=list(self.inputs(4,[1,2,4]));args[1]=mixed
+        live=self.evaluate(*args)
+        self.assertEqual(live["authored_insert_slot"],0)
+        self.assertIn(4,[live[f"route_slot_{j}"] for j in range(1,10)])
+
     def test_empty_shot(self):
         self.assertFalse(self.evaluate(*self.inputs(3,[3]))["compose_scene_1"])
 

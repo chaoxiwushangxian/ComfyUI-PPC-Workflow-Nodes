@@ -135,13 +135,14 @@ def contract(plan_text,source,meta_text,inventory):
     plate=plates[idx]
     if plate and plate not in available:
         return finish(plan)
-    if exclusive and all(p in available for p in exclusive):
+    excluded=exclusive|({plate} if plate else set())
+    if excluded and excluded<=available:
         old=[plan.get(f"route_slot_{i}",0) for i in range(1,10)]
-        slots=[s for s in old if s and s not in exclusive]
+        slots=[s for s in old if s and s not in excluded]
         if not slots and plate:
             # Supply a quiet acoustic underlay with no purely editorial photograph bound to H3.
             slots=sorted({b.get("original_slot") for b in meta.get("bindings",[]) if
-                          b.get("original_slot") in available-exclusive})
+                          b.get("original_slot") in available-excluded})
         prompt=scoped(source,bodies[idx],slots,plate)
         if prompt is None or DIALOGUE.findall(prompt)!=DIALOGUE.findall(plan.get("prompt","")):
             return finish(plan)

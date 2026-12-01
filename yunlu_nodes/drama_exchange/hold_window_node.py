@@ -31,7 +31,7 @@ class PPCNativeHoldWindow:
         if min(sr, prev_sr) <= 0 or wav.ndim != 3 or prev.ndim != 3 or wav.shape[0] != 1 or prev.shape[0] != 1 or prev.shape[-1] < 1:
             raise ValueError("Expected one native audio batch")
         thumb = images[:, ::4, ::4, :].detach().float().cpu().numpy()
-        ref = reference[-1, ::4, ::4, :].detach().float().cpu().numpy()
+        ref = reference[-8:, ::4, ::4, :].detach().float().cpu().numpy()
         level = wav[0].detach().float().cpu().numpy()
         combined = np.sqrt(np.mean(level**2, axis=0))
         ambient = prev[..., -max(1, round(prev_sr*0.075)):].detach().float()

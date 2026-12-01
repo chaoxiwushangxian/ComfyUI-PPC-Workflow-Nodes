@@ -16,6 +16,22 @@ def visual_metadata(body="Continue walking."):
 
 
 class ReferenceFrameGuardsTest(unittest.TestCase):
+    def test_short_prefix_respects_authored_stills(self):
+        images = torch.zeros(24, 48, 32, 3)
+        images[:4, :, :16] = 1
+        images[4:, :24] = 1
+        guard = PPCVisualOnlyOpeningGuard()
+        for body, expected in (("Continue walking.", 4),
+                               ("Show the player interface.", 0),
+                               ("Use Picture 1 as the first frame.", 0),
+                               ("首帧展示图1。", 0),
+                               ("Do not use Picture 1 as the first frame.", 4)):
+            with self.subTest(body=body):
+                out, count = guard.apply(images, json.dumps(visual_metadata(body)), 24)
+                self.assertEqual(count, expected)
+                if expected == 0:
+                    self.assertIs(out, images)
+
     def test_legacy_ports_preserved(self):
         silent = PPCVisualOnlyOpeningGuard
         spoken = PPCSpokenReferenceFrameGuard

@@ -3,6 +3,7 @@ import json
 import re
 import torch
 import torch.nn.functional as F
+from .spoken_reference_guard import permitted_slots
 
 DIRECTED_CHANGE = re.compile(r"\b(?:jump cut|hard cut|cut to|smash cut|flashback|flash frame|strobe|montage|fade[- ]?in|crossfade|freeze[- ]?frame|timelapse)\b|闪白|闪黑|闪回|快切|硬切到|蒙太奇|淡入|渐亮|定格|首帧锁定", re.I)
 AUTHORED_SCREEN = re.compile(r"录屏|播放器|带界面|截图原样|界面入画|原图原样|screen recording|player interface|screen capture|show the interface|unmodified (?:still|image)|locked first frame", re.I)
@@ -23,7 +24,16 @@ def silent_shot_body(segment):
     shots=re.split(r"\[Shot\s+\d+\]",prompt,flags=re.I)
     if len(shots)!=2:
         return ""
-    return re.split(r"overall_soundscape:|Follow the chosen total duration",shots[-1],maxsplit=1,flags=re.I)[0]
+    body = re.split(r"overall_soundscape:|Follow the chosen total duration",shots[-1],maxsplit=1,flags=re.I)[0]
+    if AUTHORED_SCREEN.search(prompt):
+        return ""
+    global_rules = [line for line in shots[0].splitlines()
+                    if re.search(r"全片|每一镜|每个镜头|every shot|throughout", line, re.I)]
+    try:
+        permissions = permitted_slots("\n".join([body, *global_rules]), segment)
+    except ValueError:
+        return ""
+    return "" if any(permissions.values()) else body
 
 def silent_single_take(segment):
     body=silent_shot_body(segment)

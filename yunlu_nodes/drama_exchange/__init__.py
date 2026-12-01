@@ -10,3 +10,7 @@ NODE_CLASS_MAPPINGS["PPCNativeHoldWindow"] = PPCNativeHoldWindow
 
 from .export_check_node import PPCVerifyNativeExport
 NODE_CLASS_MAPPINGS["PPCVerifyNativeExport"] = PPCVerifyNativeExport
+
+from .terminal_speech_policy import PPCNativeTailAllocation, PPCTerminalSpeechPolicy
+NODE_CLASS_MAPPINGS["PPCTerminalSpeechPolicy"] = PPCTerminalSpeechPolicy
+NODE_CLASS_MAPPINGS["PPCNativeTailAllocation"] = PPCNativeTailAllocation

@@ -2,7 +2,8 @@
 import json
 import re
 from copy import deepcopy
-from .shot_reference_scene_route import clauses, ids, sections, SCENE, SHARED, NO_SCENE, NEG
+from .shot_reference_scene_route import clauses, ids, SCENE, SHARED, NO_SCENE, NEG
+from .shot_cast_scope import authored_sections as sections,cast_scope
 from .explicit_empty_scene import EMPTY, OFF, NEGATED_EMPTY
 
 DIALOGUE=re.compile(r"(<d>.*?</d>)",re.S|re.I)
@@ -123,7 +124,15 @@ def contract(plan_text,source,meta_text,inventory):
             p[f"compose_scene_{j}"]=j<=len(composed)
         return json.dumps(p,ensure_ascii=False)
     if protected(meta):
+        # The native planner has no speech source block for a standalone silent shot.
+        silent_single=(meta.get("visual_only") is True and meta.get("source_blocks")==[] and
+                       meta.get("shot")==meta.get("segment_index") and not any(meta.get(k) for k in
+                       ("first_frame_enabled","last_frame_enabled","continuation","guide_enabled","carry_image")) and
+                       len(sections(plan.get("prompt",""))[1])==1)
+        if silent_single:
+            return finish(cast_scope(plan,source,meta))
         return finish(plan)
+    plan=cast_scope(plan,source,meta)
     _,shots=sections(source)
     idx=meta.get("shot")
     if not isinstance(idx,int) or not 0<=idx<len(shots) or [n for n,_ in shots]!=list(range(1,len(shots)+1)):

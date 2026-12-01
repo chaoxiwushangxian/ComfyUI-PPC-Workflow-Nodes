@@ -15,7 +15,7 @@ ROI=re.compile(r"(?:\bROI|取景框|裁切框)\s*[:：=（(\[]\s*(\d+(?:\.\d+)?)
 
 
 def visual_text(source,metadata):
-    from .shot_reference_scene_route import sections
+    from .shot_cast_scope import authored_sections as sections
     _,shots=sections(source)
     shot=metadata.get("shot")
     if not isinstance(shot,int) or not 0<=shot<len(shots) or shots[shot][0]!=shot+1:

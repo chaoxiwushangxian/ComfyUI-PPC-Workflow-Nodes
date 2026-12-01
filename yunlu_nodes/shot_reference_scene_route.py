@@ -4,7 +4,7 @@ import re
 
 PIC = re.compile(r"<Picture\s*([1-9])>|(?:参考图|图片|图)\s*([1-9])(?!\d)", re.I)
 TAG = re.compile(r"<Picture\s*([1-9])>", re.I)
-SHOT = re.compile(r"(?im)^\s*\[Shot\s+(\d+)\][^\n]*$")
+SHOT = re.compile(r"(?im)^[ \t]*\[Shot[ \t]+(\d+)\](?:[ \t]+At[ \t]+\d+:[0-5]\d(?:\.\d+)?[ \t]*[,，])?[ \t]*")
 BIND = re.compile(r"(?im)^\s*\**(?:参考图绑定|本镜参考图|visual references|shot references)\**\s*[:：]([^\n]+)")
 SCENE = re.compile(r"场景|布景|环境|背景|地点|scene|setting|environment|location|backdrop|background", re.I)
 OBJECT = re.compile(r"人物|人脸|外观|商品|产品|衣服|face|identity|product|wardrobe", re.I)

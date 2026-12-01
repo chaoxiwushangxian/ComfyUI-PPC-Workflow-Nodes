@@ -18,3 +18,10 @@ The node targets a 24 fps H3 workflow with the packed audio/video latent layout 
 ## 中文说明
 
 节点用最终配音的实际静音和接话时点约束低分采样。音频、高清采样和封装沿用原接线。这个仓库仅包含节点及用法，RunningHub 上线和成片效果需独立验证。
+
+
+## Resume transition candidate
+
+YunluH3PauseMotionGuardV2 supports a separate optional sampling_audio waveform when the internal conditioning clock differs from the delivered narration. original_audio remains the delivered audio clock. Connect the output only to SelfLift low_res_model.
+
+The candidate constrains abrupt spatial changes in video latents, retains per-channel spatial means up to dtype precision, and leaves the packed audio unchanged. The original class and inputs remain available. This V2 requires RunningHub render verification before use in a published workflow.

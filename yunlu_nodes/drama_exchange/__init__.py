@@ -7,3 +7,6 @@ NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"] = PPCVerifiedFinalCut
 
 from .hold_window_node import PPCNativeHoldWindow
 NODE_CLASS_MAPPINGS["PPCNativeHoldWindow"] = PPCNativeHoldWindow
+
+from .export_check_node import PPCVerifyNativeExport
+NODE_CLASS_MAPPINGS["PPCVerifyNativeExport"] = PPCVerifyNativeExport

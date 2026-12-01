@@ -28,7 +28,7 @@ Nothing here uploads a repository, sends a task, or edits a live workflow.
 
 ## Install
 
-The repository root is one ComfyUI custom-node folder. Copy this directory into `ComfyUI/custom_nodes/` and restart ComfyUI. No extra pip packages are required. `pyproject.toml` lists an empty dependency set on purpose. Do not pin or upgrade torch, CUDA, or ComfyUI to install this package. Python 3.10 or newer is assumed because the original scripts use that language level. The host ComfyUI build must provide `comfy_execution.graph_utils.ExecutionBlocker`.
+The repository root is one ComfyUI custom-node folder. Copy this directory into `ComfyUI/custom_nodes/` and restart ComfyUI. Existing nodes use the host dependencies. `PPCVerifyNativeExport` additionally requires SciPy in the host ComfyUI environment. If SciPy is unavailable, this node reports the verification as incomplete and other nodes still load. `pyproject.toml` lists an empty dependency set on purpose. Do not pin or upgrade torch, CUDA, or ComfyUI to install this package. Python 3.10 or newer is assumed because the original scripts use that language level. The host ComfyUI build must provide `comfy_execution.graph_utils.ExecutionBlocker`.
 
 `PPC_FRAGMENT_ROOT`, the MiniMax H3 names this revision actually calls, the third-party node types missing from the audited host, and dotted `UNIQUE_ID` handling remain testing requirements. They are listed in `docs/RH-INSTALL.md`. Satisfying one of them is not RunningHub acceptance.
 

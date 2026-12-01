@@ -120,6 +120,12 @@ class PPCShotReferenceSceneRoute:
     RETURN_TYPES=('STRING',)
     @classmethod
     def INPUT_TYPES(cls):
-        return {'required':{key:('STRING',{'forceInput':True}) for key in ('plan','source','metadata','inventory')}}
-    def apply(self,plan,source,metadata,inventory):return (route(plan,source,metadata,inventory),)
+        return {'required':{key:('STRING',{'forceInput':True}) for key in ('plan','source','metadata','inventory')},
+                'optional':{'scene_condition_contract':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False):
+        result=route(plan,source,metadata,inventory)
+        if scene_condition_contract:
+            from .shot_scene_conditions import contract
+            result=contract(result,source,metadata,inventory)
+        return (result,)
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute}

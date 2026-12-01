@@ -1,0 +1,160 @@
+"""Determine whether the current shot needs its identity references isolated from their backgrounds."""
+import json
+import re
+from copy import deepcopy
+from .shot_reference_scene_route import clauses, ids, sections, SCENE, SHARED, NO_SCENE, NEG
+from .explicit_empty_scene import EMPTY, OFF, NEGATED_EMPTY
+
+DIALOGUE=re.compile(r"(<d>.*?</d>)",re.S|re.I)
+DIRECT_IMAGE=re.compile(r"original (?:page|image|photo|certificate)|same-source local enlargement|without redrawing|原图|原样展示",re.I)
+END=re.compile(r"(?im)^overall_soundscape:|^non_diegetic_music:")
+PICTURE=re.compile(r"<Picture\s+([1-9])>",re.I)
+SOLE_SOURCE=re.compile(r"\bsole (?:image )?source\b|唯一(?:的)?(?:图像|图片|画面)来源",re.I)
+VOICEOVER=re.compile(r"off-screen|voiceover|nobody on screen|画外音|旁白",re.I)
+NO_INSERT=re.compile(r"(?:do not|never|avoid|must not)\s+(?:show|insert|display|use)\b[^.!?\n]{0,55}"
+                     r"(?:original (?:image|photo|page)|entire page)|(?:不要|禁止|不得|避免)[^。\n]{0,20}(?:原图|原页)",re.I)
+
+IDENTITY=re.compile(r"speaker_identity|product_identity|person_identity|product_reference|人物外观|商品外观",re.I)
+DEFAULT=re.compile(r"sole live-action location|唯一实拍场景",re.I)
+
+
+def choose(source, meta, plan):
+    if protected(meta):
+        return None
+    header,shots=sections(source)
+    index=meta.get("shot")
+    if not isinstance(index,int) or not 0<=index<len(shots) or shots[index][0]!=index+1:
+        return None
+    visual=DIALOGUE.sub("",END.split(shots[index][1],1)[0])
+    if insert_source(visual) or NO_SCENE.search(visual):
+        return None
+    if (EMPTY.search(visual) or OFF.search(visual)) and not NEGATED_EMPTY.search(visual):
+        return None
+    def scenes(text,global_scope=False):
+        found=set()
+        for clause in clauses(text):
+            fields=ids(clause)
+            if len(fields)==1 and SCENE.search(clause) and not NEG.search(clause):
+                if not global_scope or SHARED.search(clause) or DEFAULT.search(clause):
+                    found.add(fields[0])
+        return found
+    declared=scenes(header)
+    selected=scenes(visual) or (set(ids(visual)) & declared) or scenes(header,True)
+    if len(selected)!=1:
+        return None
+    scene=next(iter(selected))
+    current=[plan.get(f"route_slot_{j}",0) for j in range(1,10)]
+    current=[n for n in current if n]
+    fg={x.get("original_slot") for x in meta.get("bindings",[]) if
+        IDENTITY.search(" ".join([str(x.get("role","")),*map(str,x.get("roles",[]))]))}
+    if scene not in current or not fg or scene in fg or not set(current).issubset(fg|{scene}):
+        return None
+    subject=[n for n in current if n!=scene]
+    if not subject or any(plan.get(f"crop_{j}") for j in range(1,len(current)+1)):
+        return None
+    revised=deepcopy(plan)
+    new_pos={n:i for i,n in enumerate(subject,1)}
+    environment="the shared setting in "+" and ".join(f"<Picture {i}>" for i in new_pos.values())
+    def replace(m):
+        i=int(m[1])
+        if i>len(current):
+            return m[0]
+        return environment if current[i-1]==scene else f"<Picture {new_pos[current[i-1]]}>"
+    parts=DIALOGUE.split(plan["prompt"])
+    for i in range(0,len(parts),2):
+        parts[i]=PICTURE.sub(replace,parts[i])
+    revised["prompt"]="".join(parts)
+    for j in range(1,10):
+        revised[f"route_slot_{j}"]=subject[j-1] if j<=len(subject) else 0
+    return scene,tuple(subject),revised
+
+
+def protected(meta):
+    return len(meta.get("source_blocks",[0]))!=1 or any(meta.get(k) for k in
+             ("first_frame_enabled","last_frame_enabled","continuation","guide_enabled","carry_image"))
+
+
+def insert_source(body):
+    visual=DIALOGUE.sub("",body)
+    nums=ids(visual)
+    if (len(nums)==1 and not NO_INSERT.search(visual) and SOLE_SOURCE.search(visual) and DIRECT_IMAGE.search(visual)
+            and (not DIALOGUE.search(body) or VOICEOVER.search(visual))):
+        return nums[0]
+    return 0
+
+
+def scoped(source,body,slots,overlay):
+    """Scope visual context and remap only the image tags. Preserve the original dialogue spans."""
+    header=re.split(r"(?im)^summary:|^retention_analysis:|^detailed_description:|^\[Shot\s+\d+\]",source,maxsplit=1)[0]
+    def allowed(part):
+        return set(ids(DIALOGUE.sub("",part))).issubset(set(slots))
+    kept=[]
+    for paragraph in re.split(r"\n\s*\n",header.strip()):
+        if allowed(paragraph):
+            kept.append(paragraph)
+        else:
+            # An editorial reference can share a paragraph with unrelated identity instructions.
+            remaining=[s for s in re.split(r"(?<=[.!?。！？])\s*|\n",paragraph) if s and allowed(s)]
+            if remaining:
+                kept.append(" ".join(remaining))
+    header="\n\n".join(kept)
+    if overlay:
+        body="Maintain a quiet unobtrusive setting. The narration stays off-screen.\n"+"\n".join(
+            line for line in body.splitlines() if DIALOGUE.search(line))
+    if not allowed(body):
+        return None
+    content=header+"\ndetailed_description:\n[Shot 1]\n"+body.strip()
+    parts=DIALOGUE.split(content)
+    for i in range(0,len(parts),2):
+        parts[i]=PICTURE.sub(lambda m:f"<Picture {slots.index(int(m[1]))+1}>",parts[i])
+    tail=END.search(source)
+    return "".join(parts)+("\n\n"+source[tail.start():] if tail else "")
+
+
+def contract(plan_text,source,meta_text,inventory):
+    plan=json.loads(plan_text)
+    meta=json.loads(meta_text)
+    def finish(p,scene=0,composed=(),plate=0):
+        p=dict(p,scene_condition_slot=scene,authored_insert_slot=plate,
+               authored_insert_enabled=bool(plate))
+        for j in range(1,10):
+            p[f"compose_scene_{j}"]=j<=len(composed)
+        return json.dumps(p,ensure_ascii=False)
+    if protected(meta):
+        return finish(plan)
+    _,shots=sections(source)
+    idx=meta.get("shot")
+    if not isinstance(idx,int) or not 0<=idx<len(shots) or [n for n,_ in shots]!=list(range(1,len(shots)+1)):
+        return finish(plan)
+    bodies=[END.split(body,1)[0].strip() for _,body in shots]
+    plates=[insert_source(body) for body in bodies]
+    exclusive={p for p in plates if p and not any(
+        p in ids(DIALOGUE.sub("",body)) for body,c in zip(bodies,plates) if not c)}
+    flags=inventory.lower().split(",")
+    available={i for i,v in enumerate(flags,1) if v.strip() in ("0","false")} if len(flags)==9 else set()
+    plate=plates[idx]
+    if plate and plate not in available:
+        return finish(plan)
+    if exclusive and all(p in available for p in exclusive):
+        old=[plan.get(f"route_slot_{i}",0) for i in range(1,10)]
+        slots=[s for s in old if s and s not in exclusive]
+        if not slots and plate:
+            # Supply a quiet acoustic underlay with no purely editorial photograph bound to H3.
+            slots=sorted({b.get("original_slot") for b in meta.get("bindings",[]) if
+                          b.get("original_slot") in available-exclusive})
+        prompt=scoped(source,bodies[idx],slots,plate)
+        if prompt is None or DIALOGUE.findall(prompt)!=DIALOGUE.findall(plan.get("prompt","")):
+            return finish(plan)
+        revised=dict(plan,prompt=prompt)
+        for i in range(1,10):
+            slot=slots[i-1] if i<=len(slots) else 0
+            revised[f"route_slot_{i}"]=slot
+            revised[f"crop_{i}"]=bool(slot and slot in old and plan.get(f"crop_{old.index(slot)+1}",False))
+        plan=revised
+    if plate:
+        return finish(plan,plate=plate)
+    job=choose(source,meta,plan)
+    if not job:
+        return finish(plan)
+    scene,composed,revised=job
+    return finish(revised,scene,composed) if {scene,*composed}<=available else finish(plan)

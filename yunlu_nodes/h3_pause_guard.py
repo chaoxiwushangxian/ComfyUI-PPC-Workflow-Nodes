@@ -12,6 +12,7 @@ VOICE_DBFS = -48.0
 MIN_QUIET_BINS = 25
 MIN_VOICE_BINS = 3
 PRE_ROLL_SECONDS = 0.34
+RESUME_TRANSITION_SECONDS = 4 / VIDEO_FPS
 
 
 def pause_boundaries(audio):
@@ -79,10 +80,7 @@ def protected_tokens(token_count, pauses):
     return tuple(result)
 
 
-def limit_pose_step(packed, shapes, tokens):
-    """Preserve the speech stream. Bound a new video step to recent quiet motion."""
-    if not tokens:
-        return packed
+def video_layout(packed, shapes):
     if len(shapes) != 2 or len(shapes[0]) != 5 or len(shapes[1]) != 4:
         raise ValueError("Expected a packed MiniMax H3 video/audio prediction.")
     video_shape, audio_shape = tuple(shapes[0]), tuple(shapes[1])
@@ -92,6 +90,15 @@ def limit_pose_step(packed, shapes, tokens):
     if (channels != 24 or audio_shape[1:3] != (32, 2) or audio_shape[0] != batch
             or packed.shape != (batch, 1, video_values + audio_values)):
         raise ValueError("Packed H3 prediction and latent stream dimensions disagree.")
+    return video_shape, video_values
+
+
+def limit_pose_step(packed, shapes, tokens):
+    """Preserve the speech stream. Bound a new video step to recent quiet motion."""
+    if not tokens:
+        return packed
+    video_shape, video_values = video_layout(packed, shapes)
+    length = video_shape[2]
     if any(index < 2 or index >= length for index in tokens):
         raise ValueError("Motion guard index is outside the video latent stream.")
     result = packed.clone()
@@ -139,5 +146,90 @@ class YunluH3PauseMotionGuard:
         return (candidate,)
 
 
-NODE_CLASS_MAPPINGS = {"YunluH3PauseMotionGuard": YunluH3PauseMotionGuard}
-NODE_DISPLAY_NAME_MAPPINGS = {"YunluH3PauseMotionGuard": "Yunlu H3 Pause Motion Guard"}
+def transition_tokens(token_count, pauses):
+    """Return per-token caps across the last quiet frames and first voiced token."""
+    result = []
+    start_frame = 0
+    for index in range(token_count):
+        end_frame = start_frame + FRAMES_PER_TOKEN[index % len(FRAMES_PER_TOKEN)]
+        if index >= 2:
+            start = start_frame / VIDEO_FPS
+            end = end_frame / VIDEO_FPS
+            bounds = [
+                1.08 if start < resume < end else 1.16 if start >= resume else 1.25
+                for pause, resume in pauses
+                if pause <= start and resume - PRE_ROLL_SECONDS < end
+                and start < resume + RESUME_TRANSITION_SECONDS
+            ]
+            if bounds:
+                result.append((index, min(bounds)))
+        start_frame = end_frame
+    return tuple(result)
+
+
+def limit_spatial_pose_step(packed, shapes, tokens):
+    """Preserve the speech stream. Bound a new video step to recent quiet motion."""
+    if not tokens:
+        return packed
+    video_shape, video_values = video_layout(packed, shapes)
+    length = video_shape[2]
+    if any(index < 2 or index >= length for index, _ in tokens):
+        raise ValueError("Motion guard index is outside the video latent stream.")
+    result = packed.clone()
+    video = result[:, :, :video_values].reshape(video_shape)
+    for index, cap in tokens:
+        second_previous = video[:, :, index - 2]
+        previous = video[:, :, index - 1]
+        value = video[:, :, index]
+        recent = previous.float() - second_previous.float()
+        proposed = value.float() - previous.float()
+        # Preserve each channel's spatial mean so the guard cannot introduce a global latent offset.
+        recent_motion = recent - recent.mean(dim=(-2, -1), keepdim=True)
+        proposed_motion = proposed - proposed.mean(dim=(-2, -1), keepdim=True)
+        recent_norm = recent_motion.square().mean(dim=(1, 2, 3), keepdim=True).sqrt()
+        proposed_norm = proposed_motion.square().mean(dim=(1, 2, 3), keepdim=True).sqrt()
+        scale = (cap * recent_norm / proposed_norm.clamp_min(1e-6)).clamp(max=1.0)
+        limited = (value.float() + proposed_motion * (scale - 1.0)).to(value.dtype)
+        value.copy_(torch.where(scale < 1, limited, value))
+    return result
+
+
+class YunluH3PauseMotionGuardV2:
+    """Connect the output to SelfLift low_res_model and keep high_res_model original."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",), "original_audio": ("AUDIO",)},
+                "optional": {"sampling_audio": ("AUDIO",)}}
+
+    RETURN_TYPES = ("MODEL",)
+    FUNCTION = "apply"
+    CATEGORY = "Yunlu/H3"
+
+    def apply(self, model, original_audio, sampling_audio=None):
+        pauses = pause_boundaries(original_audio)
+        if sampling_audio is not None:
+            pauses += pause_boundaries(sampling_audio)
+        if not pauses:
+            return (model,)
+        candidate = model.clone()
+
+        def before_step(args):
+            shapes = getattr(args["model"], "latent_shapes", None)
+            if not shapes or len(shapes[0]) != 5:
+                raise RuntimeError("MiniMax H3 packed latent shape unavailable in the denoiser.")
+            indices = transition_tokens(shapes[0][2], pauses)
+            return limit_spatial_pose_step(args["denoised"], shapes, indices)
+
+        candidate.set_model_sampler_post_cfg_function(before_step)
+        return (candidate,)
+
+
+NODE_CLASS_MAPPINGS = {
+    "YunluH3PauseMotionGuard": YunluH3PauseMotionGuard,
+    "YunluH3PauseMotionGuardV2": YunluH3PauseMotionGuardV2,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "YunluH3PauseMotionGuard": "Yunlu H3 Pause Motion Guard",
+    "YunluH3PauseMotionGuardV2": "Yunlu H3 Pause Motion Guard V2",
+}

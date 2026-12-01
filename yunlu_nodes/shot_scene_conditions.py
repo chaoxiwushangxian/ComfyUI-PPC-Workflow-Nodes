@@ -115,8 +115,10 @@ def contract(plan_text,source,meta_text,inventory):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
     def finish(p,scene=0,composed=(),plate=0):
+        from .authored_still_presentation import needs_labels,visual_text
         p=dict(p,scene_condition_slot=scene,authored_insert_slot=plate,
-               authored_insert_enabled=bool(plate))
+               authored_insert_enabled=bool(plate),
+               authored_insert_needs_labels=bool(plate and needs_labels(visual_text(source,meta))))
         for j in range(1,10):
             p[f"compose_scene_{j}"]=j<=len(composed)
         return json.dumps(p,ensure_ascii=False)

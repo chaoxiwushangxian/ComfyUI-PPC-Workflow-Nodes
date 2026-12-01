@@ -128,4 +128,6 @@ class PPCShotReferenceSceneRoute:
             from .shot_scene_conditions import contract
             result=contract(result,source,metadata,inventory)
         return (result,)
-NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute}
+from .authored_still_presentation import PPCAuthoredStillPresentation
+NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,
+                     'PPCAuthoredStillPresentation':PPCAuthoredStillPresentation}

@@ -1,5 +1,7 @@
 """Build a native grouped-attention route for a verified H3 A/B layout."""
+from contextvars import ContextVar
 from dataclasses import dataclass
+from types import FunctionType, MethodType
 
 import torch
 from torch.nn.functional import scaled_dot_product_attention
@@ -46,6 +48,37 @@ def build_speaker_attention(layout, windows, ordered_reference_roles):
     return route
 
 
+def minimax_sage_adapter(forward):
+    """Bind a model-local copy of the supported KJNodes forward to a scoped kernel."""
+    source = getattr(forward, "__func__", None)
+    if (source is None or source.__name__ != "minimax_sageattn_forward"
+            or source.__module__.rsplit(".", 1)[-1] != "ltxv_nodes"):
+        return None
+    kernel_name = "_sageattn_int8_fp8_nhd"
+    kernel = source.__globals__.get(kernel_name)
+    if kernel_name not in source.__code__.co_names or not callable(kernel):
+        raise ValueError("Unsupported MiniMax H3 Sage kernel interface")
+
+    dispatch = ContextVar("ppc_minimax_sage_dispatch")
+
+    def route_nhd(qkv, dtype):
+        return dispatch.get()(kernel, qkv, dtype)
+
+    scope = {**source.__globals__, kernel_name: route_nhd}
+    routed = FunctionType(source.__code__, scope, source.__name__, source.__defaults__, source.__closure__)
+    routed.__kwdefaults__ = source.__kwdefaults__
+    routed = MethodType(routed, forward.__self__)
+
+    def invoke(handler, *args, **kwargs):
+        token = dispatch.set(handler)
+        try:
+            return routed(*args, **kwargs)
+        finally:
+            dispatch.reset(token)
+
+    return invoke
+
+
 class SpeakerAttention:
     def __init__(self, spans, layout):
         self.ranges = spans
@@ -84,6 +117,39 @@ class SpeakerAttention:
         before = self.calls
         result = self._run_block(arguments, callbacks, compatible_delegate=compatible_delegate)
         if self.calls == before:
+            raise RuntimeError("The active H3 attention implementation bypassed the voice route")
+        return result
+
+    def run_sage_block(self, arguments, callbacks, sage):
+        layout = arguments["layout"]
+        if (layout.signature, tuple(layout.segments)) != self.packed_signature:
+            raise ValueError("The attention route was built for another packed layout")
+        if arguments.get("attention") is not None:
+            raise ValueError("An existing H3 block attention replacement needs explicit composition")
+        if arguments["transformer_options"].get("optimized_attention_override") is not None:
+            raise ValueError("An existing model attention override needs explicit composition")
+
+        completed = False
+
+        def group_kernel(kernel, qkv, dtype):
+            nonlocal completed
+            q, k, v = (tensor.transpose(1, 2) for tensor in qkv)
+            qkv.clear()
+
+            def attend(query, keys, values, _heads):
+                # The Sage kernel consumes its list and can mutate K in place.
+                packed = [t.transpose(1, 2).contiguous() for t in (query, keys, values)]
+                return kernel(packed, dtype).transpose(1, 2)
+
+            result = self(None, q, k, v, q.shape[1], skip_reshape=True, kernel=attend)
+            completed = True
+            return result.reshape(q.shape[0], q.shape[2], q.shape[1], q.shape[3])
+
+        def attention(*args, **kwargs):
+            return sage(group_kernel, *args, **kwargs)
+
+        result = callbacks["original_block"]({**arguments, "attention": attention})
+        if not completed:
             raise RuntimeError("The active H3 attention implementation bypassed the voice route")
         return result
 

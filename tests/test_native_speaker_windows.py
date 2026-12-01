@@ -3,7 +3,7 @@ import copy
 import importlib.util
 from pathlib import Path
 import sys
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 import unittest
 
 import torch
@@ -38,6 +38,38 @@ class Model:
         if layer != "dit":
             raise AssertionError(layer)
         self.patches[name, index] = patch
+
+
+def _sageattn_int8_fp8_nhd(qkv, dtype):
+    query, keys, values = qkv
+    qkv.clear()
+    # Match the consuming and mutating contract of the KJNodes Sage helper.
+    keys.sub_(keys.mean(dim=1, keepdim=True))
+    return torch.nn.functional.scaled_dot_product_attention(
+        *(tensor.transpose(1, 2) for tensor in (query, keys, values))
+    ).transpose(1, 2).to(dtype)
+
+
+def minimax_sageattn_forward(self, qkv, rope_freqs=None, transformer_options=None):
+    self.forward_calls += 1
+    return _sageattn_int8_fp8_nhd(qkv, qkv[0].dtype)
+
+
+minimax_sageattn_forward.__module__ = "ComfyUI-KJNodes.nodes.ltxv_nodes"
+
+
+class SageModel(Model):
+    def __init__(self):
+        super().__init__()
+        self.attention = SimpleNamespace(forward_calls=0)
+        self.forward = MethodType(minimax_sageattn_forward, self.attention)
+
+    def get_model_object(self, name):
+        if name == "diffusion_model":
+            return SimpleNamespace(blocks=[SimpleNamespace(attn=self.attention)])
+        if name == "diffusion_model.blocks.0.attn.forward":
+            return self.forward
+        raise AssertionError(name)
 
 
 class NativeSpeakerWindowsTest(unittest.TestCase):
@@ -115,3 +147,44 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
         original.patches["double_block", 1] = object()
         with self.assertRaisesRegex(ValueError, "Existing DiT block"):
             PPCNativeSpeakerWindows().apply(original, PROMPT)
+
+
+    def test_minimax_sage_forward_routes_through_original_kernel(self):
+        original = SageModel()
+        clone, = PPCNativeSpeakerWindows().apply(original, PROMPT)
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15,
+                                 segments=((0, 1, "text"), (1, 3, "ref_audio"),
+                                           (3, 4, "ref_audio"), (4, 14, "audio"),
+                                           (14, 15, "video")))
+        generator = torch.Generator().manual_seed(42)
+        query, keys, values = (torch.randn(1, 15, 5, 3, generator=generator) for _ in range(3))
+        args = {"layout": layout, "transformer_options": {}}
+
+        def block_with_attention(parameters):
+            replacement = parameters["attention"]
+            return replacement([query, keys, values], transformer_options=parameters["transformer_options"])
+
+        patch = clone.patches["double_block", 0]
+        original_keys = keys.clone()
+        routed = patch(args, {"original_block": block_with_attention})
+        allowed = torch.ones(15, 15, dtype=torch.bool)
+        for row in range(4, 14):
+            time = (row - 4) % 5
+            allowed[row, 1:3] = time == 1
+            allowed[row, 3] = time == 3
+        expected = torch.nn.functional.scaled_dot_product_attention(
+            *(tensor.transpose(1, 2) for tensor in (query, keys, values)),
+            attn_mask=allowed,
+        ).transpose(1, 2)
+        torch.testing.assert_close(routed, expected)
+        torch.testing.assert_close(keys, original_keys)
+        self.assertEqual(args["transformer_options"], {})
+        self.assertEqual(clone.attention.forward_calls, 1)
+        self.assertEqual(original.attention.forward_calls, 0)
+        self.assertIs(minimax_sageattn_forward.__globals__["_sageattn_int8_fp8_nhd"],
+                      _sageattn_int8_fp8_nhd)
+        with self.assertRaisesRegex(RuntimeError, "bypassed"):
+            patch(args, {"original_block": lambda _: None})
+        with self.assertRaisesRegex(ValueError, "attention replacement"):
+            patch({**args, "attention": object()}, {"original_block": block_with_attention})
+        self.assertEqual(clone.attention.forward_calls, 1)

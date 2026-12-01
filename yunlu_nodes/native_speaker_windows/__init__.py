@@ -2,6 +2,7 @@ import logging
 import re
 from bisect import bisect_left
 from fractions import Fraction
+from functools import partial
 
 from .speaker_route import VoiceWindow
 
@@ -61,11 +62,11 @@ class PPCNativeSpeakerWindows:
         if turns is None:
             logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
             return (model,)
-        from .speaker_attention import build_speaker_attention
+        from .speaker_attention import build_speaker_attention, minimax_sage_adapter
 
         clone = model.clone()
         routes = {}
-        def route_block(args, callbacks):
+        def route_block(args, callbacks, *, sage=None):
             layout = args["layout"]
             if sum(kind == "ref_audio" for _, _, kind in layout.segments) != 2:
                 raise ValueError("Expected the two-reference positive H3 branch")
@@ -73,12 +74,19 @@ class PPCNativeSpeakerWindows:
             if key not in routes:
                 windows = windows_for(turns, layout.signature[-1])
                 routes[key] = build_speaker_attention(layout, windows, ("A", "B"))
-            return routes[key].run_block(args, callbacks)
+            route = routes[key]
+            if sage is not None:
+                return route.run_sage_block(args, callbacks, sage)
+            return route.run_block(args, callbacks)
         existing = clone.model_options.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
-        for index in range(len(clone.get_model_object("diffusion_model").blocks)):
+        for index, block in enumerate(clone.get_model_object("diffusion_model").blocks):
             if ("double_block", index) in existing:
                 raise ValueError("Existing DiT block requires explicit composition")
-            clone.set_model_patch_replace(route_block, "dit", "double_block", index)
+            sage = None
+            if hasattr(block, "attn"):
+                forward = clone.get_model_object(f"diffusion_model.blocks.{index}.attn.forward")
+                sage = minimax_sage_adapter(forward)
+            clone.set_model_patch_replace(partial(route_block, sage=sage), "dit", "double_block", index)
         return (clone,)
 
 

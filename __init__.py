@@ -12,6 +12,7 @@ import ppc_workflow_nodes
 from .yunlu_nodes import (
     h3_pause_guard,
     native_speaker_windows,
+    structured_drama,
     product_refmod,
     reference_tools,
     same_take_plan,
@@ -38,6 +39,7 @@ for group in (
     same_take_plan,
     h3_pause_guard,
     native_speaker_windows,
+    structured_drama,
     wenxi_dialogue_guard,
     wenxi_product_reference,
     product_refmod,

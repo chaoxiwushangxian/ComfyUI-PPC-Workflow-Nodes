@@ -5,25 +5,109 @@ import torch
 import torch.nn.functional as F
 
 DIRECTED_CHANGE = re.compile(r"\b(?:jump cut|hard cut|cut to|smash cut|flashback|flash frame|strobe|montage|fade[- ]?in|crossfade|freeze[- ]?frame|timelapse)\b|闪白|闪黑|闪回|快切|硬切到|蒙太奇|淡入|渐亮|定格|首帧锁定", re.I)
+AUTHORED_SCREEN = re.compile(r"录屏|播放器|带界面|截图原样|界面入画|原图原样|screen recording|player interface|screen capture|show the interface|unmodified (?:still|image)|locked first frame", re.I)
 
-def silent_single_take(segment):
+def silent_shot_body(segment):
     if not isinstance(segment,dict) or segment.get("visual_only") is not True:
-        return False
+        return ""
     if not all(k in segment for k in ("speaker_units","text","source_blocks","guide_enabled","continuation")):
-        return False
+        return ""
     if any(segment.get(k) for k in ("speaker_units","text","source_blocks","guide_enabled","continuation","raw_passthrough","first_frame_enabled")):
-        return False
+        return ""
     if not segment.get("original_slots"):
-        return False
+        return ""
     prompt=segment.get("prompt","")
     if not isinstance(prompt,str) or not prompt or re.search(r"<d\b",prompt,re.I):
-        return False
+        return ""
     # The global brief may describe cuts in other shots. Only inspect the active shot.
     shots=re.split(r"\[Shot\s+\d+\]",prompt,flags=re.I)
     if len(shots)!=2:
-        return False
-    body=re.split(r"overall_soundscape:|Follow the chosen total duration",shots[-1],maxsplit=1,flags=re.I)[0]
+        return ""
+    return re.split(r"overall_soundscape:|Follow the chosen total duration",shots[-1],maxsplit=1,flags=re.I)[0]
+
+def silent_single_take(segment):
+    body=silent_shot_body(segment)
     return bool(body.strip()) and not DIRECTED_CHANGE.search(body) and len(re.findall(r"\bBeat\s+\d+",body,re.I))<=1
+
+def player_chrome_prefix(images, segment, fps):
+    body = silent_shot_body(segment)
+    if not body.strip() or not 8 <= fps <= 120 or len(images) < 18:
+        return 0
+    if AUTHORED_SCREEN.search(segment["prompt"]):
+        return 0
+    return chrome_length(images, fps)
+
+def chrome_length(images, fps):
+    limit = min(round(fps * .5), len(images) - 5)
+    probe = F.interpolate(images[:limit+5].permute(0,3,1,2), size=(288,160), mode="area")
+    rgb = probe.detach().cpu().float()
+    gray = rgb.mean(dim=1)
+    top, bottom = gray[:,:9], gray[:,-9:]
+    bright_top = (top > .5).float().mean(dim=(1,2))
+    bright_bottom = (bottom > .5).float().mean(dim=(1,2))
+    chrome = (top.mean(dim=(1,2)) < .13) & (bottom.mean(dim=(1,2)) < .18)
+    chrome &= (bright_top >= .003) & (bright_top <= .08)
+    chrome &= (bright_bottom >= .003) & (bright_bottom <= .08)
+    chrome &= gray[:,25:-25].mean(dim=(1,2)) > .32
+    if not chrome[0]:
+        return 0
+    changes = (~chrome).nonzero()
+    if not len(changes):
+        return 0
+    end = int(changes[0].item())
+    if not round(fps * .25) < end <= limit or chrome[end:end+4].any():
+        return 0
+    delta = (rgb[1:] - rgb[:-1]).abs().mean(dim=(1,2,3))
+    if delta[:end-1].max() > .015 or delta[end-1] < .17 or delta[end:end+4].max() > .08:
+        return 0
+    return end
+
+def authored_cut_repairs(images, segment, fps):
+    """Find a confident player frame beginning close to each compiled cut."""
+    if not 8 <= fps <= 120 or not isinstance(segment, dict):
+        return []
+    windows = segment.get("authored_shot_windows")
+    if not isinstance(windows, list) or len(windows) < 2:
+        return []
+    if AUTHORED_SCREEN.search(str(segment.get("prompt", ""))):
+        return []
+    head = 0
+    for window in windows:
+        if not isinstance(window, dict):
+            return []
+        start, end = window.get("start"), window.get("end")
+        if type(start) is not int or type(end) is not int or start != head or not start < end <= len(images):
+            return []
+        head = end
+    repairs = []
+    radius = round(fps / 4)
+    for i, window in enumerate(windows):
+        meta = window.get("metadata")
+        if not silent_shot_body(meta).strip() or AUTHORED_SCREEN.search(meta["prompt"]):
+            continue
+        if i:
+            prior = windows[i-1].get("metadata")
+            if (not silent_shot_body(prior).strip() or prior.get("last_frame_enabled")
+                    or AUTHORED_SCREEN.search(prior["prompt"])):
+                continue
+        start, end = window["start"], window["end"]
+        a = max(windows[i-1]["start"] + 1, start-radius) if i else 0
+        b = min(start+radius+1, end-17) if i else 1
+        if a >= b or end < 18:
+            continue
+        probe_start = max(0, a-1)
+        probe_end = min(end, b+round(fps*.5)+5)
+        probe = images[probe_start:probe_end]
+        small = F.interpolate(probe.permute(0,3,1,2), size=(32,32), mode="area").detach().cpu().float()
+        delta = (small[1:] - small[:-1]).abs().mean(dim=(1,2,3))
+        for cut in range(a,b):
+            if cut and delta[cut-probe_start-1] < .13:
+                continue
+            count = chrome_length(images[cut:end], fps)
+            if count:
+                repairs.append((cut,count))
+                break
+    return repairs
 
 def prefix_length(images, segment, fps):
     if not silent_single_take(segment) or len(images)<12 or not 8<=fps<=120:
@@ -64,7 +148,21 @@ class PPCVisualOnlyOpeningGuard:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
             return images,0
+        if isinstance(segment,dict) and "authored_shot_windows" in segment:
+            repairs = authored_cut_repairs(images, segment, fps)
+            if not repairs:
+                return images,0
+            fixed = images.clone()
+            for start,count in repairs:
+                fixed[start:start+count] = images[start+count:start+count+1]
+            return fixed,sum(count for _,count in repairs)
         k=prefix_length(images,segment,fps)
+        if not k:
+            chrome = player_chrome_prefix(images, segment, fps)
+            if chrome:
+                fixed = images.clone()
+                fixed[:chrome] = images[chrome:chrome+1]
+                return fixed, chrome
         if not k:return images,0
         # Retime valid visual frames within this one shot. Sound and shot boundary are untouched.
         indices=torch.linspace(k,len(images)-1,len(images),device="cpu").round().long()

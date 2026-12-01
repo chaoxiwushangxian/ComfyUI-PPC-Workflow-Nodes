@@ -1,12 +1,13 @@
 """Check one decoded shot against actual reference images before segment encoding."""
 import json
+import logging
 import re
 import torch
 import torch.nn.functional as F
 
 # This node is for spoken shots. The existing visual-only path owns silent shots.
 # Explicit editorial directions are resolved from the user's shot, before prompt augmentation.
-SLOT = re.compile(r"(?:<Picture\s*|(?:图片|参考图|图)\s*)(\d+)", re.I)
+SLOT = re.compile(r"(?:<Picture\s*|\bPicture\s+|(?:图片|参考图|图)\s*)(\d+)", re.I)
 FRAME = re.compile(r"首帧|尾帧|定格画面|作为.{0,6}(?:场景|镜头)|当作.{0,6}(?:场景|镜头)|(?:first|last|key)[ -]?frame|as (?:the |a )?(?:shot|scene)", re.I)
 SHOW = re.compile(r"(?:展示|显示|呈现|插入|切至|切到)(?:这张|该|那张)?(?:原图|照片|图\s*\d+)|(?:display|show|insert|cut to|hold) (?:the |a )?(?:source|original|reference) (?:picture|photo|image)", re.I)
 PHOTO = re.compile(r"参考图|照片|原图|reference (?:picture|photo|image)|source (?:photo|image)|<Picture\s*\d+>", re.I)
@@ -109,10 +110,24 @@ class PPCSpokenReferenceFrameGuard:
     def INPUT_TYPES(cls):
         return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),
                 "authored_shot":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0})},
-                "optional":{f"ref_{i}":("IMAGE",) for i in range(1,10)}}
+                "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)},
+                            "preserve_on_ambiguity":("BOOLEAN",{"default":False})}}
 
-    def apply(self, images, segment_json, authored_shot, fps, **references):
+    def apply(self, images, segment_json, authored_shot, fps, preserve_on_ambiguity=False, **references):
+        try:
+            return self.check_images(images, segment_json, authored_shot, fps, **references)
+        except (ValueError, TypeError) as error:
+            if not preserve_on_ambiguity:
+                raise
+            logging.getLogger(__name__).warning("Reference frame guard left the shot intact: %s", type(error).__name__)
+            return images, 0
+
+    def check_images(self, images, segment_json, authored_shot, fps, **references):
         seg=json.loads(segment_json)
+        if not isinstance(seg, dict):
+            raise ValueError("Expected shot metadata as a JSON object")
+        if seg.get("check_cut_only") is True:
+            return self.check_cut(images, seg, authored_shot, fps, references)
         if seg.get("visual_only") is True or not (seg.get("speaker_units") or seg.get("text")):
             return images,0
         if not authored_shot.strip():
@@ -153,6 +168,45 @@ class PPCSpokenReferenceFrameGuard:
             raise ValueError("Source photograph match outside a short static shot opening; review authored shot or regenerate")
         # Only the suspect image slots change; subsequent mouth positions stay at their original times.
         return torch.cat((images[n:n+1].expand(n,-1,-1,-1),images[n:])),n
+
+    def check_cut(self, images, seg, authored_shot, fps, references):
+        """Only touch confirmed static frames wholly before a locked dialogue interval."""
+        if seg.get("visual_only") is True or not (seg.get("speaker_units") or seg.get("text")):
+            return images, 0
+        if not 8 <= fps <= 120:
+            return images, 0
+        timing = seg.get("locked_speech_windows")
+        if not isinstance(timing, dict) or timing.get("clock") != "decoded_video_frames":
+            return images, 0
+        spans = timing.get("intervals")
+        if not isinstance(spans,list) or not spans:
+            return images, 0
+        if any(not isinstance(span,(list,tuple)) or len(span)!=2
+               or any(type(n) is not int for n in span) or not 0<=span[0]<span[1]<=len(images)
+               for span in spans):
+            return images, 0
+        limit = min(round(fps*.25), min(start for start,_ in spans)-1, len(images)-3)
+        if limit < 1 or not authored_shot.strip():
+            return images, 0
+        allowed = permitted_slots(authored_shot, seg)
+        small = probe(images[:limit+3])
+        hits = torch.zeros(len(small), dtype=torch.bool)
+        for port, ref in references.items():
+            local = int(port.split("_")[1])
+            slot = seg.get(f"route_slot_{local}", seg.get(f"slot_{local}", local))
+            if {0,slot} & (allowed["shot"] | allowed["opening"] | allowed["ending"]):
+                continue
+            if isinstance(ref,torch.Tensor) and ref.ndim==4 and ref.numel()>0:
+                hits |= matched_frames(small, thumbnails(ref,images.shape[2]/images.shape[1]))
+        n = int(hits.sum().item())
+        if not 0<n<=limit or not hits[:n].all() or hits[n:].any():
+            return images, 0
+        delta = (small[1:] - small[:-1]).abs().mean(dim=(1,2,3))
+        if delta[n-1] < .12 or (n>1 and delta[:n-1].max() > .04):
+            return images, 0
+        fixed = images.clone()
+        fixed[:n] = images[n:n+1]
+        return fixed,n
 
 
 NODE_CLASS_MAPPINGS={"PPCSpokenReferenceFrameGuard":PPCSpokenReferenceFrameGuard}

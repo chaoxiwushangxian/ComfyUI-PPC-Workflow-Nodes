@@ -123,17 +123,17 @@ def contract(plan_text,source,meta_text,inventory):
         for j in range(1,10):
             p[f"compose_scene_{j}"]=j<=len(composed)
         return json.dumps(p,ensure_ascii=False)
+    silent_single=False
     if protected(meta):
         # The native planner has no speech source block for a standalone silent shot.
         silent_single=(meta.get("visual_only") is True and meta.get("source_blocks")==[] and
                        meta.get("shot")==meta.get("segment_index") and not any(meta.get(k) for k in
                        ("first_frame_enabled","last_frame_enabled","continuation","guide_enabled","carry_image")) and
                        len(sections(plan.get("prompt",""))[1])==1)
-        if silent_single:
-            return finish(cast_scope(plan,source,meta))
-        return finish(plan)
+        if not silent_single:
+            return finish(plan)
     plan=cast_scope(plan,source,meta)
-    _,shots=sections(source)
+    header,shots=sections(source)
     idx=meta.get("shot")
     if not isinstance(idx,int) or not 0<=idx<len(shots) or [n for n,_ in shots]!=list(range(1,len(shots)+1)):
         return finish(plan)
@@ -144,10 +144,10 @@ def contract(plan_text,source,meta_text,inventory):
     flags=inventory.lower().split(",")
     available={i for i,v in enumerate(flags,1) if v.strip() in ("0","false")} if len(flags)==9 else set()
     plate=plates[idx]
-    if plate and plate not in available:
+    if plate and (silent_single or plate not in available):
         return finish(plan)
     excluded=exclusive|({plate} if plate else set())
-    if excluded and excluded<=available:
+    if not silent_single and excluded and excluded<=available:
         old=[plan.get(f"route_slot_{i}",0) for i in range(1,10)]
         slots=[s for s in old if s and s not in excluded]
         if not slots and plate:
@@ -165,6 +165,39 @@ def contract(plan_text,source,meta_text,inventory):
         plan=revised
     if plate:
         return finish(plan,plate=plate)
+    from .shot_location_memory import location_anchor
+    visual=DIALOGUE.sub("",bodies[idx])
+    empty=(EMPTY.search(visual) or OFF.search(visual)) and not NEGATED_EMPTY.search(visual)
+    location=None if empty else location_anchor(header,bodies,plates,idx,meta)
+    if location:
+        scene,actors,locations=location
+        old=[plan.get(f"route_slot_{j}",0) for j in range(1,10)]
+        old=[slot for slot in old if slot]
+        foreground=[slot for slot in old if slot!=scene]
+        if (scene in available and actors.issubset(foreground) and set(old)<=available
+                and not ((set(old)&locations)-{scene})
+                and not any(plan.get(f"crop_{j}") for j in range(1,len(old)+1))):
+            revised=dict(plan)
+            actor_tags=" and ".join(f"<Picture {j}>" for j,slot in enumerate(foreground,1) if slot in actors)
+            parts=DIALOGUE.split(plan["prompt"])
+            def remap_picture(match):
+                i=int(match[1])-1
+                if not 0<=i<len(old):
+                    return match[0]
+                if old[i]==scene:
+                    return "the setting in "+actor_tags
+                return f"<Picture {foreground.index(old[i])+1}>"
+            for k in range(0,len(parts),2):
+                parts[k]=PICTURE.sub(remap_picture,parts[k])
+            revised["prompt"]="Keep the location shown around the subject in "+actor_tags+".\n"+"".join(parts)
+            for j in range(1,10):
+                revised[f"route_slot_{j}"]=foreground[j-1] if j<=len(foreground) else 0
+            out=json.loads(finish(revised,scene))
+            for j,slot in enumerate(foreground,1):
+                out[f"compose_scene_{j}"]=slot in actors
+            return json.dumps(out,ensure_ascii=False)
+    if silent_single:
+        return finish(plan)
     job=choose(source,meta,plan)
     if not job:
         return finish(plan)

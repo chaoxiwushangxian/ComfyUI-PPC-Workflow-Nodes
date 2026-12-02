@@ -14,6 +14,14 @@ MODEL_NAME = "faster-whisper-small"
 HAN = re.compile(r"[\u3400-\u9fff\U00020000-\U000323af]")
 
 
+# One-to-one, unambiguous pairs only. No phrase conversion or pronunciation
+# matching: each index still refers to the same primary ASR character time.
+SCRIPT_VARIANTS = str.maketrans({
+    "這": "这", "陣": "阵", "見": "见", "樓": "楼", "對": "对",
+    "濤": "涛", "緊": "紧",
+})
+
+
 def locate_dispute(script, primary_asr_json, duration_ms):
     def review(reason):
         return {"state": "review", "reason": reason}
@@ -30,7 +38,8 @@ def locate_dispute(script, primary_asr_json, duration_ms):
     heard = "".join(spoken_text(row["text"]) for row in rows)
     if not expected or len(expected) != len(heard):
         return review("missing or extra text")
-    differences = [i for i, (a, b) in enumerate(zip(expected, heard)) if a != b]
+    comparable = zip(expected.translate(SCRIPT_VARIANTS), heard.translate(SCRIPT_VARIANTS))
+    differences = [i for i, (a, b) in enumerate(comparable) if a != b]
     if not differences:
         return {"state": "no_dispute", "reason": "primary text matches; independent ASR skipped"}
     index = differences[0]
@@ -134,8 +143,8 @@ class PPCSingleCharacterASRReview:
                 result["reason"] = "disputed source window has no usable audio"
             else:
                 result["window_pcm_sha256"] = hashlib.sha256(samples.astype("<f4", copy=False).tobytes()).hexdigest()
-                independent = spoken_text(transcribe_window(samples, rate))
-                if independent == expected:
+                independent = spoken_text(transcribe_window(samples, rate)).translate(SCRIPT_VARIANTS)
+                if independent == expected.translate(SCRIPT_VARIANTS):
                     result.update(state="supported_by_window", reason="independent window matches complete scripted line")
                 else:
                     result["reason"] = "independent window did not confirm the complete line"

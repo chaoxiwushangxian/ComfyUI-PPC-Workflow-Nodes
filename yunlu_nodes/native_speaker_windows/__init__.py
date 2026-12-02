@@ -4,6 +4,7 @@ from bisect import bisect_left
 from fractions import Fraction
 from functools import partial
 
+from .named_turns import parse_named_turns
 from .speaker_route import VoiceWindow
 
 
@@ -17,9 +18,11 @@ def seconds(clock):
 
 def parse_turns(prompt):
     matches = list(LINE.finditer(prompt))
+    if not matches:
+        return parse_named_turns(prompt)
     # An untimed or partly timed script already has a native route. Only apply
     # a hard reference window when every authored line has a known interval.
-    if not matches or len(matches) != prompt.count("<d>") or {m[1] for m in matches} != {"A", "B"}:
+    if len(matches) != prompt.count("<d>") or {m[1] for m in matches} != {"A", "B"}:
         return None
     turns = []
     for role, slot, start, stop in (m.groups() for m in matches):
@@ -61,7 +64,10 @@ class PPCNativeSpeakerWindows:
     CATEGORY = "PPC/H3"
 
     def apply(self, model, prompt, diagnose_sampling=False):
-        turns = parse_turns(prompt)
+        try:
+            turns = parse_turns(prompt)
+        except ValueError:
+            turns = None
         if turns is None:
             logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
             return (model,)

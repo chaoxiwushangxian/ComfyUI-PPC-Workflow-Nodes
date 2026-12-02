@@ -276,3 +276,55 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
         self.assertEqual(bypass["outcome"], "failed")
         self.assertFalse(bypass["route_called"])
         self.assertEqual(bypass["packed_routes"][0]["blocks_entered"], {"0": 1})
+
+    def test_named_chinese_and_compiled_lines_map_actual_audio_slots(self):
+        dialogue = (
+            "0–3 秒：动作描述。\n"
+            "小岚（内心独白）：先等等。\n"
+            "3–7 秒：动作描述。\n"
+            "Within this shot, 林川 is the speaker for this exact line: <d>说吧。</d>. Listeners stay silent.\n"
+            "7–11 秒：台词（小岚）：<d>好的。</d>\nPerformance: Keep the scene continuous."
+        )
+        binding = "小岚 = <Audio 2>；林川使用 <Audio 1> 作为音色\n"
+        expected = [(0, 3, "B"), (3, 7, "A"), (7, 11, "B")]
+        self.assertEqual(parse_turns(binding + dialogue), expected)
+        self.assertEqual(parse_turns(binding.replace("Audio 2", "Audio 0")
+                                    .replace("Audio 1", "Audio 2").replace("Audio 0", "Audio 1") + dialogue),
+                         [(0, 3, "A"), (3, 7, "B"), (7, 11, "A")])
+        original = Model()
+        routed, = PPCNativeSpeakerWindows().apply(original, binding + dialogue)
+        self.assertIsNot(routed, original)
+        self.assertFalse(original.patches)
+        self.assertEqual(len(routed.patches), 2)
+
+    def test_named_english_windows_and_legacy_three_turn_order(self):
+        prompt = ("<Audio 1> = Jo\nSam (voice: <Audio 2>)\n"
+                  "from 00:00.000 to 00:01.250:\nJo (inner monologue): Take a breath.\n"
+                  "1.250–2.5 seconds: Within this shot, Sam is the speaker for this exact line: <d>Ready?</d>")
+        self.assertEqual(parse_turns(prompt), [(0, 1.25, "A"), (1.25, 2.5, "B")])
+        legacy = "\n".join((B, A, B))
+        legacy = legacy.replace("0:00.075, finishes by 0:00.10", "0:00.00, finishes by 0:00.025", 1)
+        self.assertEqual([role for _, _, role in parse_turns(legacy)], ["B", "A", "B"])
+
+    def test_ambiguous_named_scripts_keep_original_model(self):
+        text = ("0–2 秒：\n台词（甲）：<d>你好。</d>\n"
+                "2–4 秒：\n台词（乙）：<d>再见。</d>")
+        aliases = "甲=<Audio 1>\n乙=<Audio 2>\n"
+        cases = (
+            text,
+            aliases + text.replace("2–4 秒：\n", ""),
+            aliases + text.replace("2–4", "0–2"),
+            aliases + text.replace("2–4", "1–4"),
+            aliases + text.replace("台词（乙）", "旁白"),
+            aliases + text + "\n[Shot 3]\n甲：没有时间。",
+            aliases + text + "\n[Shot 3] 甲：没有时间。",
+            aliases + text + "\n<d>额外台词。</d>",
+            aliases + "甲=<Audio 2>\n" + text,
+            aliases.replace("Audio 2", "Audio 1") + text,
+        )
+        for prompt in cases:
+            with self.subTest(prompt=prompt):
+                original = Model()
+                self.assertIsNone(parse_turns(prompt))
+                self.assertIs(PPCNativeSpeakerWindows().apply(original, prompt)[0], original)
+                self.assertFalse(original.patches)

@@ -9,6 +9,14 @@ A alone speaks with <Audio 1> from 0:00.00, finishes by 0:00.20: <d>First sample
 B alone speaks with <Audio 2> from 0:00.30, finishes by 0:00.50: <d>Second sample.</d>
 ```
 
+Named prompts can bind voice slots on separate lines (for example,
+`Lin = <Audio 1>` and `Chen = <Audio 2>`) and give one unambiguous time
+range before each named utterance. It accepts the compiled `Within this shot`
+speaker line, Chinese `台词（姓名）`, and a named inner monologue.
+Positions and names alone do not imply a reference slot. If a time range
+contains several speakers without their own ranges, or a spoken line is
+unbound or untimed, keep the native model.
+
 For complete timing, a cloned model limits direct attention from each target audio window to its own voice reference. Silent windows exclude both voice references and other streams retain their native attention visibility. Untimed, partly timed and single-speaker prompts return the original model. Conflicting intervals, incompatible callbacks and pre-existing overrides fail explicitly.
 
 For the KJNodes MiniMax H3 Memory Efficient Sage patch, the block replacement uses the native H3 `attention` callback and calls the installed Sage kernel on each filtered Q/K/V group. The original Sage forward retains its projections, rotary embeddings, native head groups and output projection. Other implementations may still trigger the bypass error if they do not honor the block or attention override interfaces.

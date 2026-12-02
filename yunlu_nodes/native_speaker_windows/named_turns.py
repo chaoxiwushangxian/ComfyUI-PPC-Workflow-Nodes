@@ -38,13 +38,10 @@ def clock_seconds(value):
     return int(minutes) * 60 + Fraction(seconds) if colon else Fraction(minutes)
 
 
-def parse_named_turns(prompt):
-    # NFKC is for matching punctuation only. The original prompt never leaves
-    # the caller and neither dialogue nor lip-sync instructions are rewritten.
-    lines = unicodedata.normalize("NFKC", prompt).splitlines()
+def split_bindings(lines):
     owners = {}
     content = []
-    for line in lines:
+    for index, line in enumerate(lines):
         parts = [part.strip().rstrip("。") for part in line.split(";") if part.strip()]
         matches = [next((match for pattern in BINDINGS
                          if (match := pattern.fullmatch(part))), None) for part in parts]
@@ -54,19 +51,41 @@ def parse_named_turns(prompt):
                 name, slot = (second, first) if first in ("1", "2") else (first, second)
                 name = name.casefold()
                 if name in owners and owners[name] != slot:
-                    return None
+                    return None, []
                 owners[name] = slot
             continue
         if any(matches):
-            return None
-        content.append(line.strip())
-    if len(owners) != 2 or set(owners.values()) != {"1", "2"}:
+            return None, []
+        content.append((index, line))
+    return owners, content
+
+
+def named_utterance(line):
+    """Return the name and speech span, leaving compiler directions outside it."""
+    if match := WITHIN.fullmatch(line):
+        return match[1], match.span(2)
+    if match := NAMED.fullmatch(line):
+        return (match[1], match.span(2)) if match[1] else (match[3], match.span(4))
+    if (match := PLAIN.fullmatch(line)) and match[1].casefold() not in NON_SPEECH:
+        return match[1], match.span(2)
+    return None
+
+
+def has_unparsed_speech(line):
+    return bool(re.search(r"</?d>|^(?:台词|旁白|内心独白|Within this shot)", line, re.I))
+
+
+def parse_named_turns(prompt):
+    # NFKC affects matching only; the original prompt is not rewritten.
+    owners, content = split_bindings(unicodedata.normalize("NFKC", prompt).splitlines())
+    if owners is None or len(owners) != 2 or set(owners.values()) != {"1", "2"}:
         return None
 
     current = None
     turns = []
     tagged = 0
-    for line in content:
+    for _, line in content:
+        line = line.strip()
         timed = RANGE.match(line)
         if timed:
             current = tuple(map(clock_seconds, timed.group("start", "end")))
@@ -74,18 +93,13 @@ def parse_named_turns(prompt):
         elif (heading := SHOT.match(line)):
             current = None
             line = line[heading.end():].lstrip(" :")
-        match = WITHIN.fullmatch(line)
-        if match:
-            name, speech = match.groups()
-        elif (match := NAMED.fullmatch(line)):
-            first, first_speech, second, second_speech = match.groups()
-            name, speech = (first, first_speech) if first else (second, second_speech)
-        elif (match := PLAIN.fullmatch(line)) and match[1].casefold() not in NON_SPEECH:
-            name, speech = match.groups()
-        else:
-            if re.search(r"</?d>|^(?:台词|旁白|内心独白|Within this shot)", line, re.I):
+        utterance = named_utterance(line)
+        if utterance is None:
+            if has_unparsed_speech(line):
                 return None
             continue
+        name, speech_span = utterance
+        speech = line[speech_span[0]:speech_span[1]]
         if "<" in speech or ">" in speech:
             if not TAG.fullmatch(speech.strip()):
                 return None

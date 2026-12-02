@@ -6,6 +6,7 @@ from functools import partial
 
 from .named_turns import parse_named_turns
 from .speaker_route import VoiceWindow, condition_flags
+from .timed_speaker_plan import PPCH3TimedSpeakerPlan
 
 
 LINE = re.compile(r"^([AB]) alone speaks with <Audio ([12])> from ([0-9]+:[0-5][0-9](?:[.][0-9]+)?), finishes by ([0-9]+:[0-5][0-9](?:[.][0-9]+)?): <d>[^<>]+</d>", re.MULTILINE)
@@ -123,4 +124,7 @@ class PPCNativeSpeakerWindows:
         return (clone,)
 
 
-NODE_CLASS_MAPPINGS = {"PPCNativeSpeakerWindows": PPCNativeSpeakerWindows}
+NODE_CLASS_MAPPINGS = {
+    "PPCNativeSpeakerWindows": PPCNativeSpeakerWindows,
+    "PPCH3TimedSpeakerPlan": PPCH3TimedSpeakerPlan,
+}

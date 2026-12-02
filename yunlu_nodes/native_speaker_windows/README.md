@@ -51,3 +51,17 @@ heads, queries or samples. Untimed and partial scripts still use the unwrapped
 model. The log contains no request text or audio. Route execution and slot order
 do not establish the audible voice identity or independently authenticate the
 audio attached to a slot.
+
+## Plan timing before generation
+
+Connect the single `PPCH3TimedSpeakerPlan.prompt` output to both the H3 text
+encoder and `PPCNativeSpeakerWindows.prompt`. Supply the actual segment
+duration in seconds and explicit `Name = <Audio N>` bindings in the prompt or
+`voice_bindings`. Set `is_final` and pass the resolved user hold in
+`tail_seconds` for the terminal segment. Standalone numeric pause directions
+between utterances are retained and scheduled. Speech duration is estimated
+from the text at a bounded speaking pace. A longer segment does not stretch
+short speeches. The input passes through unchanged when it includes authored
+clocks, lacks an unambiguous binding, or cannot fit the estimated speech,
+pauses and final hold. This planning uses no recorded ASR, and it leaves final
+delivery and speech-completeness checks in place.

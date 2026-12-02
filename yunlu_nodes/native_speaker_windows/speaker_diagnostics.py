@@ -6,6 +6,8 @@ import json
 import logging
 from uuid import uuid4
 
+from .speaker_route import condition_flags
+
 
 LOGGER = logging.getLogger(__name__)
 SCHEMA = "PPCNativeSpeakerWindows.sampling.v1"
@@ -17,14 +19,10 @@ class SamplingDiagnostics:
         previous = model.model_options.get("model_function_wrapper")
 
         def observe(model_function, arguments):
-            flags = arguments.get("cond_or_uncond")
-            flags = list(flags) if isinstance(flags, (tuple, list)) and all(
-                type(flag) is int and flag in (0, 1) for flag in flags
-            ) else []
-            if flags and 0 not in flags:
-                return invoke(model_function, arguments)
+            flags = condition_flags(arguments.get("cond_or_uncond"))
             state = {}
-            token = self.current.set(state)
+            bypasses = Counter()
+            token = self.current.set((state, bypasses))
             outcome = "failed"
             try:
                 output = invoke(model_function, arguments)
@@ -35,10 +33,11 @@ class SamplingDiagnostics:
                 LOGGER.warning("%s %s", SCHEMA, json.dumps({
                     "forward_id": uuid4().hex,
                     "condition_flags": flags,
-                    "positive_only": flags == [0] * len(flags) if flags else None,
+                    "positive_only": 1 not in flags if flags else None,
                     "outcome": outcome,
                     "route_called": any(entry["attention_calls"] for entry in state.values()),
                     "packed_routes": list(state.values()),
+                    "bypass_reasons": dict(bypasses),
                 }, separators=(",", ":")))
 
         def invoke(model_function, arguments):
@@ -48,10 +47,16 @@ class SamplingDiagnostics:
 
         model.set_model_unet_function_wrapper(observe)
 
+    def bypass(self, reason):
+        current = self.current.get()
+        if current is not None:
+            current[1][reason] += 1
+
     def block(self, layout, windows, index, backend):
-        state = self.current.get()
-        if state is None:
+        current = self.current.get()
+        if current is None:
             return None
+        state, _ = current
         segments = tuple(layout.segments)
         key = layout.signature, segments
         if key not in state:

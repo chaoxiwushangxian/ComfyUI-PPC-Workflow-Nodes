@@ -5,7 +5,7 @@ from fractions import Fraction
 from functools import partial
 
 from .named_turns import parse_named_turns
-from .speaker_route import VoiceWindow
+from .speaker_route import VoiceWindow, condition_flags
 
 
 LINE = re.compile(r"^([AB]) alone speaks with <Audio ([12])> from ([0-9]+:[0-5][0-9](?:[.][0-9]+)?), finishes by ([0-9]+:[0-5][0-9](?:[.][0-9]+)?): <d>[^<>]+</d>", re.MULTILINE)
@@ -82,9 +82,24 @@ class PPCNativeSpeakerWindows:
             diagnostics = SamplingDiagnostics(clone)
 
         def route_block(args, callbacks, *, index, sage=None):
+            flags = condition_flags(args["transformer_options"].get("cond_or_uncond"))
             layout = args["layout"]
-            if sum(kind == "ref_audio" for _, _, kind in layout.segments) != 2:
-                raise ValueError("Expected the two-reference positive H3 branch")
+            ref_count = sum(kind == "ref_audio" for _, _, kind in layout.segments)
+            reason = None
+            if not flags:
+                reason = "unknown_condition"
+            elif 0 not in flags:
+                reason = "negative_condition"
+            elif 1 in flags:
+                reason = "mixed_conditions"
+            elif ref_count != 2:
+                reason = "positive_without_two_audio_references"
+            if reason is not None:
+                if diagnostics is not None:
+                    diagnostics.bypass(reason)
+                # The host callback already owns the current attention
+                # implementation. Keep its arguments and overrides intact.
+                return callbacks["original_block"](args)
             key = layout.signature, tuple(layout.segments)
             if key not in routes:
                 windows = windows_for(turns, layout.signature[-1])

@@ -2,6 +2,13 @@
 from dataclasses import dataclass
 
 
+
+def condition_flags(flags):
+    """Read the host's CFG batch markers (0 conditional, 1 unconditional)."""
+    if isinstance(flags, (list, tuple)) and all(type(flag) is int and flag in (0, 1) for flag in flags):
+        return tuple(flags)
+    return ()
+
 @dataclass(frozen=True)
 class VoiceWindow:
     start: int

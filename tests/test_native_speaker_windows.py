@@ -125,7 +125,7 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                                            (14, 15, "video")))
         q = torch.zeros((1, 5, 15, 2))
         v = torch.arange(15, dtype=torch.float32).reshape(1, 1, 15, 1).expand_as(q)
-        args = {"layout": layout, "transformer_options": {}}
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
 
         def native_block(parameters):
             route = parameters["transformer_options"]["optimized_attention_override"]
@@ -144,11 +144,11 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                     keys.discard(3)
             expected.append(sum(keys) / len(keys))
         torch.testing.assert_close(output, torch.tensor(expected).reshape(1, 15, 1).expand(1, 15, 10))
-        self.assertEqual(args["transformer_options"], {})
+        self.assertEqual(args["transformer_options"], {"cond_or_uncond": [0]})
         with self.assertRaisesRegex(RuntimeError, "bypassed"):
             patch(args, {"original_block": lambda _: None})
         with self.assertRaisesRegex(ValueError, "override"):
-            patch({**args, "transformer_options": {"optimized_attention_override": object()}},
+            patch({**args, "transformer_options": {"cond_or_uncond": [0], "optimized_attention_override": object()}},
                   {"original_block": native_block})
         original.patches["double_block", 1] = object()
         with self.assertRaisesRegex(ValueError, "Existing DiT block"):
@@ -164,7 +164,7 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                                            (14, 15, "video")))
         generator = torch.Generator().manual_seed(42)
         query, keys, values = (torch.randn(1, 15, 5, 3, generator=generator) for _ in range(3))
-        args = {"layout": layout, "transformer_options": {}}
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
 
         def block_with_attention(parameters):
             replacement = parameters["attention"]
@@ -184,7 +184,7 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
         ).transpose(1, 2)
         torch.testing.assert_close(routed, expected)
         torch.testing.assert_close(keys, original_keys)
-        self.assertEqual(args["transformer_options"], {})
+        self.assertEqual(args["transformer_options"], {"cond_or_uncond": [0]})
         self.assertEqual(clone.attention.forward_calls, 1)
         self.assertEqual(original.attention.forward_calls, 0)
         self.assertIs(minimax_sageattn_forward.__globals__["_sageattn_int8_fp8_nhd"],
@@ -221,7 +221,7 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                 result = route(None, tensors, tensors, tensors, 1, skip_reshape=True)
                 barrier.wait(timeout=5)
                 return result
-            return patch({"layout": layout, "transformer_options": {}}, {"original_block": block})
+            return patch({"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}, {"original_block": block})
 
         arguments = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
         with self.assertLogs(level="WARNING") as logs:
@@ -230,7 +230,6 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                 for future in futures:
                     future.result(timeout=10)
             observe(lambda *args: None, arguments)
-            observe(lambda *args: None, {**arguments, "cond_or_uncond": [1]})
         rows = [json.loads(line.split(".sampling.v1 ", 1)[1]) for line in logs.output]
         self.assertEqual(len({row["forward_id"] for row in rows}), 3)
         for row in rows[:2]:
@@ -260,7 +259,7 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
 
         def sample(block):
             return observe(lambda *args: patch(
-                {"layout": layout, "transformer_options": {}}, {"original_block": block}), context)
+                {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}, {"original_block": block}), context)
 
         def route_twice(arguments):
             tensor = torch.zeros(1, 15, 1, 2)
@@ -328,3 +327,63 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                 self.assertIsNone(parse_turns(prompt))
                 self.assertIs(PPCNativeSpeakerWindows().apply(original, prompt)[0], original)
                 self.assertFalse(original.patches)
+
+    def test_cfg_bypass_preserves_original_attention_and_reports_the_reason(self):
+        reference_layouts = {
+            count: SimpleNamespace(segments=tuple((i, i + 1, "ref_audio") for i in range(count)))
+            for count in (0, 1, 2)
+        }
+        cases = (
+            ([1], 0, "negative_condition"),
+            ([1], 2, "negative_condition"),
+            ([0, 1], 2, "mixed_conditions"),
+            ([1, 0], 0, "mixed_conditions"),
+            (None, 2, "unknown_condition"),
+            ([], 2, "unknown_condition"),
+            ([False], 2, "unknown_condition"),
+            ([0], 0, "positive_without_two_audio_references"),
+            ([0], 1, "positive_without_two_audio_references"),
+        )
+        for model_class in (Model, SageModel):
+            model, = PPCNativeSpeakerWindows().apply(model_class(), PROMPT, diagnose_sampling=True)
+            patch = model.patches["double_block", 0]
+            observe = model.model_options["model_function_wrapper"]
+            for flags, count, reason in cases:
+                with self.subTest(model=model_class.__name__, flags=flags, count=count):
+                    options = {"cond_or_uncond": flags, "optimized_attention_override": object()}
+                    attention = object()
+                    args = {"layout": reference_layouts[count], "transformer_options": options,
+                            "attention": attention}
+                    result = object()
+
+                    def original(actual):
+                        self.assertIs(actual, args)
+                        self.assertIs(actual["transformer_options"], options)
+                        self.assertIs(actual["attention"], attention)
+                        return result
+
+                    with self.assertLogs(level="WARNING") as records:
+                        output = observe(lambda *unused: patch(args, {"original_block": original}), {
+                            "input": None, "timestep": None, "c": {}, "cond_or_uncond": flags,
+                        })
+                    self.assertIs(output, result)
+                    evidence = json.loads(records.output[0].split(".sampling.v1 ", 1)[1])
+                    self.assertFalse(evidence["route_called"])
+                    self.assertEqual(evidence["bypass_reasons"], {reason: 1})
+
+    def test_negative_uses_the_models_sage_forward_without_injecting_a_replacement(self):
+        original = SageModel()
+        model, = PPCNativeSpeakerWindows().apply(original, PROMPT)
+        layout = SimpleNamespace(segments=((0, 1, "text"), (1, 5, "audio")))
+        patch = model.patches["double_block", 0]
+        tensor = torch.zeros((1, 5, 1, 2))
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [1]}}
+
+        def native_block(call):
+            self.assertNotIn("attention", call)
+            return model.forward([tensor.clone() for _ in range(3)])
+
+        output = patch(args, {"original_block": native_block})
+        torch.testing.assert_close(output, tensor)
+        self.assertEqual(model.attention.forward_calls, 1)
+        self.assertEqual(original.attention.forward_calls, 0)

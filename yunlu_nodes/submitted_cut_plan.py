@@ -5,11 +5,9 @@ from copy import deepcopy
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
 
-from .submitted_take_plan import PIC, SAME, SHOT, SOUND, stamp
+from .submitted_take_plan import CLOCK, PIC, SAME, SHOT, SOUND, stamp
 
-CLOCK=re.compile(r"(?<![\d:])(\d{2,}|\d(?=:[0-5]\d\.)):(\d{2}(?:\.\d+)?)(?![\d:])")
-
-BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match|uses?)\s*<Picture|(?:show|display|insert)\s+(?:the\s+)?original\s+(?:image|photo|page)|首帧图|尾帧图|原图插镜|原样展示|明确插图",re.I)
+BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match|uses?)\s*<Picture|(?:show|display|insert)\s+(?:the\s+)?original\s+(?:image|photo|page)|\b(?:is|as)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}insert source\b|\b(?:shown|used)\s+(?:only\s+)?as\s+(?:the\s+)?(?:original|complete)\s+(?:page|image|photo)\b|首帧图|尾帧图|原图插镜|原样展示|明确插图",re.I)
 PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuation","carry_image",
            "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
 
@@ -138,3 +136,19 @@ def authored_cut_plan(plan,env,duration_mode):
         output.append(s)
         begin=end
     return dict(plan,count=len(output),segments=output,output_frames=bounds[-1],actual_seconds=bounds[-1]/24)
+
+
+
+def add_delivery_windows(candidate,native):
+    """Copy shot permissions and provenance onto the kept, segment-local frame clock."""
+    for group in candidate["segments"]:
+        if not group.get("submitted_authored_cut_group"):
+            continue
+        indices=group["authored_shot_indices"]
+        cuts=group["local_cut_frames"]+[group["keep_count"]]
+        if (len(cuts)!=len(indices)+1 or cuts[0]!=0
+                or any(b<=a for a,b in zip(cuts,cuts[1:]))):
+            raise ValueError("invalid authored delivery windows")
+        group["authored_shot_windows"]=[
+            {"start":cuts[i],"end":cuts[i+1],"metadata":deepcopy(native["segments"][index])}
+            for i,index in enumerate(indices)]

@@ -72,7 +72,37 @@ def chrome_length(images, fps):
         return 0
     return end
 
-def authored_cut_repairs(images, segment, fps):
+AUTHORED_LAYOUT = re.compile(r"分屏|拼图|拼贴|上下对照|split[- ]screen|side[- ]by[- ]side|collage|contact sheet|multi[- ]panel", re.I)
+
+
+def copied_photo_band(frame, references):
+    """Find the center of a real input photo embedded at display width in a vertical frame."""
+    height = round(64 * frame.shape[0] / frame.shape[1])
+    if not 64 <= height <= 160:
+        return set()
+    pixels = F.interpolate(frame.permute(2,0,1)[None,:3].float(), size=(height,64), mode="area")[0,:, :,10:54].cpu()
+    hits = set()
+    for index, photo in enumerate(references):
+        for width in (60,62,64,66,68):
+            h = round(width * photo.shape[1] / photo.shape[2])
+            if not 24 <= h <= height:
+                continue
+            scaled = F.interpolate(photo[:1,:,:,:3].permute(0,3,1,2).float(),size=(h,width),mode="area")[0].cpu()
+            left = (width-44)//2
+            template = scaled[:,h//4:3*h//4,left:left+44]
+            ref = template-template.mean(dim=(1,2),keepdim=True)
+            if ref.square().mean().item()<.004:
+                continue
+            strips = pixels.unfold(1,template.shape[1],1).permute(1,0,3,2)
+            centered = strips-strips.mean(dim=(2,3),keepdim=True)
+            corr = (centered*ref).sum(dim=(1,2,3))/(centered.square().sum(dim=(1,2,3))*ref.square().sum()).clamp_min(1e-12).sqrt()
+            if ((corr>.82)&((strips-template).abs().mean(dim=(1,2,3))<.08)).any():
+                hits.add(index)
+                break
+    return hits
+
+
+def authored_cut_repairs(images, segment, fps, references=()):
     """Find a confident player frame beginning close to each compiled cut."""
     if not 8 <= fps <= 120 or not isinstance(segment, dict):
         return []
@@ -95,6 +125,8 @@ def authored_cut_repairs(images, segment, fps):
         meta = window.get("metadata")
         if not silent_shot_body(meta).strip() or AUTHORED_SCREEN.search(meta["prompt"]):
             continue
+        if references and AUTHORED_LAYOUT.search(meta["prompt"]):
+            continue
         if i:
             prior = windows[i-1].get("metadata")
             if (not silent_shot_body(prior).strip() or prior.get("last_frame_enabled")
@@ -114,6 +146,16 @@ def authored_cut_repairs(images, segment, fps):
             if cut and delta[cut-probe_start-1] < .13:
                 continue
             count = chrome_length(images[cut:end], fps)
+            if not count and references and cut == start:
+                # Only consider a static prefix at the authored boundary. Require the
+                # same photograph at both ends and its disappearance at the next frame.
+                k = prefix_length(images[cut:end],meta,fps)
+                if k:
+                    first = copied_photo_band(images[cut],references)
+                    if first:
+                        last = first & copied_photo_band(images[cut+k-1],references)
+                        if last and last - copied_photo_band(images[cut+k],references):
+                            count = k
             if count:
                 repairs.append((cut,count))
                 break
@@ -152,14 +194,18 @@ class PPCVisualOnlyOpeningGuard:
     RETURN_NAMES=("images","removed_prefix_frames")
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0,"min":8.0,"max":120.0})}}
-    def apply(self,images,segment_json,fps):
+        return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0,"min":8.0,"max":120.0})},
+                "optional":{f"ref_{i}":("IMAGE",) for i in range(1,10)}}
+    def apply(self,images,segment_json,fps,**reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
             return images,0
         if isinstance(segment,dict) and "authored_shot_windows" in segment:
-            repairs = authored_cut_repairs(images, segment, fps)
+            references = tuple(img for img in reference_inputs.values()
+                               if isinstance(img,torch.Tensor) and img.ndim==4 and img.shape[0]>0
+                               and min(img.shape[1:3])>1 and img.shape[3]>=3)
+            repairs = authored_cut_repairs(images, segment, fps, references)
             if not repairs:
                 return images,0
             fixed = images.clone()

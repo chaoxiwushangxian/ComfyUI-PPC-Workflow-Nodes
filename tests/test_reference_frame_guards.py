@@ -77,6 +77,45 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                 self.assertIs(got, images)
                 self.assertEqual(count, 0)
 
+    def test_authored_cut_repairs_only_matching_optional_photo(self):
+        height, width, cut, count = 96, 64, 24, 5
+        rows = torch.arange(height)[:, None]
+        columns = torch.arange(width)[None, :]
+        photo = torch.where(columns % 16 < 8, .83, .25).expand(height, width)
+        photo = photo.unsqueeze(-1).repeat(1, 1, 3)
+        after = torch.where(rows % 16 < 8, .66, .17).expand(height, width)
+        after = after.unsqueeze(-1).repeat(1, 1, 3)
+        images = torch.cat((torch.full((cut, height, width, 3), .58),
+                            photo.repeat(count, 1, 1, 1),
+                            after.repeat(31, 1, 1, 1)))
+        guard = PPCVisualOnlyOpeningGuard()
+        self.assertEqual(tuple(guard.INPUT_TYPES()["optional"]),
+                         tuple(f"ref_{i}" for i in range(1, 10)))
+
+        def request(metadata):
+            return json.dumps({"authored_shot_windows": [
+                {"start": 0, "end": cut, "metadata": visual_metadata()},
+                {"start": cut, "end": len(images), "metadata": metadata},
+            ]})
+
+        normal = visual_metadata()
+        fixed, replaced = guard.apply(images, request(normal), 24, ref_3=photo.unsqueeze(0))
+        self.assertEqual(replaced, count)
+        self.assertEqual(fixed.shape, images.shape)
+        self.assertTrue(torch.equal(fixed[:cut], images[:cut]))
+        self.assertTrue(torch.equal(fixed[cut:cut + count], after.expand_as(fixed[cut:cut + count])))
+        self.assertTrue(torch.equal(fixed[cut + count:], images[cut + count:]))
+        for metadata, refs in (
+            (normal, {}),
+            (normal, {"ref_3": after.unsqueeze(0)}),
+            (visual_metadata("Keep an intentional split-screen."), {"ref_3": photo.unsqueeze(0)}),
+            ({**normal, "text": "Speaking at the cut."}, {"ref_3": photo.unsqueeze(0)}),
+        ):
+            with self.subTest(metadata=metadata, supplied=bool(refs)):
+                out, replaced = guard.apply(images, request(metadata), 24, **refs)
+                self.assertEqual(replaced, 0)
+                self.assertIs(out, images)
+
     def test_spoken_cut_uses_decoded_clock_and_preserves_mouth_frames(self):
         ref = torch.zeros(1, 48, 32, 3)
         ref[:, :, :16] = 1

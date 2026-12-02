@@ -8,7 +8,11 @@ SHOT = re.compile(r"(?im)^[ \t]*\[Shot[ \t]+(\d+)\](?:[ \t]+At[ \t]+(\d+):([0-5]
 SOUND = re.compile(r"(?im)^[ \t]*(?:overall_soundscape|non_diegetic_music):")
 SAME = re.compile(r"\bsame uninterrupted take\b|\bone continuous take\b|同一连续镜头|同一个连续镜头|一镜到底", re.I)
 PROTECTED = re.compile(r"<(?:d>|audio\s|video\s|subject\s)|首帧|尾帧|原图|插图|换场|转场|切镜|切换|蒙太奇|原样展示|无缝衔接|转场|first frame|last frame|keyframe|cut to|hard cut|cutaway|crossfade|dissolve|transition|montage|@PPC_|insert|show (?:the )?original|new (?:location|scene)|scene change",re.I)
-CLOCK = re.compile(r"(?<![\d:])(\d+):([0-5]\d(?:\.\d+)?)(?![\d:])")
+# Framing ratios in prose can follow "at" too. Padded minutes or fractional
+# seconds still identify a time, even when the digits resemble a common ratio.
+CLOCK = re.compile(
+    r"(?<![\d:])(?!(?:9:16|16:10)(?!\d|\.\d))"
+    r"(\d+):([0-5]\d(?:\.\d+)?)(?![\d:])")
 PIC = re.compile(r"<Picture\s+(\d+)>",re.I)
 # Only fields that describe an individual beat can vary within a compatible take.
 PER_BEAT = {"shot","segment_index","output_start","model_frames","keep_count","measured_seconds",
@@ -147,13 +151,13 @@ class PPCSubmittedTakePlan:
     def INPUT_TYPES(cls):
         return {"required":{"native_plan":("STRING",{"forceInput":True}),
                             "current_request":("STRING",{"forceInput":True})},
-                "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True})}}
+                "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode=""):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
@@ -162,6 +166,9 @@ class PPCSubmittedTakePlan:
                 if candidate is None and group_authored_cuts:
                     from .submitted_cut_plan import authored_cut_plan
                     candidate=authored_cut_plan(plan,request,duration_mode)
+                if candidate and emit_authored_windows:
+                    from .submitted_cut_plan import add_delivery_windows
+                    add_delivery_windows(candidate,plan)
                 if candidate:
                     return json.dumps(candidate,ensure_ascii=False),True
             except (KeyError,TypeError,ValueError,IndexError,OverflowError):

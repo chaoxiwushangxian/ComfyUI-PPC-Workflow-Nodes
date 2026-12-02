@@ -16,6 +16,10 @@ NEGATIVE = re.compile(r"不要|禁止|不得|不可|不能|do not|must not|never
 
 OPENING = re.compile(r"首帧|first[ -]?frame", re.I)
 ENDING = re.compile(r"尾帧|last[ -]?frame", re.I)
+ORIGINAL_INSERT = re.compile(
+    r"^\s*<Picture\s+(\d+)>\s+(?:is|remains) the (?:sole|only) (?:image )?source,\s*"
+    r"(?:shown|displayed) as (?:the (?:complete|full) original (?:[\w-]+ ){0,3}(?:page|image|photo|picture)"
+    r"|a same-source local enlargement only)\b", re.I)
 
 
 def edge_clauses(line):
@@ -53,6 +57,9 @@ def permitted_slots(source, seg):
         source = section + "\n" + "\n".join(global_rules)
     sentences = re.split(r"[。！？;；\n]|(?<=[.!?])\s+", source)
     for line in (clause for sentence in sentences for clause in edge_clauses(sentence)):
+        insert = ORIGINAL_INSERT.match(line)
+        if insert and not NEGATIVE.search(re.sub(r"\bwithout redrawing\b", "", line[insert.end():], flags=re.I)):
+            permits["shot"].add(int(insert[1]))
         if NEGATIVE.search(line):
             continue
         if SHOW.search(line) or (FRAME.search(line) and (SLOT.search(line) or PHOTO.search(line))):

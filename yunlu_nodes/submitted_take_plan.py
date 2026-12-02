@@ -133,13 +133,13 @@ class PPCSubmittedTakePlan:
     def INPUT_TYPES(cls):
         return {"required":{"native_plan":("STRING",{"forceInput":True}),
                             "current_request":("STRING",{"forceInput":True})},
-                "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False})}}
+                "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False}),"preserve_spoken_output":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
@@ -152,10 +152,21 @@ class PPCSubmittedTakePlan:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)
                 if candidate:
+                    if (preserve_spoken_output and duration_mode != "自动时长"
+                            and any(s.get("speaker_units") or s.get("text", "").strip()
+                                    for s in candidate["segments"])):
+                        # The group-to-length shortcut cannot know which words occupy its tail.
+                        # Keep the requested-length workflow's own timing path in this case.
+                        return native_plan,False
                     # The native accounting node receives the cropped video and PCM.
                     # H3 still needs the padded 5+17k length at its sampling input.
                     for segment in candidate["segments"]:
                         segment["delivered_frames"]=segment["keep_count"]
+                        if (preserve_spoken_output and duration_mode=="自动时长"
+                                and segment.get("submitted_authored_cut_group")
+                                and (segment.get("speaker_units") or segment.get("text","").strip())):
+                            segment["preserve_native_spoken_output"]=True
+                            segment["delivered_frames"]=segment["model_frames"]
                     return json.dumps(candidate,ensure_ascii=False),True
             except (KeyError,TypeError,ValueError,IndexError,OverflowError):
                 pass

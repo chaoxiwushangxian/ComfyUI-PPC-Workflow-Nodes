@@ -5,6 +5,24 @@ from yunlu_nodes.submitted_cut_plan import CLOCK, natural_blocks
 
 
 class CutClock(unittest.TestCase):
+    def test_spoken_auto_keeps_full_native_and_fixed_uses_existing_timing(self):
+        plan,env=request(4,["She lifts the cup. <Subject 1> (S1) speaks: <d>[Chinese]茶已经泡好了。</d>",
+                            "She nods. <Subject 1> (S1) speaks: <d>[Chinese]请慢慢喝。</d>"],12,"Park","A film.")
+        src=json.dumps(plan)
+        n=PPCSubmittedTakePlan()
+        packed,on=n.apply(src,json.dumps(env),True,True,"自动时长",True,True)
+        self.assertTrue(on)
+        group=json.loads(packed)["segments"][0]
+        self.assertTrue(group["preserve_native_spoken_output"])
+        self.assertEqual(group["delivered_frames"],group["model_frames"])
+        self.assertGreater(group["delivered_frames"],group["keep_count"])
+        default_result, active = n.apply(src, json.dumps(env), True, True, "自动时长", True)
+        self.assertTrue(active)
+        default_group = json.loads(default_result)["segments"][0]
+        self.assertNotIn("preserve_native_spoken_output", default_group)
+        self.assertEqual(default_group["delivered_frames"], default_group["keep_count"])
+        self.assertEqual(n.apply(src,json.dumps(env),True,True,"自定义时长",True,True),(src,False))
+
     def test_ratio_and_clock(self):
         self.assertEqual([m[0] for m in CLOCK.finditer("vertical 9:16; at 09:16–09:20; at 0:03.5")],
                          ["09:16","09:20","0:03.5"])

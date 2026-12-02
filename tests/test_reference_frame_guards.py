@@ -3,7 +3,7 @@ import unittest
 
 import torch
 
-from yunlu_nodes.spoken_reference_guard import PPCSpokenReferenceFrameGuard
+from yunlu_nodes.spoken_reference_guard import PPCSpokenReferenceFrameGuard, permitted_slots
 from yunlu_nodes.visual_opening_guard import PPCVisualOnlyOpeningGuard
 
 
@@ -16,6 +16,19 @@ def visual_metadata(body="Continue walking."):
 
 
 class ReferenceFrameGuardsTest(unittest.TestCase):
+    def test_authored_full_page_and_detail_stay_with_their_own_shots(self):
+        source = (
+            "[Shot 1]\nUse <Picture 2> as the product reference.\n"
+            "[Shot 2]\nHard cut. <Picture 3> is the sole image source, shown as the "
+            "complete original certificate page with a very light push-in.\n"
+            "[Shot 3]\nReturn to the presenter with <Picture 3> as reference.\n"
+            "[Shot 4]\nHard cut. <Picture 4> remains the sole source, shown as a "
+            "same-source local enlargement only, without redrawing.\n"
+            "[Shot 5]\nDo not use <Picture 5> as the complete original image."
+        )
+        for shot, slots in enumerate((set(), {3}, set(), {4}, set())):
+            self.assertEqual(permitted_slots(source, {"shot": shot})["shot"], slots)
+
     def test_short_prefix_respects_authored_stills(self):
         images = torch.zeros(24, 48, 32, 3)
         images[:4, :, :16] = 1
@@ -25,6 +38,9 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                                ("Show the player interface.", 0),
                                ("Use Picture 1 as the first frame.", 0),
                                ("首帧展示图1。", 0),
+                               ("<Picture 6> is the only image source, displayed as the full original product photo.", 0),
+                               ("<Picture 2> remains the sole source, shown as a same-source local enlargement only, without redrawing.", 0),
+                               ("Use <Picture 6> as the product reference.", 4),
                                ("Do not use Picture 1 as the first frame.", 4)):
             with self.subTest(body=body):
                 out, count = guard.apply(images, json.dumps(visual_metadata(body)), 24)

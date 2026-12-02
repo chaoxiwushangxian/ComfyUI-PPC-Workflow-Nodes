@@ -14,3 +14,6 @@ NODE_CLASS_MAPPINGS["PPCVerifyNativeExport"] = PPCVerifyNativeExport
 from .terminal_speech_policy import PPCNativeTailAllocation, PPCTerminalSpeechPolicy
 NODE_CLASS_MAPPINGS["PPCTerminalSpeechPolicy"] = PPCTerminalSpeechPolicy
 NODE_CLASS_MAPPINGS["PPCNativeTailAllocation"] = PPCNativeTailAllocation
+
+from .asr_dispute_node import PPCSingleCharacterASRReview
+NODE_CLASS_MAPPINGS["PPCSingleCharacterASRReview"] = PPCSingleCharacterASRReview

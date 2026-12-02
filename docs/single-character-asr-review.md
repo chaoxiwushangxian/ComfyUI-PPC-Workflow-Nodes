@@ -1,0 +1,7 @@
+# Review one disputed Mandarin ASR character
+
+`PPCSingleCharacterASRReview` accepts the compiled script with one utterance per line, the raw AV-FunASR JSON for the complete source, and the matching decoded original `AUDIO`. The primary timestamps must use absolute milliseconds and have one interval per normalized character. For an eligible one-character substitution, the node passes only the disputed sentence window from the original PCM to an independent recognizer. It sends no script, reference text, or prompt to that recognizer.
+
+Provision `faster-whisper` and SciPy in the worker runtime. Install the multilingual CTranslate2 small model with its local tokenizer under ComfyUI's `models/whisper/faster-whisper-small` directory. This opt-in node loads the host-provisioned CPU model on demand. Review uses no network, media files, or external executables. Registering the class alone does not provision those dependencies.
+
+Read `review_json` for the state, reason, one-based line and character, PCM sample range, sample rate, and window digest when available. `supported_by_window` means the independent transcription matches the full disputed line. Missing or extra words, several differences, invalid clocks, unavailable dependencies, and independent disagreement stay under review. Each original audio stream and its primary ASR receipt remain unchanged. Keep the existing full-film transcript, extra-word, hold, source-audio and export checks connected. Review evidence is never used as a release decision.

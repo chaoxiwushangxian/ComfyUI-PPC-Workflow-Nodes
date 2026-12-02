@@ -70,8 +70,11 @@ def choose(source, meta, plan):
     return scene,tuple(subject),revised
 
 
-def protected(meta):
-    return len(meta.get("source_blocks",[0]))!=1 or any(meta.get(k) for k in
+def protected(meta, *, allow_standalone_silence=False):
+    blocks = meta.get("source_blocks", [0])
+    standalone_silence = (allow_standalone_silence and meta.get("visual_only") is True and blocks == []
+                          and type(meta.get("shot")) is int and meta["shot"] == meta.get("segment_index"))
+    return (len(blocks) != 1 and not standalone_silence) or any(meta.get(k) for k in
              ("first_frame_enabled","last_frame_enabled","continuation","guide_enabled","carry_image"))
 
 
@@ -144,10 +147,10 @@ def contract(plan_text,source,meta_text,inventory):
     flags=inventory.lower().split(",")
     available={i for i,v in enumerate(flags,1) if v.strip() in ("0","false")} if len(flags)==9 else set()
     plate=plates[idx]
-    if plate and (silent_single or plate not in available):
+    if plate and plate not in available:
         return finish(plan)
     excluded=exclusive|({plate} if plate else set())
-    if not silent_single and excluded and excluded<=available:
+    if (not silent_single or plate) and excluded and excluded<=available:
         old=[plan.get(f"route_slot_{i}",0) for i in range(1,10)]
         slots=[s for s in old if s and s not in excluded]
         if not slots and plate:

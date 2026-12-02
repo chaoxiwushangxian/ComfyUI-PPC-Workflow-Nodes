@@ -26,6 +26,26 @@ _BACKGROUND = re.compile(
     re.I,
 )
 
+# A single definition may also declare an exclusive reference for a prop or
+# location. Bind each occurrence independently: a later identity mention wins.
+_PICTURE = re.compile(r"<Picture\s+(\d+)>", re.I)
+_EXCLUSIVE_USE = re.compile(
+    r"^\s*(?:(?:is\s+)?(?:registered|used|referenced|provided)?\s*(?:only|solely|exclusively)\s+(?:as|for)\b|仅(?:作为|用作|用于)|只(?:作为|用于))",
+    re.I,
+)
+_NON_PERSON = re.compile(r"\b(?:prop|product|ingredients?|basin|bowl|equipment|object|setting|background|location|floor plan|scene|packaging)\b|道具|商品|配料|食材|器械|物品|场景|背景|包装", re.I)
+_PERSON = re.compile(r"\b(?:face|hair|wardrobe|clothing|outfit|person|character|identity|hands?|body|appearance)\b|人脸|人物|外观|服饰|体型|双手", re.I)
+
+
+def identity_picture_ids(line):
+    result = []
+    for picture in _PICTURE.finditer(line):
+        description = re.split(r"[.;。；\n]|<Picture\s+", line[picture.end():], maxsplit=1)[0]
+        if _EXCLUSIVE_USE.search(description) and _NON_PERSON.search(description) and not _PERSON.search(description):
+            continue
+        result.append(int(picture[1]))
+    return result
+
 
 def _normalize_alias(match: re.Match) -> str:
     return "<" + _ALIAS_FAMILY[match[1]] + " " + match[2] + ">"
@@ -65,7 +85,7 @@ def build_parser_result(input_text: str):
     background = set()
     for line in header.splitlines():
         subject_ids = set(re.findall(r"<Subject\s+(\d+)>", line))
-        pictures = [int(x) for x in re.findall(r"<Picture\s+(\d+)>", line)]
+        pictures = identity_picture_ids(line)
         audios = [int(x) for x in re.findall(r"<Audio\s+(\d+)>", line)]
         if len(subject_ids) == 1:
             sid = list(subject_ids)[0]

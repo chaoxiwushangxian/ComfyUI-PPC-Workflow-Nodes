@@ -1455,6 +1455,13 @@ def _fixed_500042(input_text, input_json=""):
             shot=p['shots'][s['shot']]
             outside=re.sub(r'<d>.*?</d>','',shot['body'],flags=re.S)
             subjects=list(dict.fromkeys(re.findall(r'(?:<Subject\s+|\bS)(\d+)>?',outside)))
+            if not subjects and not s['source_blocks']:
+                # A silent visual may use plain 'Subject N' without a speech tag.
+                # Require its source picture and an explicit visual binding.
+                for match in re.finditer(r'<Picture\s+(\d+)>\s+(?:defin(?:ing|es)|depict(?:ing|s)|show(?:ing|s))\s+Subject\s+(\d+)\b|\bSubject\s+(\d+)\s+from\s+<Picture\s+(\d+)>',outside,re.I):
+                    image,sid=(match[1],match[2]) if match[1] else (match[4],match[3])
+                    if int(image) in p['identity_banks'].get(sid,[]) and sid not in subjects:
+                        subjects.append(sid)
             if not subjects and len(p['subject_defs'])==1:subjects=list(p['subject_defs'])
             own=[];owners={}
             for sid in subjects:

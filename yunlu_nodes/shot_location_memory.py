@@ -30,6 +30,7 @@ def location_anchor(header, bodies, plates, index, metadata):
     if not locations:
         return None
     active = None
+    anchor_people = set()
     for i, body in enumerate(bodies[:index+1]):
         # Speaker names, negations and locations inside dialogue cannot route the picture.
         visual = re.sub(r"<d>.*?</d>","",body,flags=re.S|re.I)
@@ -41,8 +42,10 @@ def location_anchor(header, bodies, plates, index, metadata):
             active = None
         elif anchors:
             active = next(iter(anchors)) if not NEG.search(visual) else None
+            anchor_people = refs & actor_slots
         if i==index:
-            if not active or not refs & actor_slots or CROP_DETAIL.search(visual):
+            people = refs & anchor_people
+            if not active or not people or CROP_DETAIL.search(visual):
                 return None
-            return active, refs & actor_slots, locations
+            return active, people, locations
     return None

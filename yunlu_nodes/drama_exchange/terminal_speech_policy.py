@@ -12,7 +12,7 @@ Q = r"(?:[0-9]+(?:\.[0-9]+)?|\.\d+|[零〇一二两三四五六七八九十百�
 S = r"(?:秒(?:钟)?|milliseconds?|msecs?|ms\b|seconds?|secs?|s\b)"
 UNIT = re.compile(rf"(?P<value>{Q})\s*(?P<unit>{S})", re.I)
 CUT = re.compile(
-    r"\b(?:cut|end|stop)\s+(?:the\s+(?:clip|shot)\s+)?(?:immediately|instantly|right away)|\b(?:cut|end)\s+(?:right\s+)?(?:on|with)\s+the\s+(?:final|last)\s+(?:syllable|word)|(?:立即|立刻|马上)(?:切|结束|收片)|(?:说完|末字|话落|落音)(?:即|就|便)切|不留(?:白|停顿|余量)",
+    r"\b(?:cut|end|stop)\s+(?:the\s+(?:clip|shot)\s+)?(?:immediately|instantly|right away)|\b(?:cut|end)\s+(?:right\s+)?(?:on|with)\s+the\s+(?:final|last)\s+(?:syllable|word)|(?:立即|立刻|马上)(?:切|结束|收片)|(?:说完|末字|话落|落音)(?:即|就|便)切|(?:说完|末字后|话音落后)(?:后)?直接(?:结束|切|收片)|不留(?:白|停顿|余量)",
     re.I,
 )
 HOLD = re.compile(
@@ -76,11 +76,58 @@ def frames(seconds, fps):
     )
 
 
-def terminal_scope(script):
+DIRECTOR_LABEL = (
+    r"导演(?:指令|备注)?|动作(?:指令|说明)?|末镜(?:动作|指令|收尾)?|"
+    r"收尾(?:动作|指令|要求)?|结尾(?:动作|指令|要求)?|片尾(?:动作|指令)?|"
+    r"导演提示|镜头(?:说明|动作)?|画面(?:动作|说明)?|时长|时间|节奏(?:要求|说明)?|场景|备注|"
+    r"direction|director(?: notes?)?|action|ending|timing|camera|notes?"
+)
+DIRECTOR_FIELD = re.compile(
+    rf"(?:{DIRECTOR_LABEL}|summary|detailed_description|overall_soundscape|non_diegetic_music|"
+    r"subject_definitions|integrated_multimodal_description)", re.I,
+)
+INLINE_DIRECTION = re.compile(rf"(?i)(?<=[。!?;])\s*(?=\(?\s*(?:{DIRECTOR_LABEL})\s*:)")
+NAMED_LINE = re.compile(
+    r"(?im)^(?P<lead>[ \t]*(?:\[Shot[ \t]+\d+\][ \t]*)?)"
+    r"(?P<speaker>[\u3400-\u9fff]{1,8}|[A-Z][A-Za-z0-9_]*(?:[ \t]+[A-Z][A-Za-z0-9_]*){0,2})"
+    r"[ \t]*:[ \t]*(?P<body>[^\r\n]*)"
+)
+QUOTED_LINE = re.compile(r'^“[^”]*”|^「[^」]*」|^『[^』]*』|^"[^"]*"|^‘[^’]*’')
+DIALOGUE = re.compile(r"<d>.*?</d>", re.I | re.S)
+
+
+def mark_named_dialogue(script, compiled_line):
+    compiled_lines = {text for line in compiled_line.splitlines() if (text := spoken_text(line))}
+    literal_spans = [match.span() for match in DIALOGUE.finditer(script)]
+
+    def mark(match):
+        speaker, body = match["speaker"], match["body"]
+        if (DIRECTOR_FIELD.fullmatch(speaker)
+                or any(start < match.end() and stop > match.start() for start, stop in literal_spans)):
+            return match[0]
+        quoted = QUOTED_LINE.match(body)
+        if quoted:
+            boundary = quoted.end()
+        else:
+            direction = INLINE_DIRECTION.search(body)
+            boundary = direction.start() if direction else len(body)
+            # Compiled speech can disambiguate an unlabelled action following
+            # the complete utterance. Keep unverified unquoted text as speech.
+            for stop in re.finditer(r"[。!?;]|(?<=[A-Za-z])\.(?=\s|$)", body[:boundary]):
+                rest = body[stop.end():boundary]
+                if spoken_text(body[:stop.end()]) in compiled_lines and (PHASE.search(rest) or CUT.search(rest)):
+                    boundary = stop.end()
+                    break
+        return f'{match["lead"]}<d>{body[:boundary]}</d>{body[boundary:]}'
+
+    return NAMED_LINE.sub(mark, script)
+
+
+def terminal_scope(script, compiled_line=""):
     """Use authored terminal actions. Discard other shots, dialogue literals, score and sound-track directions."""
-    script = unicodedata.normalize("NFKC", script)
+    script = mark_named_dialogue(unicodedata.normalize("NFKC", script), compiled_line)
     detail = re.split(r"(?im)^\s*detailed_description\s*:\s*", script, maxsplit=1)[-1]
-    global_preamble = script.partition(detail)[0]
+    global_preamble = DIALOGUE.sub("", script.partition(detail)[0])
     global_end = [
         line
         for line in global_preamble.splitlines()
@@ -110,10 +157,10 @@ def terminal_scope(script):
     ]
 
 
-def explicit_tail(script):
+def explicit_tail(script, compiled_line=""):
     values = set()
     ambiguous = False
-    for area in terminal_scope(script):
+    for area in terminal_scope(script, compiled_line):
         # Keep decimal points within quantities. Every candidate must describe the ending action.
         for sentence in re.split(r"[。！？;；\n]|(?<=[a-zA-Z])\.(?=\s|$)", area):
             if not sentence.strip():
@@ -180,10 +227,11 @@ def plan_final(
     final_start,
     fps=24,
     min_speech_frames=0,
+    compiled_line="",
 ):
     if not spoken or index != count - 1:
         return {"action": "original"}
-    policy, seconds = explicit_tail(script)
+    policy, seconds = explicit_tail(script, compiled_line)
     if policy == "defer":
         return {"action": "authored_timing"}
     tail = frames(seconds, fps)
@@ -260,6 +308,7 @@ class PPCTerminalSpeechPolicy:
                 total_frames=total_frames,
                 final_start=delivered_before,
                 fps=fps,
+                compiled_line=line,
             )
         except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
             plan = {"action": "original", "reason": str(exc)}

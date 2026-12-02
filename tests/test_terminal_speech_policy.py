@@ -135,6 +135,39 @@ class TerminalSpeechPolicyTest(unittest.TestCase):
         )
         self.assertEqual(value[:3], (True, 36, -1))
 
+    def test_named_dialogue_does_not_supply_terminal_direction(self):
+        speech = "你说完留三秒，我才好接话。"
+
+        def compile_line(script, text=speech):
+            result = PPCTerminalSpeechPolicy().compile(
+                script, json.dumps({"segment_index": 0, "text": text}),
+                1, True, 0, 0, 24.0,
+            )
+            return result[:3], json.loads(result[3])["action"]
+
+        for authored in (
+            f"小许：{speech}",
+            f"小许：“{speech}”",
+            f"小许：「{speech}」",
+            f"[Shot 1] 小许：{speech}",
+            "小许：说完直接结束。",
+            "小许：<d>\n小许：你说完留三秒。\n</d>",
+            "summary:\n小许：你说完留三秒。\ndetailed_description:\n[Shot 1] 小许：雨停了。",
+        ):
+            with self.subTest(authored=authored):
+                self.assertEqual(compile_line(authored), ((True, 12, -1), "continue"))
+
+        for authored, tail, action in (
+            (f"小许：“{speech}” 说完后留一秒。", 24, "continue"),
+            (f"小许：{speech}；动作：末字后留一秒。", 24, "continue"),
+            (f"小许：{speech} 说完后留一秒。", 24, "continue"),
+            (f"小许：{speech}\n导演指令：说完直接结束。", 0, "immediate"),
+            ("说完直接结束", 0, "immediate"),
+            ("收尾要求：末字后留一秒。", 24, "continue"),
+        ):
+            with self.subTest(authored=authored):
+                self.assertEqual(compile_line(authored), ((True, tail, -1), action))
+
     def test_registered_without_replacing_existing_nodes(self):
         for key in (
             "PPCVerifiedFinalCut",

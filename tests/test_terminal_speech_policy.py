@@ -202,5 +202,63 @@ class NativeTailAllocationTest(unittest.TestCase):
         )
 
 
+class NativeTailSuffixAllocationTest(unittest.TestCase):
+    line = "起风了"
+    transcript = {"text": "先关窗。起风了。",
+                  "timestamp": [[100, 200], [200, 300], [300, 400],
+                                [600, 700], [700, 800], [800, 1000]]}
+
+    def allocate(self, record=None, *, tail=24, frames=48, samples=64000, fixed=-1, **media):
+        return PPCNativeTailAllocation().allocate(
+            self.line, json.dumps(self.transcript if record is None else record),
+            frames, samples, 32000, 24, tail, fixed, align_final_line=True, **media,
+        )
+
+    def test_exact_suffix_uses_original_media_and_only_allocates_continuation(self):
+        allocation = self.allocate()
+        self.assertEqual(allocation[:4], (True, 48, 0, 0))
+        self.assertIn("allocation only", allocation[-1])
+        late = {**self.transcript, "timestamp": self.transcript["timestamp"][:-1] + [[800, 1340]]}
+        self.assertEqual(self.allocate(late)[:4], (True, 48, 9, 22))
+        more_frames = SimpleNamespace(shape=(48, 24, 16, 3))
+        short_audio = {"waveform": SimpleNamespace(shape=(1, 2, 63680)), "sample_rate": 32000}
+        self.assertEqual(self.allocate(tail=23, frames=16, samples=1, images=more_frames,
+                                       audio=short_audio)[:4], (True, 48, 0, 0))
+        self.assertEqual(self.allocate(tail=24, images=more_frames, audio=short_audio)[:4],
+                         (True, 48, 1, 22))
+        self.assertEqual(self.allocate(fixed=47)[:4], (False, 48, 0, 0))
+
+    def test_rejects_missing_or_extra_tokens_and_bad_timing_without_trimming(self):
+        clock = self.transcript["timestamp"]
+        for record in (
+            {"text": "先关窗。起风。", "timestamp": clock[:-1]},
+            {"text": "先关窗。起风了好。", "timestamp": clock + [[1000, 1100]]},
+            {**self.transcript, "timestamp": clock[:-1]},
+            {**self.transcript, "timestamp": clock[:-1] + [[500, 1000]]},
+            {**self.transcript, "timestamp": clock[:-1] + [[800, 3000]]},
+            {**self.transcript, "tokens": ["先", "关", "窗", "起", "风", "好"]},
+            {**self.transcript, "tokens": None},
+            [{"text": "先关窗", "timestamp": clock[:3]},
+             {"text": "起风了", "timestamp": [[0, 100], [100, 200], [200, 300]]}],
+        ):
+            with self.subTest(record=record):
+                self.assertEqual(self.allocate(record, samples=63680)[:4], (False, 48, 0, 0))
+        self.assertEqual(self.allocate(audio={"waveform": None, "sample_rate": 32000})[:4],
+                         (False, 48, 0, 0))
+
+    def test_absolute_multirow_tokens_and_word_boundaries(self):
+        rows = [{"text": "先关窗", "timestamp": self.transcript["timestamp"][:3]},
+                {"text": "起风了", "tokens": ["起风", "了"],
+                 "timestamp": [[600, 800], [800, 1000]]}]
+        self.assertEqual(self.allocate(rows)[:4], (True, 48, 0, 0))
+        node = PPCNativeTailAllocation()
+        self.assertFalse(node.INPUT_TYPES()["optional"]["align_final_line"][1]["default"])
+        english = {"text": "Look at a night", "timestamp": [[0, 300], [300, 500], [500, 600], [600, 1000]]}
+        self.assertEqual(node.allocate("a night", json.dumps(english), 48, 64000, 32000, 24, 24,
+                                       -1, align_final_line=True)[:4], (True, 48, 0, 0))
+        self.assertEqual(node.allocate("an ight", json.dumps(english), 48, 64000, 32000, 24, 24,
+                                       -1, align_final_line=True)[:4], (False, 48, 0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

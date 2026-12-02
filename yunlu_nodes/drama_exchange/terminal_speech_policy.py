@@ -273,7 +273,127 @@ class PPCTerminalSpeechPolicy:
         )
 
 
+HAN = r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U000323af]"
+TIMED_UNITS = re.compile(rf"{HAN}|(?:(?!{HAN})[\w'’])+")
+
+
+def timed_final_line_end(line, asr_json):
+    """Verify an exact token-boundary suffix against a full, absolute ASR clock."""
+    expected = spoken_text(line)
+    result = json.loads(asr_json)
+    rows = result if isinstance(result, list) else [result]
+    if not expected or not rows:
+        raise ValueError("missing final line or ASR record")
+
+    tokens = []
+    words = []
+    expected_words = TIMED_UNITS.findall(unicodedata.normalize("NFKC", line).casefold())
+    previous_end = 0
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("text"), str):
+            raise ValueError("missing ASR transcript")
+        text = unicodedata.normalize("NFKC", row["text"])
+        words.extend(TIMED_UNITS.findall(text.casefold()))
+        stamps = row.get("timestamp")
+        if not isinstance(stamps, list) or not stamps:
+            raise ValueError("missing absolute token times")
+        supplied = row.get("tokens")
+        if "tokens" in row:
+            if not isinstance(supplied, list) or not all(isinstance(token, str) for token in supplied):
+                raise ValueError("invalid ASR tokens")
+            candidates = (supplied,)
+        else:
+            candidates = (text.split(), TIMED_UNITS.findall(text))
+        clean = spoken_text(text)
+        aligned = set()
+        for candidate in candidates:
+            units = tuple(spoken_text(token) for token in candidate)
+            if "tokens" not in row:
+                units = tuple(unit for unit in units if unit)
+            if len(units) == len(stamps) and all(units) and "".join(units) == clean:
+                aligned.add(units)
+        if len(aligned) != 1:
+            raise ValueError("ASR tokens and absolute times do not align")
+        for pair in stamps:
+            if (not isinstance(pair, list) or len(pair) != 2
+                    or any(type(value) not in (int, float) or not math.isfinite(value) for value in pair)
+                    or not previous_end <= pair[0] < pair[1]):
+                raise ValueError("invalid or nonmonotone absolute token times")
+            previous_end = pair[1]
+        tokens.extend(aligned.pop())
+
+    if not expected_words or words[-len(expected_words):] != expected_words:
+        raise ValueError("final scripted line is not an exact timed transcript suffix")
+    remaining = expected
+    for token in reversed(tokens):
+        if not remaining.endswith(token):
+            break
+        remaining = remaining[:-len(token)]
+        if not remaining:
+            return previous_end / 1000
+    raise ValueError("final scripted line is not an exact timed transcript suffix")
+
+
+def allocate_from_final_line(line, asr_json, video_frames, audio_samples, sample_rate,
+                             fps, tail_frames, fixed_frames, audio, images):
+    # Report the entire native image stream even when the waveform ends between
+    # frame boundaries. Neither source stream is a trim target in this mode.
+    if images is not None:
+        shape = getattr(images, "shape", ())
+        video_frames = shape[0] if len(shape) == 4 else 0
+    keep = max(0, video_frames) if type(video_frames) is int else 0
+
+    def unchanged(reason):
+        return False, keep, 0, 0, reason
+
+    if audio is not None:
+        waveform = audio.get("waveform") if isinstance(audio, dict) else None
+        shape = getattr(waveform, "shape", ())
+        audio_samples = shape[-1] if len(shape) == 3 else 0
+        sample_rate = audio.get("sample_rate") if isinstance(audio, dict) else None
+    if (not keep or type(audio_samples) is not int or audio_samples <= 0
+            or type(sample_rate) is not int or sample_rate <= 0
+            or type(fps) not in (int, float) or not math.isfinite(fps) or fps <= 0
+            or type(tail_frames) is not int or tail_frames < 0
+            or type(fixed_frames) is not int or fixed_frames < -1):
+        return unchanged("invalid native metadata; preserve source A/V")
+
+    try:
+        end = timed_final_line_end(line, asr_json)
+    except (TypeError, ValueError) as error:
+        if isinstance(error, json.JSONDecodeError):
+            return unchanged("invalid recognition JSON; preserve source A/V")
+        return unchanged(f"{error}; preserve source A/V")
+
+    audio_duration = audio_samples / sample_rate
+    video_duration = keep / fps
+    available = min(video_duration, audio_duration)
+    if end > available + 1e-8:
+        return unchanged("final token timing exceeds available source A/V")
+    # A sub-frame difference at the native end does not justify trimming either
+    # stream. Measure the remaining hold on the actual A/V clock.
+    required = end + tail_frames / fps
+    if fixed_frames >= 0:
+        target = fixed_frames / fps
+        if (target + 1e-8 < required
+                or target + 1e-8 < max(video_duration, audio_duration)):
+            return unchanged("fixed end conflicts with native source or required hold")
+    else:
+        target = required
+    missing = max(0, math.ceil((target - available) * fps - 1e-8))
+    if not missing:
+        return True, keep, 0, 0, "final line aligned for allocation only; preserve source A/V"
+    render = 5 + 17 * max(1, math.ceil((missing + 1 - 5) / 17))
+    return True, keep, missing, render, "final line aligned for continuation only; append to source A/V"
+
+
 class PPCNativeTailAllocation:
+    """Allocate a continuation without replacing the separate full-film ASR gate.
+
+    In final-line mode, forward the source IMAGE and AUDIO unchanged. The
+    native frame output is the source image count, never an audio trim length.
+    """
+
     CATEGORY = "PPC/Drama"
     FUNCTION = "allocate"
     RETURN_TYPES = ("BOOLEAN", "INT", "INT", "INT", "STRING")
@@ -297,7 +417,15 @@ class PPCNativeTailAllocation:
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0}),
                 "tail_frames": ("INT", {"min": 0}),
                 "fixed_remaining_frames": ("INT", {"min": -1, "default": -1}),
-            }
+            },
+            "optional": {
+                "align_final_line": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Allocation only. Pass source IMAGE and AUDIO through unchanged and keep the full-film check.",
+                }),
+                "audio": ("AUDIO",),
+                "images": ("IMAGE",),
+            },
         }
 
     def allocate(
@@ -310,7 +438,15 @@ class PPCNativeTailAllocation:
         fps,
         tail_frames,
         fixed_remaining_frames,
+        align_final_line=False,
+        audio=None,
+        images=None,
     ):
+        if align_final_line:
+            return allocate_from_final_line(
+                line, asr_json, native_video_frames, native_audio_samples, sample_rate,
+                fps, tail_frames, fixed_remaining_frames, audio, images,
+            )
         # Keep all complete native A/V frames when the content or timing evidence is uncertain.
         if not all(
             isinstance(v, (int, float)) and math.isfinite(v)

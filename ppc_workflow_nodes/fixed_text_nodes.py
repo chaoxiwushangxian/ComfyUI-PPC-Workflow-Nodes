@@ -1438,7 +1438,7 @@ class PPCFixed762020:
     def run(self, input_text, input_json):
         return _fixed_762020(input_text, input_json)
 
-def _fixed_500042(input_text, input_json=""):
+def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
     result = ""
     try:
         plan=json.loads(input_text);p=json.loads(input_json)
@@ -1455,7 +1455,7 @@ def _fixed_500042(input_text, input_json=""):
             shot=p['shots'][s['shot']]
             outside=re.sub(r'<d>.*?</d>','',shot['body'],flags=re.S)
             subjects=list(dict.fromkeys(re.findall(r'(?:<Subject\s+|\bS)(\d+)>?',outside)))
-            if not subjects and not s['source_blocks']:
+            if scene_scope_contract and not subjects and not s['source_blocks']:
                 # A silent visual may use plain 'Subject N' without a speech tag.
                 # Require its source picture and an explicit visual binding.
                 for match in re.finditer(r'<Picture\s+(\d+)>\s+(?:defin(?:ing|es)|depict(?:ing|s)|show(?:ing|s))\s+Subject\s+(\d+)\b|\bSubject\s+(\d+)\s+from\s+<Picture\s+(\d+)>',outside,re.I):
@@ -1499,6 +1499,7 @@ class PPCFixed500042:
     @classmethod
     def INPUT_TYPES(cls):
         return {
+            "optional":{"scene_scope_contract":("BOOLEAN",{"default":False})},
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True})
@@ -1509,8 +1510,8 @@ class PPCFixed500042:
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 500042."
-    def run(self, input_text, input_json):
-        return _fixed_500042(input_text, input_json)
+    def run(self, input_text, input_json, scene_scope_contract=False):
+        return _fixed_500042(input_text, input_json, scene_scope_contract)
 
 def _fixed_500048(input_text, input_json=""):
     result = ""
@@ -1583,7 +1584,7 @@ class PPCFixed500048:
     def run(self, input_text):
         return _fixed_500048(input_text, "")
 
-def _fixed_500047(input_text, input_json=""):
+def _fixed_500047(input_text, input_json="", scene_scope_contract=False):
     result = ""
     try:
         compiled_pattern_0 = re.compile('(?<=[.!?。])\\s+|\\n+', 0)
@@ -1638,7 +1639,9 @@ def _fixed_500047(input_text, input_json=""):
                     return compiled_pattern_7.sub('\\1From the first frame, the scene is ', text, count=1)
                 prompt = s['prompt']
                 fields = s.pop('scope_fields')
-                defs = [refs(line) for sid in s['declared_subjects'] for line in p['subject_defs'].get(sid, []) if line in lines]
+                from .parser import scope_picture_context
+                defs = [refs(scope_picture_context(line,active) if scene_scope_contract else line) for sid in s['declared_subjects']
+                        for line in p['subject_defs'].get(sid, []) if line in lines]
                 for line in lines:
                     used = {int(n) for n in compiled_pattern_2.findall(line)}
                     if compiled_pattern_8.match(line) and used and (used <= active):
@@ -1684,6 +1687,7 @@ class PPCFixed500047:
     @classmethod
     def INPUT_TYPES(cls):
         return {
+            "optional":{"scene_scope_contract":("BOOLEAN",{"default":False})},
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True})
@@ -1694,8 +1698,8 @@ class PPCFixed500047:
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 500047."
-    def run(self, input_text, input_json):
-        return _fixed_500047(input_text, input_json)
+    def run(self, input_text, input_json, scene_scope_contract=False):
+        return _fixed_500047(input_text, input_json, scene_scope_contract)
 
 def _fixed_500045(input_text, input_json=""):
     result = ""

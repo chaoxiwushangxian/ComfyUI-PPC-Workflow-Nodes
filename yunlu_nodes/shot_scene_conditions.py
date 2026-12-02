@@ -70,11 +70,8 @@ def choose(source, meta, plan):
     return scene,tuple(subject),revised
 
 
-def protected(meta, *, allow_standalone_silence=False):
-    blocks = meta.get("source_blocks", [0])
-    standalone_silence = (allow_standalone_silence and meta.get("visual_only") is True and blocks == []
-                          and type(meta.get("shot")) is int and meta["shot"] == meta.get("segment_index"))
-    return (len(blocks) != 1 and not standalone_silence) or any(meta.get(k) for k in
+def protected(meta):
+    return len(meta.get("source_blocks",[0]))!=1 or any(meta.get(k) for k in
              ("first_frame_enabled","last_frame_enabled","continuation","guide_enabled","carry_image"))
 
 
@@ -85,6 +82,67 @@ def insert_source(body):
             and (not DIALOGUE.search(body) or VOICEOVER.search(visual))):
         return nums[0]
     return 0
+
+
+def narrow_explicit_shot(plan, source, visual, meta):
+    """Intersect an overfull inventory only when both authored and compiled action agree."""
+    if __package__ and "." in __package__:
+        from ..ppc_workflow_nodes.parser import scope_picture_context
+    else:
+        from ppc_workflow_nodes.parser import scope_picture_context
+    direct=set(ids(visual))
+    old=[plan.get(f"route_slot_{j}",0) for j in range(1,10)]
+    old=[slot for slot in old if slot]
+    if not direct or not direct.issubset(old) or len(old)<=len(direct):
+        return plan
+    # Existing global explicit defaults, boundary images and creative inserts
+    # have independent contracts. Only process a regular compiled shot.
+    header,_=sections(source)
+    if any(SHARED.search(v) and SCENE.search(v) and ids(v) for v in clauses(header)):
+        return plan
+    parts=re.split(r"(?m)^([a-z_]+:[ \t]*\n)",plan.get("prompt",""))
+    fields={parts[i].strip():parts[i+1] for i in range(1,len(parts)-1,2)}
+    scope={"detailed_description:","summary:"}
+    if not scope.issubset(fields):
+        return plan
+    for key in scope:
+        positions={int(m[1]) for m in PICTURE.finditer(DIALOGUE.sub("",fields[key]))}
+        if any(n>len(old) for n in positions) or {old[n-1] for n in positions}!=direct:
+            return plan
+    retained=set(direct)
+    offscreen=bool(re.search(r"off-screen voiceover|offscreen narration|画外旁白|画外音",visual,re.I))
+    voices={str(unit.get("subject")) for unit in meta.get("speaker_units",[])}
+    for b in meta.get("bindings", []):
+        slot=b.get("original_slot")
+        roles=set(b.get("roles",[]))
+        voice_only=offscreen and bool(b.get("subject_ids")) and set(map(str,b["subject_ids"]))<=voices
+        if roles-{"declared_reference"} and not (roles=={"speaker_identity"} and voice_only):
+            retained.add(slot)
+    for j,slot in enumerate(old,1):
+        if plan.get(f"crop_{j}"):
+            retained.add(slot)
+    chosen=[slot for slot in old if slot in retained]
+    if chosen==old:
+        return plan
+    permitted={j for j,slot in enumerate(old,1) if slot in retained}
+    for j in range(1,len(parts)-1,2):
+        if parts[j].strip() in {"subject_definitions:","retention_analysis:"}:
+            parts[j+1]=scope_picture_context(parts[j+1],permitted)
+    text="".join(parts)
+    chunks=DIALOGUE.split(text)
+    for j in range(0,len(chunks),2):
+        if any(int(m[1]) not in permitted for m in PICTURE.finditer(chunks[j])):
+            return plan
+        chunks[j]=PICTURE.sub(lambda m:f"<Picture {chosen.index(old[int(m[1])-1])+1}>",chunks[j])
+    text="".join(chunks)
+    if DIALOGUE.findall(text)!=DIALOGUE.findall(plan["prompt"]):
+        return plan
+    revised=dict(plan,prompt=text)
+    for j in range(1,10):
+        slot=chosen[j-1] if j<=len(chosen) else 0
+        revised[f"route_slot_{j}"]=slot
+        revised[f"crop_{j}"]=bool(slot and plan.get(f"crop_{old.index(slot)+1}",False))
+    return revised
 
 
 def scoped(source,body,slots,overlay):
@@ -150,7 +208,8 @@ def contract(plan_text,source,meta_text,inventory):
     if plate and plate not in available:
         return finish(plan)
     excluded=exclusive|({plate} if plate else set())
-    if (not silent_single or plate) and excluded and excluded<=available:
+    if excluded and excluded<=available and (plate or any(
+            plan.get(f"route_slot_{j}") in excluded for j in range(1,10))):
         old=[plan.get(f"route_slot_{i}",0) for i in range(1,10)]
         slots=[s for s in old if s and s not in excluded]
         if not slots and plate:
@@ -170,15 +229,25 @@ def contract(plan_text,source,meta_text,inventory):
         return finish(plan,plate=plate)
     from .shot_location_memory import location_anchor
     visual=DIALOGUE.sub("",bodies[idx])
+    plan=narrow_explicit_shot(plan,source,visual,meta)
     empty=(EMPTY.search(visual) or OFF.search(visual)) and not NEGATED_EMPTY.search(visual)
     location=None if empty else location_anchor(header,bodies,plates,idx,meta)
     if location:
         scene,actors,locations=location
         old=[plan.get(f"route_slot_{j}",0) for j in range(1,10)]
         old=[slot for slot in old if slot]
-        foreground=[slot for slot in old if slot!=scene]
+        mentioned=set(ids(visual))
+        role_by_slot={binding.get("original_slot"):binding.get("roles", [])
+                      for binding in meta.get("bindings", [])}
+        # The native planner's inventory can include every uploaded picture. It is
+        # safe to drop an unused generic entry only when the compiled shot itself
+        # does not use its local picture index and no protected role needs it.
+        prompt_indices={int(m[1]) for m in PICTURE.finditer(DIALOGUE.sub("",plan["prompt"]))}
+        unused={slot for j,slot in enumerate(old,1) if j not in prompt_indices
+                and slot not in mentioned and role_by_slot.get(slot)==["declared_reference"]}
+        foreground=[slot for slot in old if slot!=scene and slot not in unused]
         if (scene in available and actors.issubset(foreground) and set(old)<=available
-                and not ((set(old)&locations)-{scene})
+                and not ((set(foreground)&locations)-{scene})
                 and not any(plan.get(f"crop_{j}") for j in range(1,len(old)+1))):
             revised=dict(plan)
             actor_tags=" and ".join(f"<Picture {j}>" for j,slot in enumerate(foreground,1) if slot in actors)

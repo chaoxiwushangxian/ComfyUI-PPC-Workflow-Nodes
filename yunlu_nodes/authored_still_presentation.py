@@ -112,7 +112,10 @@ class PPCAuthoredStillPresentation:
         from PIL import Image
         from .shot_scene_conditions import insert_source,protected
         meta=json.loads(metadata);plan=json.loads(authorization);visual=visual_text(source,meta)
-        if (protected(meta, allow_standalone_silence=True) or not plan.get("authored_insert_enabled") or not insert_source(visual)
+        standalone_silence = (meta.get("visual_only") is True and meta.get("source_blocks") == []
+                              and type(meta.get("shot")) is int and meta["shot"] == meta.get("segment_index"))
+        protection_metadata = {**meta, "source_blocks": [meta["shot"]]} if standalone_silence else meta
+        if (protected(protection_metadata) or not plan.get("authored_insert_enabled") or not insert_source(visual)
                 or insert_source(visual)!=plan.get("authored_insert_slot")):
             return (template,)
         photo=Image.fromarray((image[0,:,:,:3].detach().cpu().numpy().clip(0,1)*255).round().astype("uint8"))

@@ -47,6 +47,23 @@ def identity_picture_ids(line):
     return result
 
 
+def scope_picture_context(text, allowed):
+    """Keep nonvisual and audio clauses; discard only out-of-scope visual context."""
+    clauses=re.split(r"(?<=[.;。；!?！？])(?=\s|<)|(?<=\n)",text)
+    keep=[]
+    for clause in clauses:
+        refs={int(m[1]) for m in _PICTURE.finditer(clause)}
+        if refs-allowed:
+            if re.search(r"<(?:Audio|Video)\s+|<d>",clause,re.I):
+                return text
+            continue
+        keep.append(clause)
+    result="".join(keep)
+    if text.endswith("\n") and result and not result.endswith("\n"):
+        result+="\n"
+    return result
+
+
 def _normalize_alias(match: re.Match) -> str:
     return "<" + _ALIAS_FAMILY[match[1]] + " " + match[2] + ">"
 
@@ -55,7 +72,7 @@ def _blank_dialogue(match: re.Match) -> str:
     return " " * len(match[0])
 
 
-def build_parser_result(input_text: str):
+def build_parser_result(input_text: str, scene_scope_contract=False):
     parsed = json.loads(input_text)
     source = parsed.get("prompt", "")
     assert source.strip() and len(source) <= 24000, "prompt_invalid"
@@ -85,7 +102,7 @@ def build_parser_result(input_text: str):
     background = set()
     for line in header.splitlines():
         subject_ids = set(re.findall(r"<Subject\s+(\d+)>", line))
-        pictures = identity_picture_ids(line)
+        pictures = identity_picture_ids(line) if scene_scope_contract else [int(m) for m in re.findall(r"<Picture\s+(\d+)>",line)]
         audios = [int(x) for x in re.findall(r"<Audio\s+(\d+)>", line)]
         if len(subject_ids) == 1:
             sid = list(subject_ids)[0]
@@ -188,10 +205,10 @@ def build_parser_result(input_text: str):
     }
 
 
-def run_parser(input_text):
+def run_parser(input_text, scene_scope_contract=False):
     text = "" if input_text is None else input_text
     try:
-        return pack_success(build_parser_result(text))
+        return pack_success(build_parser_result(text, scene_scope_contract))
     except Exception as exc:
         return pack_error(exc)
 
@@ -199,7 +216,7 @@ def run_parser(input_text):
 class PPCStoryboardParser:
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"input_text": ("STRING", {"forceInput": True})}}
+        return {"required": {"input_text": ("STRING", {"forceInput": True})}, "optional":{"scene_scope_contract":("BOOLEAN",{"default":False})}}
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
     RETURN_NAMES = ("result_text", "result_json", "has_error")
@@ -207,5 +224,5 @@ class PPCStoryboardParser:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Parse a prepared storyboard JSON object. Does not accept code."
 
-    def run(self, input_text):
-        return run_parser(input_text)
+    def run(self, input_text, scene_scope_contract=False):
+        return run_parser(input_text, scene_scope_contract)

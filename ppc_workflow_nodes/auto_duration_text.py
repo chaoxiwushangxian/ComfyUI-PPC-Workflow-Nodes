@@ -119,8 +119,90 @@ def _shot_points(entry):
     return local
 
 
+def _group_shot_headers(details):
+    # A line inside a spoken utterance is never a shot boundary.
+    return [match for match in re.finditer(
+        r"<d>.*?</d>|(?P<header>^\[Shot (\d+)\] At (\d{2}):(\d{2}\.\d{3}),)",
+        details, flags=re.M | re.S,
+    ) if match["header"]]
+
+
+def _owns_local_shot_clock(segment):
+    if segment.get("submitted_authored_cut_group") is not True:
+        return False
+    cuts = segment.get("local_cut_frames", [])
+    frames = segment.get("keep_count")
+    if not isinstance(frames, int) or not isinstance(cuts, list) or len(cuts) < 2:
+        return False
+    if any(type(frame) is not int for frame in cuts) or cuts[0] != 0 or cuts[-1] >= frames:
+        return False
+    if any(a >= b for a, b in zip(cuts, cuts[1:])):
+        return False
+    detailed = segment["prompt"].partition("detailed_description:")[2].partition("overall_soundscape:")[0]
+    starts = [header.group(2, 3, 4) for header in _group_shot_headers(detailed)]
+    return len(starts) == len(cuts) and all(
+        int(number) == index and abs((60 * int(minute) + float(second)) * 24 - frame) <= 0.5
+        for index, ((number, minute, second), frame) in enumerate(zip(starts, cuts), 1)
+    )
+
+
+def _authored_group_rows(segment, info):
+    """Match spoken blocks inside each accepted shot, using that shot's timing and role evidence."""
+    cuts = segment["local_cut_frames"]
+    details = segment["prompt"].partition("detailed_description:")[2].partition("overall_soundscape:")[0]
+    headers = _group_shot_headers(details)
+    shot_bodies = [details[header.end():next_header.start()]
+                   for header, next_header in zip(headers, headers[1:])]
+    shot_bodies.append(details[headers[-1].end():])
+    windows = segment.get("authored_shot_windows", [])
+    origins = segment.get("grouped_source_provenance", [])
+    entries = info.get("windows") or info.get("shots") or []
+    result = []
+    for index, (start, end, body) in enumerate(zip(cuts, cuts[1:] + [segment["keep_count"]], shot_bodies)):
+        tags = re.findall(r"<d>.*?</d>", body, flags=re.S)
+        if not tags:
+            continue
+        # Keep already-authored speaker directions untouched when the clock or ownership is ambiguous.
+        unresolved = [None] * len(tags)
+        metadata = None
+        if index < len(windows):
+            window = windows[index]
+            if window.get("start") == start and window.get("end") == end:
+                metadata = window.get("metadata")
+        elif index < len(origins):
+            metadata = origins[index]
+        if not metadata:
+            result.extend(unresolved)
+            continue
+        blocks = metadata.get("source_blocks")
+        if blocks is None:
+            blocks = [item["source_block"] for item in metadata.get("action_provenance", [])]
+        matching = [entry for entry in entries if entry.get("shot") == metadata.get("shot")
+                    and all(block in entry.get("source_blocks", []) for block in blocks)]
+        if len(matching) != 1 or len(blocks) != len(tags):
+            result.extend(unresolved)
+            continue
+        entry = matching[0]
+        rows = [row for row in entry["rows"] if row["source_block"] in blocks]
+        evidence = {item["source_block"]: item.get("raw_dialogue") for item in metadata.get("action_provenance", [])}
+        if ([row["source_block"] for row in rows] != blocks or entry["planned_seconds"] <= 0
+                or any(evidence.get(block) and evidence[block] != tag for block, tag in zip(blocks, tags))):
+            result.extend(unresolved)
+            continue
+        scale = (end - start) / 24 / entry["planned_seconds"]
+        def local(seconds):
+            return min(end / 24, max(start / 24, start / 24 + seconds * scale))
+        for position, row in enumerate(rows):
+            limit = rows[position + 1]["action_start"] if position + 1 < len(rows) else entry["planned_seconds"]
+            result.append(dict(row, start=local(row["start"]), pause_before=row["pause_before"] * scale,
+                               _scope=metadata, _deadline=local(limit)))
+    return result
+
+
 def build_duration_projection(segment_text: str, plan_text: str):
     segment = json.loads(segment_text)
+    if _owns_local_shot_clock(segment):
+        return segment
     plan = json.loads(plan_text)
     info = plan.get("duration_estimate", {})
     if plan["mode"] == "without_voice" and info.get("budget_sufficient"):
@@ -166,6 +248,7 @@ def build_projection_apply(segment_text: str, plan_text: str):
 def build_clip_timing(segment_text: str, plan_text: str):
     segment = json.loads(segment_text)
     plan = json.loads(plan_text)
+    grouped = _owns_local_shot_clock(segment)
     before = None
     if "timing_projection_pending" in segment:
         data = segment.pop("timing_projection_pending")
@@ -212,8 +295,12 @@ def build_clip_timing(segment_text: str, plan_text: str):
         segment["prompt"] = out
     info = plan.get("duration_estimate", {})
     if plan["mode"] == "without_voice" and info.get("budget_sufficient") and not segment.get("visual_only"):
-        entry = info["windows"][segment["segment_index"]] if info.get("windows") else info["shots"][segment["shot"]]
-        rows = [row for row in entry["rows"] if row["source_block"] in segment["source_blocks"]]
+        if grouped:
+            before = re.findall(r"<d>.*?</d>", segment["prompt"], flags=re.S)
+            rows = _authored_group_rows(segment, info)
+        else:
+            entry = info["windows"][segment["segment_index"]] if info.get("windows") else info["shots"][segment["shot"]]
+            rows = [row for row in entry["rows"] if row["source_block"] in segment["source_blocks"]]
 
         def role(text):
             text = re.sub(r"[\s_-]+", " ", text.lower()).replace("offscreen", "off screen").replace(
@@ -239,11 +326,11 @@ def build_clip_timing(segment_text: str, plan_text: str):
                     found = word in positives
             return found
 
-        origins = {item["source_block"]: item["original_action"] for item in segment.get("action_provenance", [])}
-        units = {item["source_block"]: item for item in segment.get("speaker_units", [])}
-        definitions = segment.get("source_metadata", {}).get("header", "").split("summary:", 1)[0]
-
         def is_voice(row):
+            owner = row.get("_scope", segment)
+            origins = {item["source_block"]: item["original_action"] for item in owner.get("action_provenance", [])}
+            units = {item["source_block"]: item for item in owner.get("speaker_units", segment.get("speaker_units", []))}
+            definitions = owner.get("source_metadata", {}).get("header", "").split("summary:", 1)[0]
             action = origins.get(row["source_block"], "")
             value = role(action)
             if value is not None:
@@ -268,10 +355,13 @@ def build_clip_timing(segment_text: str, plan_text: str):
                 index = cursor.pop()
                 cursor.append(index + 1)
                 row = rows[index]
-                if not is_voice(row):
+                if row is None or not is_voice(row):
                     return match[0]
                 onset = max(0, row["start"])
-                limit = rows[index + 1]["action_start"] if index + 1 < len(rows) else entry["planned_seconds"]
+                if grouped:
+                    limit = row["_deadline"]
+                else:
+                    limit = rows[index + 1]["action_start"] if index + 1 < len(rows) else entry["planned_seconds"]
                 cue = "At " + _stamp(onset) + ", the off-screen narrator begins the following complete line as one fluent, connected utterance. "
                 cue += "Use natural phrase breaks only at its written punctuation; keep words connected through the visual action and reference changes. "
                 cue += "Finish the line naturally within this shot, then leave the remaining action to the requested music and ambience. "

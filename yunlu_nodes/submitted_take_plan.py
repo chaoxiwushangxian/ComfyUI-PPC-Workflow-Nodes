@@ -1,12 +1,11 @@
 """Coalesce compatible silent beats using the current request and its native plan."""
 from copy import deepcopy
-from functools import lru_cache
 import json
 import re
 
 SHOT = re.compile(r"(?im)^[ \t]*\[Shot[ \t]+(\d+)\](?:[ \t]+At[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，])?[ \t]*")
 SOUND = re.compile(r"(?im)^[ \t]*(?:overall_soundscape|non_diegetic_music):")
-SAME = re.compile(r"\bsame uninterrupted take\b|\bone continuous take\b|同一连续镜头|同一个连续镜头|一镜到底", re.I)
+SAME = re.compile(r"\b(?:one|single|same)\s+(?:continuous|uninterrupted|unbroken)\s+(?:shot|take)\b|同一(?:个)?连续镜头|一镜到底", re.I)
 PROTECTED = re.compile(r"<(?:d>|audio\s|video\s|subject\s)|首帧|尾帧|原图|插图|换场|转场|切镜|切换|蒙太奇|原样展示|无缝衔接|转场|first frame|last frame|keyframe|cut to|hard cut|cutaway|crossfade|dissolve|transition|montage|@PPC_|insert|show (?:the )?original|new (?:location|scene)|scene change",re.I)
 # Framing ratios in prose can follow "at" too. Padded minutes or fractional
 # seconds still identify a time, even when the digits resemble a common ratio.
@@ -27,26 +26,6 @@ OWNED = ("first_frame_enabled","last_frame_enabled","raw_passthrough","continuat
 def stamp(frames):
     ms=round(frames*1000/24)
     return f"{ms//60000:02}:{ms%60000//1000:02}.{ms%1000:03}"
-
-
-def ranges(starts):
-    total=starts[-1]
-    @lru_cache(None)
-    def tail(index):
-        if index==len(starts)-1:
-            return ()
-        choices=[]
-        for end in range(index+1,len(starts)):
-            count=starts[end]-starts[index]
-            if count>480:
-                break
-            if total>480 and count<240:
-                continue
-            rest=tail(end)
-            if rest is not None:
-                choices.append((end,)+rest)
-        return min(choices,key=lambda row:(len(row),-row[0])) if choices else None
-    return tail(0)
 
 
 def grouped_plan(plan, envelope):
@@ -106,9 +85,12 @@ def grouped_plan(plan, envelope):
         return
     if starts[-1]!=plan.get("output_frames"):
         return
-    ends=ranges(starts)
-    if not ends or len(ends)==len(seg):
+    # A continuous take can be consolidated into one render. This graph does
+    # not carry a generated frame between groups, so keep the native plan if
+    # consolidation would introduce a new independent render boundary.
+    if starts[-1] > 480 or requested > 20:
         return
+    ends=(len(seg),)
     footer=SOUND.search(source,marks[-1].end())
     boundary=footer.start() if footer else len(source)
     bodies=[source[m.end():marks[i+1].start() if i+1<len(seg) else boundary].strip() for i,m in enumerate(marks)]

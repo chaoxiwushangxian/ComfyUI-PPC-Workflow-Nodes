@@ -29,12 +29,12 @@ class RuntimeCases(unittest.TestCase):
     def test_new_writing_and_sparse_images(self):
         for slot,actions,seconds,setting in [
             (4,["The copper kettle begins to fog.","Beads of steam roll down its lid."],10,"Rainy kitchen"),
-            (7,["A red blossom opens.","A bee lands.","Pollen drops.","The bee lifts off."],26,"Sunlit conservatory")]:
+            (7,["A red blossom opens.","A bee lands.","Pollen drops.","The bee lifts off."],18,"Sunlit conservatory")]:
             native,env=request(slot,actions,seconds,setting)
             text,active=self.probe(native,env)
             self.assertTrue(active)
             p=json.loads(text)
-            self.assertEqual(p['count'],1 if seconds==10 else 2)
+            self.assertEqual(p['count'],1)
             self.assertEqual(sum(s['keep_count'] for s in p['segments']),native['output_frames'])
             found=[]
             for i,s in enumerate(p['segments']):
@@ -45,13 +45,37 @@ class RuntimeCases(unittest.TestCase):
                 self.assertFalse(s.get('raw_passthrough'))
                 self.assertTrue(s['visual_only'])
                 found.extend(s['authored_shot_indices'])
-                if seconds>20:self.assertTrue(240<=s['keep_count']<=480)
                 # Pass through the actual loop's segment extractor.
                 actual=_fixed_409612(str(i),text)
                 result=json.loads(actual[0]) if isinstance(actual,tuple) else json.loads(actual)
                 self.assertEqual(result['prompt'],s['prompt'])
                 for j in s['authored_shot_indices']:self.assertIn(actions[j],s['prompt'])
             self.assertEqual(found,list(range(len(actions))))
+
+    def test_long_uninterrupted_take_keeps_native_continuity_path(self):
+        for duration in (26,30):
+            plan,env=request(7,["A flower opens.","A bee lands.","Pollen drops.","The bee lifts off."],
+                             duration,"Sunlit conservatory")
+            payload=json.dumps(plan)
+            for authored_cuts in (False, True):
+                with self.subTest(duration=duration, authored_cuts=authored_cuts):
+                    result = PPCSubmittedTakePlan().apply(
+                        payload, json.dumps(env), True, authored_cuts, "自定义时长", True)
+                    self.assertEqual(result, (payload, False))
+
+    def test_twenty_second_continuous_take_can_use_one_render(self):
+        plan, envelope = request(7, ["A flower opens.", "A bee lands."], 20, "Garden")
+        result, active = self.probe(plan, envelope)
+        self.assertTrue(active)
+        grouped = json.loads(result)
+        self.assertEqual(grouped["count"], 1)
+        self.assertEqual(grouped["segments"][0]["keep_count"], plan["output_frames"])
+
+    def test_continuous_shot_wording_keeps_one_take_contract(self):
+        for wording in ("one continuous shot", "a single uninterrupted shot", "一镜到底"):
+            plan,env=request(4,["A leaf falls.","The camera follows it."],26,"Garden",wording)
+            raw=json.dumps(plan)
+            self.assertEqual(PPCSubmittedTakePlan().apply(raw,json.dumps(env),True,True,"自定义时长"),(raw,False))
     def test_unsafe_or_unresolved_returns_original_bytes(self):
         plan,env=request(3,['Water rises.','A leaf drifts.'],10,'Riverside')
         src=json.dumps(plan)

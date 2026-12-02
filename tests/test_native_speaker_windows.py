@@ -114,6 +114,33 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside"):
             windows_for(parse_turns(PROMPT), 3)
 
+    def test_legacy_turns_follow_explicit_slots_across_repeated_roles(self):
+        last_a = A.replace("0:00.025", "0:00.125").replace("0:00.05", "0:00.15")
+        script = PROMPT + "\n" + last_a
+        swapped = "\n".join((
+            A.replace("<Audio 1>", "<Audio 2>"),
+            B.replace("<Audio 2>", "<Audio 1>"),
+            last_a.replace("<Audio 1>", "<Audio 2>"),
+        ))
+        for prompt, slots in ((script, ["A", "B", "A"]), (swapped, ["B", "A", "B"])):
+            with self.subTest(slots=slots):
+                windows = windows_for(parse_turns(prompt), 6)
+                self.assertEqual([window.speaker for window in windows if window.speaker is not None], slots)
+                model = Model()
+                self.assertIsNot(PPCNativeSpeakerWindows().apply(model, prompt)[0], model)
+
+    def test_legacy_invalid_reference_bindings_keep_original_model(self):
+        last_a = A.replace("0:00.025", "0:00.125").replace("0:00.05", "0:00.15")
+        for prompt in (
+            PROMPT.replace("<Audio 2>", "<Audio 1>"),
+            PROMPT + "\n" + last_a.replace("<Audio 1>", "<Audio 2>"),
+            PROMPT.replace("0:00.075", "0:00.025"),
+        ):
+            with self.subTest(prompt=prompt):
+                model = Model()
+                self.assertIs(PPCNativeSpeakerWindows().apply(model, prompt)[0], model)
+                self.assertFalse(model.patches)
+
     def test_native_replacement_uses_exact_audio_visibility(self):
         original = Model()
         clone, = PPCNativeSpeakerWindows().apply(original, PROMPT)

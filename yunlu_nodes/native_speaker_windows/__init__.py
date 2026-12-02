@@ -26,11 +26,15 @@ def parse_turns(prompt):
     if len(matches) != prompt.count("<d>") or {m[1] for m in matches} != {"A", "B"}:
         return None
     turns = []
+    role_slots = {}
     for role, slot, start, stop in (m.groups() for m in matches):
         lo, hi = seconds(start), seconds(stop)
-        if slot != {"A": "1", "B": "2"}[role] or hi <= lo or (turns and lo < turns[-1][1]):
+        if role_slots.setdefault(role, slot) != slot or hi <= lo or (turns and lo < turns[-1][1]):
             raise ValueError("Conflicting speaker, reference or time interval")
-        turns.append((lo, hi, role))
+        # The attention route uses A/B as labels for the packed reference slots.
+        turns.append((lo, hi, "A" if slot == "1" else "B"))
+    if role_slots["A"] == role_slots["B"]:
+        raise ValueError("Conflicting speaker, reference or time interval")
     return turns
 
 

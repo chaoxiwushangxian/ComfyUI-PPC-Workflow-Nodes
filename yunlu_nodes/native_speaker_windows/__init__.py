@@ -51,13 +51,16 @@ def windows_for(turns, audio_times):
 class PPCNativeSpeakerWindows:
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"model": ("MODEL",), "prompt": ("STRING", {"forceInput": True})}}
+        return {
+            "required": {"model": ("MODEL",), "prompt": ("STRING", {"forceInput": True})},
+            "optional": {"diagnose_sampling": ("BOOLEAN", {"default": False})},
+        }
 
     RETURN_TYPES = ("MODEL",)
     FUNCTION = "apply"
     CATEGORY = "PPC/H3"
 
-    def apply(self, model, prompt):
+    def apply(self, model, prompt, diagnose_sampling=False):
         turns = parse_turns(prompt)
         if turns is None:
             logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
@@ -66,18 +69,27 @@ class PPCNativeSpeakerWindows:
 
         clone = model.clone()
         routes = {}
-        def route_block(args, callbacks, *, sage=None):
+        diagnostics = None
+        if diagnose_sampling:
+            from .speaker_diagnostics import SamplingDiagnostics
+
+            diagnostics = SamplingDiagnostics(clone)
+
+        def route_block(args, callbacks, *, index, sage=None):
             layout = args["layout"]
             if sum(kind == "ref_audio" for _, _, kind in layout.segments) != 2:
                 raise ValueError("Expected the two-reference positive H3 branch")
             key = layout.signature, tuple(layout.segments)
             if key not in routes:
                 windows = windows_for(turns, layout.signature[-1])
-                routes[key] = build_speaker_attention(layout, windows, ("A", "B"))
-            route = routes[key]
+                routes[key] = build_speaker_attention(layout, windows, ("A", "B")), windows
+            route, windows = routes[key]
+            on_routed = None
+            if diagnostics is not None:
+                on_routed = diagnostics.block(layout, windows, index, "sage" if sage is not None else "native")
             if sage is not None:
-                return route.run_sage_block(args, callbacks, sage)
-            return route.run_block(args, callbacks)
+                return route.run_sage_block(args, callbacks, sage, on_routed=on_routed)
+            return route.run_block(args, callbacks, on_routed=on_routed)
         existing = clone.model_options.get("transformer_options", {}).get("patches_replace", {}).get("dit", {})
         for index, block in enumerate(clone.get_model_object("diffusion_model").blocks):
             if ("double_block", index) in existing:
@@ -86,7 +98,7 @@ class PPCNativeSpeakerWindows:
             if hasattr(block, "attn"):
                 forward = clone.get_model_object(f"diffusion_model.blocks.{index}.attn.forward")
                 sage = minimax_sage_adapter(forward)
-            clone.set_model_patch_replace(partial(route_block, sage=sage), "dit", "double_block", index)
+            clone.set_model_patch_replace(partial(route_block, index=index, sage=sage), "dit", "double_block", index)
         return (clone,)
 
 

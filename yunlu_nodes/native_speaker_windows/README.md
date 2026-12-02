@@ -20,3 +20,19 @@ python -B -m unittest discover -s tests -p test_native_speaker_windows.py -v
 ```
 
 The tests use CPU tensors and synthetic H3 block callbacks, including a consuming Sage-kernel substitute. Cloud Sage compatibility and voice quality still require runtime validation.
+
+### Inspect a private sampler run
+
+Enable the optional `diagnose_sampling` input on the two-reference positive model path.
+Read worker log lines prefixed with `PPCNativeSpeakerWindows.sampling.v1`. One JSON
+record covers one sampler model forward. Use the worker task's log to group records.
+`condition_flags` are the host CFG flags, where 0 marks the conditional branch;
+`positive_only` is null when the host does not supply the flags. A mixed batch is
+reported as such. `route_called` means a route completed at least one attention
+call. Each packed layout lists actual reference key spans assigned to Audio 1/A
+and Audio 2/B, and each turn's two packed query spans. Spans are half-open.
+`applications` counts completed attention calls per window, not the number of
+heads, queries or samples. Untimed and partial scripts still use the unwrapped
+model. The log contains no request text or audio. Route execution and slot order
+do not establish the audible voice identity or independently authenticate the
+audio attached to a slot.

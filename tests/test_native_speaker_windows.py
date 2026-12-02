@@ -1,7 +1,10 @@
 
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
+import json
 from pathlib import Path
+from threading import Barrier
 import sys
 from types import MethodType, SimpleNamespace
 import unittest
@@ -33,6 +36,9 @@ class Model:
         if name != "diffusion_model":
             raise AssertionError(name)
         return SimpleNamespace(blocks=[None, None])
+
+    def set_model_unet_function_wrapper(self, wrapper):
+        self.model_options["model_function_wrapper"] = wrapper
 
     def set_model_patch_replace(self, patch, layer, name, index):
         if layer != "dit":
@@ -188,3 +194,85 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "attention replacement"):
             patch({**args, "attention": object()}, {"original_block": block_with_attention})
         self.assertEqual(clone.attention.forward_calls, 1)
+
+    def test_sampling_diagnostics_isolate_parallel_forwards_and_keep_existing_wrapper(self):
+        model = Model()
+
+        def previous(function, arguments):
+            return function(arguments["input"], arguments["timestep"], **arguments["c"])
+
+        model.set_model_unet_function_wrapper(previous)
+        clone, = PPCNativeSpeakerWindows().apply(model, PROMPT, diagnose_sampling=True)
+        self.assertIs(model.model_options["model_function_wrapper"], previous)
+        self.assertIs(PPCNativeSpeakerWindows().apply(model, PROMPT)[0]
+                      .model_options["model_function_wrapper"], previous)
+        observe = clone.model_options["model_function_wrapper"]
+        patch = clone.patches["double_block", 0]
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15,
+                                 segments=((0, 1, "text"), (1, 3, "ref_audio"),
+                                           (3, 4, "ref_audio"), (4, 14, "audio"),
+                                           (14, 15, "video")))
+        tensors = torch.zeros((1, 1, 15, 2))
+        barrier = Barrier(2)
+
+        def sample(_input, _timestep, **_options):
+            def block(arguments):
+                route = arguments["transformer_options"]["optimized_attention_override"]
+                result = route(None, tensors, tensors, tensors, 1, skip_reshape=True)
+                barrier.wait(timeout=5)
+                return result
+            return patch({"layout": layout, "transformer_options": {}}, {"original_block": block})
+
+        arguments = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
+        with self.assertLogs(level="WARNING") as logs:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(observe, sample, arguments) for _ in range(2)]
+                for future in futures:
+                    future.result(timeout=10)
+            observe(lambda *args: None, arguments)
+            observe(lambda *args: None, {**arguments, "cond_or_uncond": [1]})
+        rows = [json.loads(line.split(".sampling.v1 ", 1)[1]) for line in logs.output]
+        self.assertEqual(len({row["forward_id"] for row in rows}), 3)
+        for row in rows[:2]:
+            self.assertTrue(row["positive_only"])
+            self.assertTrue(row["route_called"])
+            route, = row["packed_routes"]
+            self.assertEqual(route["attention_backends"], {"native": 1})
+            self.assertEqual(route["references"], {
+                "A": {"audio_slot": 1, "packed_keys": [1, 3]},
+                "B": {"audio_slot": 2, "packed_keys": [3, 4]},
+            })
+            turns = [window for window in route["windows"] if window["role"]]
+            self.assertEqual([(w["role"], w["packed_queries"], w["applications"]) for w in turns], [
+                ("A", [[5, 6], [10, 11]], 1), ("B", [[7, 8], [12, 13]], 1),
+            ])
+        self.assertFalse(rows[-1]["route_called"])
+        self.assertEqual(rows[-1]["packed_routes"], [])
+
+    def test_sage_diagnostics_count_successful_calls_and_report_bypass(self):
+        model, = PPCNativeSpeakerWindows().apply(SageModel(), PROMPT, diagnose_sampling=True)
+        patch = model.patches["double_block", 0]
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15,
+                                 segments=((0, 1, "text"), (1, 3, "ref_audio"),
+                                           (3, 4, "ref_audio"), (4, 14, "audio"), (14, 15, "video")))
+        observe = model.model_options["model_function_wrapper"]
+        context = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
+
+        def sample(block):
+            return observe(lambda *args: patch(
+                {"layout": layout, "transformer_options": {}}, {"original_block": block}), context)
+
+        def route_twice(arguments):
+            tensor = torch.zeros(1, 15, 1, 2)
+            for _ in range(2):
+                arguments["attention"]([tensor.clone() for _ in range(3)])
+        with self.assertLogs(level="WARNING") as logs:
+            sample(route_twice)
+            with self.assertRaisesRegex(RuntimeError, "bypassed"):
+                sample(lambda arguments: None)
+        routed, bypass = [json.loads(line.split(".sampling.v1 ", 1)[1]) for line in logs.output]
+        self.assertEqual(routed["packed_routes"][0]["attention_backends"], {"sage": 2})
+        self.assertEqual([cell["applications"] for cell in routed["packed_routes"][0]["windows"]], [2] * 5)
+        self.assertEqual(bypass["outcome"], "failed")
+        self.assertFalse(bypass["route_called"])
+        self.assertEqual(bypass["packed_routes"][0]["blocks_entered"], {"0": 1})

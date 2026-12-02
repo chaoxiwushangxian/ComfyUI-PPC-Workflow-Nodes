@@ -86,7 +86,6 @@ class SpeakerAttention:
         self.queries = {}
         self.allowed = {}
         self.head_tile = 4
-        self.calls = 0
 
     def __call__(self, _native, q, k, v, heads, *, mask=None, skip_reshape=False, kernel=None, **_):
         if (mask is not None or not skip_reshape or q.ndim != 4 or q.shape != k.shape
@@ -110,17 +109,25 @@ class SpeakerAttention:
                     next_row = cursor + item.stop - item.start
                     out[:, item.start:item.stop, head:end] = attended[:, :, cursor:next_row].transpose(1, 2)
                     cursor = next_row
-        self.calls += 1
         return out.flatten(2)
 
-    def run_block(self, arguments, callbacks, *, compatible_delegate=None):
-        before = self.calls
-        result = self._run_block(arguments, callbacks, compatible_delegate=compatible_delegate)
-        if self.calls == before:
+    def run_block(self, arguments, callbacks, *, compatible_delegate=None, on_routed=None):
+        calls = 0
+
+        def apply_route(*args, **kwargs):
+            nonlocal calls
+            result = self(*args, **kwargs)
+            calls += 1
+            if on_routed is not None:
+                on_routed()
+            return result
+
+        result = self._run_block(arguments, callbacks, apply_route, compatible_delegate=compatible_delegate)
+        if not calls:
             raise RuntimeError("The active H3 attention implementation bypassed the voice route")
         return result
 
-    def run_sage_block(self, arguments, callbacks, sage):
+    def run_sage_block(self, arguments, callbacks, sage, *, on_routed=None):
         layout = arguments["layout"]
         if (layout.signature, tuple(layout.segments)) != self.packed_signature:
             raise ValueError("The attention route was built for another packed layout")
@@ -129,10 +136,10 @@ class SpeakerAttention:
         if arguments["transformer_options"].get("optimized_attention_override") is not None:
             raise ValueError("An existing model attention override needs explicit composition")
 
-        completed = False
+        calls = 0
 
         def group_kernel(kernel, qkv, dtype):
-            nonlocal completed
+            nonlocal calls
             q, k, v = (tensor.transpose(1, 2) for tensor in qkv)
             qkv.clear()
 
@@ -142,18 +149,20 @@ class SpeakerAttention:
                 return kernel(packed, dtype).transpose(1, 2)
 
             result = self(None, q, k, v, q.shape[1], skip_reshape=True, kernel=attend)
-            completed = True
+            calls += 1
+            if on_routed is not None:
+                on_routed()
             return result.reshape(q.shape[0], q.shape[2], q.shape[1], q.shape[3])
 
         def attention(*args, **kwargs):
             return sage(group_kernel, *args, **kwargs)
 
         result = callbacks["original_block"]({**arguments, "attention": attention})
-        if not completed:
+        if not calls:
             raise RuntimeError("The active H3 attention implementation bypassed the voice route")
         return result
 
-    def _run_block(self, arguments, callbacks, *, compatible_delegate=None):
+    def _run_block(self, arguments, callbacks, apply_route, *, compatible_delegate=None):
         options = arguments['transformer_options']
         previous = options.get('optimized_attention_override')
         if previous is not None and previous is not compatible_delegate:
@@ -161,14 +170,14 @@ class SpeakerAttention:
         layout = arguments['layout']
         if (layout.signature, tuple(layout.segments)) != self.packed_signature:
             raise ValueError('The attention route was built for another packed layout')
-        override = self
+        override = apply_route
         if previous is not None:
             def override(native, *args, **kwargs):
                 def evaluate(query, key, value, heads):
                     return previous(native, query, key, value, heads, mask=None,
                                     skip_reshape=True, skip_output_reshape=True,
                                     transformer_options=options, _inside_attn_wrapper=True)
-                return self(native, *args, kernel=evaluate, **kwargs)
+                return apply_route(native, *args, kernel=evaluate, **kwargs)
         return callbacks['original_block']({
             **arguments, 'transformer_options': {**options, 'optimized_attention_override': override},
         })

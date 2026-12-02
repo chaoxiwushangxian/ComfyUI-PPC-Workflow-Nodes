@@ -2,13 +2,20 @@
 import re
 from decimal import Decimal, InvalidOperation
 
+SECONDS = r"\d+(?:\.\d{1,3})?"
+TIME_RANGE = rf"({SECONDS})[ \t]*秒?[ \t]*[—–~-][ \t]*({SECONDS})[ \t]*秒"
 HEADER = re.compile(
-    r"(?m)^[ \t]*镜头[ \t]*(\d+)[ \t]*[（(][ \t]*"
-    r"(\d+(?:\.\d{1,3})?)[ \t]*秒?[ \t]*[—–~-][ \t]*"
-    r"(\d+(?:\.\d{1,3})?)[ \t]*秒[ \t]*[）)][ \t]*[｜|]?[ \t]*"
+    r"(?m)^[ \t]*(?:"
+    r"镜头[ \t]*(?P<plain_index>\d+)[ \t]*[（(][ \t]*" + TIME_RANGE
+    + r"[ \t]*[）)][ \t]*(?:(?P<colon>[:：])|[｜|]?[ \t]*)"
+    + r"|【[ \t]*镜头[ \t]*(?P<wrapped_index>\d+)[ \t]*[｜|][ \t]*" + TIME_RANGE
+    + r"[ \t]*】[ \t]*(?=\r?$))"
 )
 
-CHINESE_HEADING = re.compile(r"(?m)^[ \t]*镜头[ \t]*(?:[（(]|[第]?[ \t]*[\d一二三四五六七八九十百零〇两])")
+CHINESE_HEADING = re.compile(
+    r"(?m)^[ \t]*(?:镜头[ \t]*(?:[（(]|第?[ \t]*[\d一二三四五六七八九十百零〇两])"
+    r"|【[ \t]*镜头)"
+)
 
 
 def shot_headers(script, duration):
@@ -27,17 +34,23 @@ def shot_headers(script, duration):
     previous_end = Decimal(0)
     changes = []
     for number, match in enumerate(shots, 1):
-        start, end = map(Decimal, match.group(2, 3))
+        wrapped = match["wrapped_index"] is not None
+        index_group = "wrapped_index" if wrapped else "plain_index"
+        index_position = HEADER.groupindex[index_group]
+        index, start, end = map(Decimal, match.groups()[index_position - 1:index_position + 2])
         next_start = shots[number].start() if number < len(shots) else len(script)
-        if (Decimal(match[1]) != number or start != previous_end or not start < end <= duration
+        if (index != number or start != previous_end or not start < end <= duration
                 or not script[match.end():next_start].strip()):
             return []
         previous_end = end
         if number == 1:
-            replacement = "[Shot 1] "
+            replacement = "[Shot 1]"
         else:
             minutes, seconds = divmod(start, Decimal(60))
-            replacement = f"[Shot {number}] At {int(minutes):02d}:{seconds:06.3f}, the camera cuts to "
+            replacement = f"[Shot {number}] At {int(minutes):02d}:{seconds:06.3f}, the camera cuts to"
+        next_char = script[match.end():match.end() + 1]
+        if not wrapped and (match["colon"] is None or not next_char.isspace()):
+            replacement += " "
         changes.append((match[0], replacement))
     return changes if previous_end == duration else []
 

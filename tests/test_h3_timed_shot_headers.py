@@ -35,3 +35,43 @@ class H3TimedShotHeadersTest(unittest.TestCase):
         ):
             with self.subTest(text=text, duration=duration):
                 self.assertEqual(self.node.compile(text, duration), (text,))
+
+    def test_bracket_headers_keep_crlf_body_and_audio_labels(self):
+        prompt = ("【镜头1｜0–4秒】\r\n  抬手。<d>A：等等！</d>\r\n"
+                  "【镜头2｜4–8秒】\r\n\r\n  落座。<d>B：好的。</d>\r\n声音归属：B。")
+        expected = ("[Shot 1]\r\n  抬手。<d>A：等等！</d>\r\n"
+                    "[Shot 2] At 00:04.000, the camera cuts to\r\n\r\n"
+                    "  落座。<d>B：好的。</d>\r\n声音归属：B。")
+        self.assertEqual(self.node.compile(prompt, 8), (expected,))
+        self.assertEqual(self.node.compile(expected, 8), (expected,))
+
+    def test_colon_ingress_drops_one_separator_and_preserves_body_punctuation(self):
+        prompt = ("镜头1（0-3秒）：动作：开门！\n"
+                  "镜头2（3-6秒）:  B：<d>「请进！」</d>。")
+        expected = ("[Shot 1] 动作：开门！\n"
+                    "[Shot 2] At 00:03.000, the camera cuts to  B：<d>「请进！」</d>。")
+        self.assertEqual(self.node.compile(prompt, 6), (expected,))
+
+    def test_mixed_headers_can_compile_as_one_continuous_timeline(self):
+        prompt = f"【镜头1｜0–1.250秒】\n风铃响。\n{self.second}"
+        expected = ("[Shot 1]\n风铃响。\n"
+                    "[Shot 2] At 00:01.250, the camera cuts to <d>快走。</d>")
+        self.assertEqual(self.node.compile(prompt, 3), (expected,))
+
+    def test_new_header_formats_leave_invalid_or_incomplete_scripts_intact(self):
+        first = "【镜头1｜0–3秒】\n抬手。"
+        second = "镜头2（3-6秒）：落座。"
+        for source, duration in (
+            (first, 3),
+            (second.replace("镜头2（3-6", "镜头1（0-6"), 6),
+            (f"{first}\n{second}", 7),
+            (f"{first}\n{second.replace('镜头2', '镜头3')}", 6),
+            (f"{first}\n{second.replace('3-6', '4-6')}", 6),
+            (f"{first.replace('】', '')}\n{second}", 6),
+            (f"{first}\n{second}\n【镜头3｜未定】", 6),
+            (f"{first}\n{second.replace('落座。', '')}", 6),
+            (f"{first.replace('】', '】同行正文')}\n{second}", 6),
+            (f"{first}\n{second}\n[Shot 3] Native.", 6),
+        ):
+            with self.subTest(source=source, duration=duration):
+                self.assertEqual(self.node.compile(source, duration), (source,))

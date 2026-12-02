@@ -106,7 +106,8 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                             after.repeat(31, 1, 1, 1)))
         guard = PPCVisualOnlyOpeningGuard()
         self.assertEqual(tuple(guard.INPUT_TYPES()["optional"]),
-                         tuple(f"ref_{i}" for i in range(1, 10)))
+                         tuple(f"ref_{i}" for i in range(1, 10)) + ("confirm_reference_page",))
+        self.assertFalse(guard.INPUT_TYPES()["optional"]["confirm_reference_page"][1]["default"])
 
         def request(metadata):
             return json.dumps({"authored_shot_windows": [
@@ -131,6 +132,34 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                 out, replaced = guard.apply(images, request(metadata), 24, **refs)
                 self.assertEqual(replaced, 0)
                 self.assertIs(out, images)
+
+    def test_optional_page_confirmation_needs_two_distinct_references(self):
+        generator = torch.Generator().manual_seed(22)
+        refs = [torch.rand((1, 48, 64, 3), generator=generator) for _ in range(2)]
+        page = torch.cat(refs, dim=1)
+        after = torch.rand((1, 96, 64, 3), generator=generator)
+        # A weak preceding boundary should leave the legacy route untouched.
+        images = torch.cat(((page * .96).repeat(24, 1, 1, 1),
+                            page.repeat(5, 1, 1, 1), after.repeat(31, 1, 1, 1)))
+        meta = visual_metadata()
+        windows = [{"start": 0, "end": 24, "metadata": meta},
+                   {"start": 24, "end": 60, "metadata": meta}]
+        guard = PPCVisualOnlyOpeningGuard()
+        prompt = json.dumps({"authored_shot_windows": windows})
+        opts = {"ref_1": refs[0], "ref_2": refs[1]}
+        fixed, count = guard.apply(images, prompt, 24, confirm_reference_page=True, **opts)
+        self.assertEqual(count, 5)
+        self.assertTrue(torch.equal(fixed[:24], images[:24]))
+        self.assertTrue(torch.equal(fixed[24:29], after.expand_as(fixed[24:29])))
+        self.assertTrue(torch.equal(fixed[29:], images[29:]))
+        for flags in (opts, {"confirm_reference_page": True, "ref_1": refs[0], "ref_2": refs[0]},
+                      {"confirm_reference_page": True, "ref_1": refs[0], "ref_2": after}):
+            self.assertEqual(guard.apply(images, prompt, 24, **flags)[1], 0)
+        for blocked in (visual_metadata("Keep an intentional split-screen."),
+                        {**meta, "text": "A spoken line."}):
+            windows[1]["metadata"] = blocked
+            self.assertEqual(guard.apply(images, json.dumps({"authored_shot_windows": windows}), 24,
+                                         confirm_reference_page=True, **opts)[1], 0)
 
     def test_spoken_cut_uses_decoded_clock_and_preserves_mouth_frames(self):
         ref = torch.zeros(1, 48, 32, 3)

@@ -102,7 +102,52 @@ def copied_photo_band(frame, references):
     return hits
 
 
-def authored_cut_repairs(images, segment, fps, references=()):
+def matching_pages(frame, references):
+    """Confirm two distinct source photos in separate vertical panels of one frame."""
+    height = round(64 * frame.shape[0] / frame.shape[1])
+    if len(references) < 2 or not 64 <= height <= 160:
+        return set()
+    pixels = F.interpolate(frame.permute(2, 0, 1)[None, :3].float(),
+                           size=(height, 64), mode="area")[0, :, :, 10:54].cpu()
+    photos = []
+    for source in references:
+        h = round(64 * source.shape[1] / source.shape[2])
+        if 24 <= h <= height:
+            scaled = F.interpolate(source[:1, :, :, :3].permute(0, 3, 1, 2).float(),
+                                   size=(h, 64), mode="area")[0].cpu()
+            if not any(scaled.shape == other.shape and (scaled-other).abs().mean() < .012
+                       for other in photos):
+                photos.append(scaled)
+    def positions(template, threshold):
+        centered = template - template.mean((1, 2), keepdim=True)
+        if centered.square().mean() < .004:
+            return []
+        strips = pixels.unfold(1, template.shape[1], 1).permute(1, 0, 3, 2)
+        variation = strips - strips.mean((2, 3), keepdim=True)
+        numerator = (variation * centered).sum((1, 2, 3))
+        denom = (variation.square().sum((1, 2, 3)) * centered.square().sum()).clamp_min(1e-12).sqrt()
+        match = (numerator / denom > threshold) & ((strips-template).abs().mean((1, 2, 3)) < .08)
+        return torch.where(match)[0].tolist()
+    pairs = set()
+    for i, main in enumerate(photos):
+        h = main.shape[1]
+        for middle in positions(main[:, h//4:3*h//4, 10:54], .82):
+            top = middle - h//4
+            for j, other in enumerate(photos):
+                if i == j or (i, j) in pairs:
+                    continue
+                oh = other.shape[1]
+                n = max(10, round(.23 * oh))
+                for fraction in (0, .1, .2, .3, .4, .5, .6, .7):
+                    a = round(fraction * oh)
+                    locations = positions(other[:, a:a+n, 10:54], .86)
+                    if any(y+n <= top+1 or y >= top+h-1 for y in locations):
+                        pairs.add((i, j))
+                        break
+    return pairs
+
+
+def authored_cut_repairs(images, segment, fps, references=(), confirm_reference_page=False):
     """Find a confident player frame beginning close to each compiled cut."""
     if not 8 <= fps <= 120 or not isinstance(segment, dict):
         return []
@@ -119,11 +164,14 @@ def authored_cut_repairs(images, segment, fps, references=()):
         if type(start) is not int or type(end) is not int or start != head or not start < end <= len(images):
             return []
         head = end
+    match_photos = matching_pages if confirm_reference_page else copied_photo_band
     repairs = []
     radius = round(fps / 4)
     for i, window in enumerate(windows):
         meta = window.get("metadata")
         if not silent_shot_body(meta).strip() or AUTHORED_SCREEN.search(meta["prompt"]):
+            continue
+        if confirm_reference_page and not silent_single_take(meta):
             continue
         if references and AUTHORED_LAYOUT.search(meta["prompt"]):
             continue
@@ -143,18 +191,19 @@ def authored_cut_repairs(images, segment, fps, references=()):
         small = F.interpolate(probe.permute(0,3,1,2), size=(32,32), mode="area").detach().cpu().float()
         delta = (small[1:] - small[:-1]).abs().mean(dim=(1,2,3))
         for cut in range(a,b):
-            if cut and delta[cut-probe_start-1] < .13:
+            weak_cut = cut and delta[cut-probe_start-1] < .13
+            if weak_cut and (not confirm_reference_page or cut != start or len(references) < 2):
                 continue
-            count = chrome_length(images[cut:end], fps)
+            count = 0 if weak_cut else chrome_length(images[cut:end], fps)
             if not count and references and cut == start:
                 # Only consider a static prefix at the authored boundary. Require the
-                # same photograph at both ends and its disappearance at the next frame.
+                # same source match at both ends and its disappearance at the next frame.
                 k = prefix_length(images[cut:end],meta,fps)
                 if k:
-                    first = copied_photo_band(images[cut],references)
+                    first = match_photos(images[cut],references)
                     if first:
-                        last = first & copied_photo_band(images[cut+k-1],references)
-                        if last and last - copied_photo_band(images[cut+k],references):
+                        last = first & match_photos(images[cut+k-1],references)
+                        if last and last - match_photos(images[cut+k],references):
                             count = k
             if count:
                 repairs.append((cut,count))
@@ -195,8 +244,8 @@ class PPCVisualOnlyOpeningGuard:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0,"min":8.0,"max":120.0})},
-                "optional":{f"ref_{i}":("IMAGE",) for i in range(1,10)}}
-    def apply(self,images,segment_json,fps,**reference_inputs):
+                "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)}, "confirm_reference_page":("BOOLEAN", {"default":False})}}
+    def apply(self,images,segment_json,fps,confirm_reference_page=False,**reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
@@ -205,7 +254,7 @@ class PPCVisualOnlyOpeningGuard:
             references = tuple(img for img in reference_inputs.values()
                                if isinstance(img,torch.Tensor) and img.ndim==4 and img.shape[0]>0
                                and min(img.shape[1:3])>1 and img.shape[3]>=3)
-            repairs = authored_cut_repairs(images, segment, fps, references)
+            repairs = authored_cut_repairs(images, segment, fps, references, confirm_reference_page)
             if not repairs:
                 return images,0
             fixed = images.clone()

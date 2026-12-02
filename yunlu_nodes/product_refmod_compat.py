@@ -3,6 +3,7 @@ from pathlib import Path
 import json
 import traceback
 
+from .product_refmod_asset import _pixel_sha256
 from .product_refmod_nodes import MAXAPIProductRefModEncode, MAXAPIProductRefModExport
 
 
@@ -34,7 +35,6 @@ def _maxapi_apply_upload_count(values):
     # 防串图 + 不拒绝用户：空槽跳过（可不连续）；按与编码核相同的口径
     # sha256(image.detach().cpu().contiguous().numpy().tobytes()) 做像素去重，
     # 独立图按首次出现顺序排到前面交给编码核，重复槽自动忽略并记录。
-    import hashlib
     uploaded, unique, duplicate_slots, seen = [], [], [], {}
     for slot in range(1, 9):
         image = values['photo_' + str(slot)]
@@ -42,7 +42,7 @@ def _maxapi_apply_upload_count(values):
             continue
         uploaded.append(slot)
         try:
-            key = hashlib.sha256(image.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
+            key = _pixel_sha256(image)
         except Exception:
             key = 'unhashable:' + str(slot)  # 交给编码核原有类型检查报错
         if key in seen:

@@ -118,8 +118,7 @@ class JobScope:
         p = root
         for part in ("maxapi_refmod_assets", server_owner_tag):
             p = p / part
-            if not p.exists():
-                p.mkdir(mode=0o700)
+            p.mkdir(mode=0o700, exist_ok=True)
             if not stat.S_ISDIR(_no_link(p).st_mode):
                 raise ValueError("scope ancestor is not a directory")
         p = p / server_job_id
@@ -211,6 +210,11 @@ def annotated_output(scope, expected_sha256, expected_bytes):
     return p.relative_to(scope.output_root).as_posix() + " [output]"
 
 
+def _pixel_sha256(image):
+    pixels = image.detach().cpu().contiguous().numpy()
+    return hashlib.sha256(memoryview(pixels)).hexdigest()
+
+
 def _encode_product_sources(images, encode, resize, *, ref_resolution=1024, max_tokens=10240):
     """Small pure orchestration seam; injected callables are only for CPU tests."""
     import torch
@@ -227,7 +231,7 @@ def _encode_product_sources(images, encode, resize, *, ref_resolution=1024, max_
         total_bytes += image.numel() * image.element_size()
         if total_bytes > MAX_ALL_IMAGE_BYTES or not torch.isfinite(image).all().item() or image.min().item() < 0 or image.max().item() > 1:
             raise ValueError("invalid/unbounded IMAGE input")
-        pixel_sha = _sha(image.detach().cpu().contiguous().numpy().tobytes())
+        pixel_sha = _pixel_sha256(image)
         bindings.append({"slot": index, "shape": list(image.shape), "dtype": "float32", "pixel_sha256": pixel_sha})
     if len({b["pixel_sha256"] for b in bindings}) != len(images):
         raise ValueError("duplicate product source pixels rejected; padding is generated only after encoding unique sources")

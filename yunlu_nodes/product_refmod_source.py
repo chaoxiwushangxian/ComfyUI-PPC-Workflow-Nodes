@@ -66,5 +66,5 @@ def verify_product_photo_sources(scope, images, source_bindings_json):
             raise ValueError(f"Photo {index} IMAGE differs from its verified original bytes")
         receipts.append({"index":index,"filename":name,"sha256":binding["sha256"],"bytes":len(raw),
                          "deployed_decoder_matches_connected_image":True,
-                         "decoded_pixel_sha256":hashlib.sha256(decoded.detach().cpu().contiguous().numpy().tobytes()).hexdigest()})
+                         "decoded_pixel_sha256":asset._pixel_sha256(decoded)})
     return receipts

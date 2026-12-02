@@ -1,6 +1,5 @@
 """Fixed-purpose ComfyUI nodes for making a product reference cache."""
 from dataclasses import dataclass
-import hashlib
 import json
 import uuid
 
@@ -62,8 +61,7 @@ class MAXAPIProductRefModEncode:
         if type(expected) is not list:
             raise ValueError("The expected pixel hashes must be a JSON list.")
         if expected:
-            digests = [hashlib.sha256(photo.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
-                       for photo in photos]
+            digests = [asset._pixel_sha256(photo) for photo in photos]
             if expected != digests:
                 raise ValueError("Product photos do not match the expected pixel hashes.")
         scope = asset.JobScope.create(folder_paths.get_output_directory(), owner_tag,

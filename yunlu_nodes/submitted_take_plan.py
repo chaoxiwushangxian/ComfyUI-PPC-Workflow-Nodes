@@ -152,6 +152,10 @@ class PPCSubmittedTakePlan:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)
                 if candidate:
+                    # The native accounting node receives the cropped video and PCM.
+                    # H3 still needs the padded 5+17k length at its sampling input.
+                    for segment in candidate["segments"]:
+                        segment["delivered_frames"]=segment["keep_count"]
                     return json.dumps(candidate,ensure_ascii=False),True
             except (KeyError,TypeError,ValueError,IndexError,OverflowError):
                 pass

@@ -3,7 +3,7 @@ import unittest
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_duration_plan
-from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_500042, _fixed_500044
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500044
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
@@ -42,6 +42,11 @@ class RuntimeCases(unittest.TestCase):
                 self.assertIn('<Picture 1>',s['prompt'])
                 self.assertIn('natural room ambience',s['prompt'])
                 self.assertEqual(s['slot_1'],slot)
+                self.assertEqual(s['delivered_frames'],s['keep_count'])
+                count=s['keep_count']
+                receipt,_,error=_fixed_414013(json.dumps([count,count/24,32000]),json.dumps(s))
+                self.assertFalse(error,receipt)
+                self.assertEqual(json.loads(receipt)["model_frames"],s["model_frames"])
                 self.assertFalse(s.get('raw_passthrough'))
                 self.assertTrue(s['visual_only'])
                 found.extend(s['authored_shot_indices'])
@@ -76,6 +81,24 @@ class RuntimeCases(unittest.TestCase):
             plan,env=request(4,["A leaf falls.","The camera follows it."],26,"Garden",wording)
             raw=json.dumps(plan)
             self.assertEqual(PPCSubmittedTakePlan().apply(raw,json.dumps(env),True,True,"自定义时长"),(raw,False))
+    def test_accounting_accepts_cropped_delivery_without_changing_sampling_grid(self):
+        plan, envelope = request(4, ["A kite lifts.", "It passes the tree."], 13, "Park", "A film.")
+        result, active = PPCSubmittedTakePlan().apply(
+            json.dumps(plan), json.dumps(envelope), True, True, "自定义时长")
+        self.assertTrue(active)
+        segment, = json.loads(result)["segments"]
+        self.assertEqual(segment["delivered_frames"], 312)
+        self.assertEqual(segment["model_frames"], 328)
+        measured = json.dumps([312, 13, 32000])
+        receipt, _, error = _fixed_414013(measured, json.dumps(segment))
+        self.assertFalse(error, receipt)
+        self.assertEqual(json.loads(receipt)["retained_count"], 312)
+        self.assertEqual(json.loads(receipt)["model_frames"], 328)
+        del segment["delivered_frames"]
+        receipt, _, error = _fixed_414013(measured, json.dumps(segment))
+        self.assertTrue(error)
+        self.assertIn("S42_DECODED_FRAME_COUNT", receipt)
+
     def test_unsafe_or_unresolved_returns_original_bytes(self):
         plan,env=request(3,['Water rises.','A leaf drifts.'],10,'Riverside')
         src=json.dumps(plan)

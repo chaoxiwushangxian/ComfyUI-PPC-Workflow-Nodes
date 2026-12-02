@@ -16,9 +16,16 @@ def spoken_text(value):
                    if not c.isspace() and unicodedata.category(c)[0] != 'P')
 
 
+LEADING_TRANSCRIPTION = "additional transcription before scripted opening; full script and ending match"
+
+
 def transcript_mismatch_detail(script, expected, heard):
     if not expected or not heard:
         return "script or recognition empty"
+    if len(heard) > len(expected) and heard.endswith(expected):
+        if heard.startswith(expected):
+            return "additional transcription; full script matches at both ends, placement ambiguous"
+        return LEADING_TRANSCRIPTION
     if heard.startswith(expected):
         return "additional transcription after scripted ending"
     if expected.startswith(heard):

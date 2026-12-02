@@ -1,6 +1,37 @@
 import json
 import math
-from .verified_tail import final_cut
+from .verified_tail import LEADING_TRANSCRIPTION, final_cut, spoken_text
+
+
+def leading_span(expected, heard, result, stamps, duration):
+    """Map a strictly anchored prefix to a contiguous range of ASR token times."""
+    normalized = spoken_text(heard)
+    prefix_end = len(normalized) - len(spoken_text(expected))
+    if not math.isfinite(duration) or stamps[-1][1] > duration * 1000:
+        return None
+
+    if "tokens" in result:
+        tokens = result["tokens"]
+        if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
+            return None
+        units = [spoken_text(token) for token in tokens]
+    else:
+        # Without token identities, accept a one-character clock only when
+        # normalizing each source character reproduces the exact transcript.
+        units = [unit for character in heard if (unit := spoken_text(character))]
+        if any(len(unit) != 1 for unit in units):
+            return None
+
+    if len(units) != len(stamps) or not all(units) or "".join(units) != normalized:
+        return None
+    offset = 0
+    for index, unit in enumerate(units):
+        offset += len(unit)
+        if offset == prefix_end:
+            return stamps[0][0], stamps[index][1]
+        if offset > prefix_end:
+            break
+    return None
 
 
 class PPCVerifiedFinalCut:
@@ -48,4 +79,9 @@ class PPCVerifiedFinalCut:
         decision = final_cut(expected_spoken_text, recognized, previous / 1000,
                              duration, images.shape[0], fps, tail_seconds, fixed_frames or None,
                              detailed_reason=detailed_reason)
-        return decision.deliver, decision.cut_frame or 0, decision.reason
+        reason = decision.reason
+        if detailed_reason and reason == LEADING_TRANSCRIPTION:
+            span = leading_span(expected_spoken_text, recognized, result, stamps, duration)
+            if span is not None:
+                reason += f" (leading span {span[0]:.15g}–{span[1]:.15g} ms)"
+        return decision.deliver, decision.cut_frame or 0, reason

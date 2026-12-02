@@ -25,7 +25,7 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
         stamps = [[0, 300], [350, 500]]
         for expected, heard, reason in (
             (script, "握好雨伞。小心台阶。", "transcript differs at line 1; final line matches"),
-            ("aa\nab", "aaaab", "transcript differs at line 1; final line matches"),
+            ("aa\nab", "aaxab", "transcript differs at line 1; final line matches"),
             (script, "握紧雨伞。小心台阶。再见。", "additional transcription after scripted ending"),
             (script, "握紧雨伞。小心。", "transcription ends before scripted ending"),
             (script, "握紧雨伞。小心石块。", "transcript mismatch including scripted ending"),
@@ -40,6 +40,42 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
                              (True, 24, "verified window fits"))
             self.assertEqual(evaluate(script, script, [[0, 300], [250, 500]], detail=detail),
                              (False, 0, "invalid timestamp order"))
+
+
+    def test_strict_leading_suffix_and_timestamp_mapping_are_report_only(self):
+        node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
+        audio = {"waveform": SimpleNamespace(shape=(64000,)), "sample_rate": 32000}
+        frames = SimpleNamespace(shape=(48,))
+        opening = "additional transcription before scripted opening; full script and ending match"
+
+        def evaluate(expected, text, stamps, detail=True, **fields):
+            record = {"text": text, "timestamp": stamps, **fields}
+            return node.evaluate(expected, json.dumps(record), audio, frames, 24, 0.5, 0, detail)
+
+        clock = [[320, 525], [530, 600], [610, 680], [690, 750]]
+        for script in ("灯亮了。", "灯亮。\n了。"):
+            self.assertEqual(evaluate(script, "嗯，灯亮了。", clock),
+                             (False, 0, opening + " (leading span 320–525 ms)"))
+            self.assertEqual(evaluate(script, "嗯，灯亮了。", clock, detail=False),
+                             (False, 0, "final line unconfirmed"))
+        self.assertEqual(evaluate("灯亮了", "灯灯亮了", clock),
+                         (False, 0, opening + " (leading span 320–525 ms)"))
+        self.assertEqual(evaluate("灯亮", "灯亮灯亮", clock),
+                         (False, 0, "additional transcription; full script matches at both ends, placement ambiguous"))
+        self.assertEqual(evaluate("灯亮了", "灯亮", clock[:2]),
+                         (False, 0, "transcription ends before scripted ending"))
+        self.assertEqual(evaluate("灯亮了", "嗯灯亮了啊", clock),
+                         (False, 0, "transcript mismatch including scripted ending"))
+        self.assertEqual(evaluate("灯亮了", "灯亮了啊", clock),
+                         (False, 0, "additional transcription after scripted ending"))
+        self.assertEqual(evaluate("灯亮了", "嗯灯亮了", clock[:2]), (False, 0, opening))
+        self.assertEqual(evaluate("灯亮了", "嗯灯亮了", clock[:2], tokens=["嗯", "灯亮了"]),
+                         (False, 0, opening + " (leading span 320–525 ms)"))
+        self.assertEqual(evaluate("灯亮了", "嗯灯亮了", clock[:2], tokens=["嗯灯", "亮了"]),
+                         (False, 0, opening))
+        self.assertEqual(evaluate("灯亮了", "嗯灯亮了", clock[:3] + [[680, 2250]]), (False, 0, opening))
+        self.assertEqual(evaluate("灯亮了", "嗯灯亮了", [[320, 525], [500, 600]]),
+                         (False, 0, "invalid timestamp order"))
 
 
 class TerminalSpeechPolicyTest(unittest.TestCase):

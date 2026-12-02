@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 import unittest
 
 from yunlu_nodes.drama_exchange import NODE_CLASS_MAPPINGS
@@ -6,6 +7,39 @@ from yunlu_nodes.drama_exchange.terminal_speech_policy import (
     PPCTerminalSpeechPolicy,
     PPCNativeTailAllocation,
 )
+
+
+class VerifiedFinalCutReasonTest(unittest.TestCase):
+    def test_detail_is_opt_in_and_preserves_delivery_and_timing(self):
+        node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
+        frames = SimpleNamespace(shape=(60,))
+        audio = {"waveform": SimpleNamespace(shape=(80000,)), "sample_rate": 32000}
+        self.assertFalse(node.INPUT_TYPES()["optional"]["detailed_reason"][1]["default"])
+        self.assertEqual(node.RETURN_NAMES, ("delivery_ready", "cut_frame", "reason"))
+
+        def evaluate(script, text, timestamps, *, detail=False):
+            return node.evaluate(script, json.dumps({"text": text, "timestamp": timestamps}),
+                                 audio, frames, 24, 0.5, 0, detailed_reason=detail)
+
+        script = "握紧雨伞。\n小心台阶。"
+        stamps = [[0, 300], [350, 500]]
+        for expected, heard, reason in (
+            (script, "握好雨伞。小心台阶。", "transcript differs at line 1; final line matches"),
+            ("aa\nab", "aaaab", "transcript differs at line 1; final line matches"),
+            (script, "握紧雨伞。小心台阶。再见。", "additional transcription after scripted ending"),
+            (script, "握紧雨伞。小心。", "transcription ends before scripted ending"),
+            (script, "握紧雨伞。小心石块。", "transcript mismatch including scripted ending"),
+            (script, "！", "script or recognition empty"),
+        ):
+            with self.subTest(heard=heard):
+                self.assertEqual(evaluate(expected, heard, stamps), (False, 0, "final line unconfirmed"))
+                self.assertEqual(evaluate(expected, heard, stamps, detail=True), (False, 0, reason))
+
+        for detail in (False, True):
+            self.assertEqual(evaluate(script, script, stamps, detail=detail),
+                             (True, 24, "verified window fits"))
+            self.assertEqual(evaluate(script, script, [[0, 300], [250, 500]], detail=detail),
+                             (False, 0, "invalid timestamp order"))
 
 
 class TerminalSpeechPolicyTest(unittest.TestCase):

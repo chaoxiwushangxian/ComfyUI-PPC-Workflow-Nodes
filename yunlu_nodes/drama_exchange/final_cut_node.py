@@ -17,9 +17,13 @@ class PPCVerifiedFinalCut:
             "audio": ("AUDIO",), "images": ("IMAGE",),
             "fps": ("FLOAT", {"default": 24.0, "min": 1.0}),
             "tail_seconds": ("FLOAT", {"default": 0.5, "min": 0.0}),
-            "fixed_frames": ("INT", {"default": 0, "min": 0})}}
+            "fixed_frames": ("INT", {"default": 0, "min": 0}),
+        }, "optional": {
+            "detailed_reason": ("BOOLEAN", {"default": False, "tooltip": "Display-only transcript rejection detail. Leave off if callers compare legacy reason text."}),
+        }}
 
-    def evaluate(self, expected_spoken_text, asr_json, audio, images, fps, tail_seconds, fixed_frames):
+    def evaluate(self, expected_spoken_text, asr_json, audio, images, fps, tail_seconds, fixed_frames,
+                 detailed_reason=False):
         # Compare all utterances in the shot so an extra final remark cannot pass.
         try:
             result = json.loads(asr_json)
@@ -42,5 +46,6 @@ class PPCVerifiedFinalCut:
             previous = end
         duration = audio["waveform"].shape[-1] / audio["sample_rate"]
         decision = final_cut(expected_spoken_text, recognized, previous / 1000,
-                             duration, images.shape[0], fps, tail_seconds, fixed_frames or None)
+                             duration, images.shape[0], fps, tail_seconds, fixed_frames or None,
+                             detailed_reason=detailed_reason)
         return decision.deliver, decision.cut_frame or 0, decision.reason

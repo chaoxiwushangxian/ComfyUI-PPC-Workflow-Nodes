@@ -1,0 +1,140 @@
+"""Compile an eligible submission into sampled blocks with authored local cuts."""
+import json
+import re
+from copy import deepcopy
+from decimal import Decimal, ROUND_HALF_UP
+from functools import lru_cache
+
+from .submitted_take_plan import PIC, SAME, SHOT, SOUND, stamp
+
+CLOCK=re.compile(r"(?<![\d:])(\d{2,}|\d(?=:[0-5]\d\.)):(\d{2}(?:\.\d+)?)(?![\d:])")
+
+BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match|uses?)\s*<Picture|(?:show|display|insert)\s+(?:the\s+)?original\s+(?:image|photo|page)|首帧图|尾帧图|原图插镜|原样展示|明确插图",re.I)
+PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuation","carry_image",
+           "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
+
+def frames(seconds):
+    return int((Decimal(str(seconds))*24).to_integral_value(rounding=ROUND_HALF_UP))
+
+def cue_frame(minute,second):
+    return frames(Decimal(minute)*60+Decimal(second))
+
+def natural_blocks(bounds):
+    """Minimize renders first, then balance their lengths around the preferred 17 s."""
+    last=len(bounds)-1
+    @lru_cache(None)
+    def best(i):
+        if i==last: return (0,0,())
+        candidates=[]
+        for j in range(i+1,last+1):
+            count=bounds[j]-bounds[i]
+            if count>480: break
+            if bounds[-1]>480 and count<240: continue
+            tail=best(j)
+            if tail:
+                candidates.append((tail[0]+1,tail[1]+(count-408)**2,(j,)+tail[2]))
+        return min(candidates) if candidates else None
+    result=best(0)
+    return result[2] if result else ()
+
+def authored_cut_plan(plan,env,duration_mode):
+    source=json.loads(env["parser_input"])["prompt"]
+    if SAME.search(env["source"]): return None
+    pictures=env["inventory"]["images"]
+    seg=plan["segments"]
+    marks=list(SHOT.finditer(source))
+    if duration_mode not in ("自动时长","自定义时长"):
+        return None
+    if (plan.get("schema")!="rh-native-plan-v1" or not 2<=len(marks)==len(seg)<=120
+            or [int(m[1]) for m in marks]!=list(range(1,len(seg)+1))
+            or plan.get("count")!=len(seg) or plan.get("mode")!="without_voice"
+            or env["inventory"]["audios"] or env["inventory"]["videos"] or not pictures
+            or SAME.search(source) or BOUNDARY.search(source) or re.search(r"<(?:Audio\s|Video\s)",source,re.I)):
+        return None
+    if any(s.get("shot")!=i
+           or s.get("keep_start",0)!=0 or any(s.get(k) for k in PROTECTED) for i,s in enumerate(seg)):
+        return None
+    # Use the submitted delivery clock, independently of the model's 5+17k sample grid.
+    # Use native weights for wholly untimed scripts. Decline partial clocks.
+    total=frames(env["selected_seconds"]) if duration_mode=="自定义时长" else plan["output_frames"]
+    if not isinstance(total,int) or total<=0:
+        return None
+    signed=sum(bool(m[2]) for m in marks)
+    if signed==len(marks):
+        bounds=[cue_frame(m[2],m[3]) for m in marks]+[total]
+    elif signed==0:
+        counts=[s["keep_count"] for s in seg]
+        if min(counts)<1: return None
+        native_total=sum(counts)
+        running=0
+        bounds=[0]
+        for count in counts:
+            running+=count
+            bounds.append((running*total+native_total//2)//native_total)
+    else:
+        return None
+    if bounds[0]!=0 or any(a>=b for a,b in zip(bounds,bounds[1:])):
+        return None
+    ends=natural_blocks(bounds)
+    if not ends or len(ends)>=len(seg):
+        return None
+    footer=SOUND.search(source,marks[-1].end())
+    if not footer:
+        return None
+    header=source[:marks[0].start()]
+    sound=source[footer.start():]
+    bodies=[source[m.end():marks[i+1].start() if i+1<len(marks) else footer.start()].strip()
+            for i,m in enumerate(marks)]
+    units=[u for s in seg for u in s.get("speaker_units",[])]
+    dialogue=re.compile(r"(<d>.*?</d>)",re.I|re.S)
+    if (any(u.get("voice") for u in units) or len({u.get("subject") for u in units})>1
+            or any(len(dialogue.findall(b))!=len(s.get("source_blocks",[])) for b,s in zip(bodies,seg))):
+        return None
+    if not all(bodies) or not set(map(int,PIC.findall(source)))<=set(pictures):
+        return None
+    for body,s in zip(bodies,seg):
+        local_slots=s["original_slots"]
+        if not set(map(int,PIC.findall(body)))<=set(local_slots):
+            return None
+        native_body=PIC.sub(lambda m:f"<Picture {local_slots.index(int(m[1]))+1}>",body)
+        if " ".join(native_body.split()) not in " ".join(s["prompt"].split()):
+            return None
+    if len(ends)>1 and CLOCK.search(header+sound):
+        return None
+    begin=0
+    output=[]
+    for end in ends:
+        start,stop=bounds[begin],bounds[end]
+        lines=[]
+        for i in range(begin,end):
+            def local(m):
+                t=cue_frame(m[1],m[2])
+                if not bounds[i]<=t<=bounds[i+1]:
+                    raise ValueError("out-of-shot action clock")
+                return stamp(t-start)
+            body="".join(piece if k%2 else CLOCK.sub(local,piece)
+                         for k,piece in enumerate(dialogue.split(bodies[i])))
+            lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")
+        text=header+"\n".join(lines)+"\n"+sound
+        used=set(map(int,PIC.findall(text)))
+        slots=[x for x in pictures if x in used]
+        if not slots: return None
+        text="".join(piece if k%2 else PIC.sub(lambda m:f"<Picture {slots.index(int(m[1]))+1}>",piece)
+                     for k,piece in enumerate(dialogue.split(text)))
+        padded=slots+[0]*(9-len(slots))
+        count=stop-start
+        s=deepcopy(seg[begin])
+        s.update(shot=begin,segment_index=len(output),output_start=start,keep_start=0,keep_count=count,
+                 measured_seconds=count/24,model_frames=5+17*((max(5,count)-5+16)//17),prompt=text,
+                 submitted_authored_cut_group=True,raw_passthrough=True,native_audio=True,visual_only=False,original_slots=slots,slot_indices=padded,
+                 bindings=[],crop_source=0,identity_subjects=[],declared_subjects=[],subject_roles={},
+                 authored_shot_indices=list(range(begin,end)),local_cut_frames=[n-start for n in bounds[begin:end]])
+        s.update({f"slot_{i}":v for i,v in enumerate(padded,1)})
+        s["source_blocks"]=[v for b in seg[begin:end] for v in b.get("source_blocks",[])]
+        s["speaker_units"]=[v for b in seg[begin:end] for v in b.get("speaker_units",[])]
+        s["text"]="".join(b.get("text","") for b in seg[begin:end])
+        s["grouped_source_provenance"]=[{k:seg[i][k] for k in ("shot","source_metadata","action_provenance")
+                                         if k in seg[i]} for i in range(begin,end)]
+        output.append(s)
+        begin=end
+    return dict(plan,count=len(output),segments=output,output_frames=bounds[-1],actual_seconds=bounds[-1]/24)

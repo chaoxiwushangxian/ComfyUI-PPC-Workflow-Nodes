@@ -1,0 +1,83 @@
+import json
+import unittest
+from ppc_workflow_nodes.adapter import build_adapter_result
+from ppc_workflow_nodes.parser import build_parser_result
+from ppc_workflow_nodes.measured_clock import build_duration_plan
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_500042, _fixed_500044
+from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
+
+
+def request(slot,actions,seconds,environment,direction='One continuous take.'):
+    source=("subject_definitions:\nsummary:\n"+direction+" "+environment+
+            f" with <Picture {slot}> as the single setting.\ndetailed_description:\n"+
+            "\n".join(f"[Shot {i}] {action}" for i,action in enumerate(actions,1))+
+            "\noverall_soundscape:\nOnly the natural room ambience.\nnon_diegetic_music:\nNone.")
+    flags=",".join(str(n!=slot).lower() for n in range(1,10))+"|true,true,true|true,true,true|"+str(seconds)
+    env=build_adapter_result(source,flags)
+    parsed=build_parser_result(env["parser_input"])
+    native=build_duration_plan(json.dumps(parsed),json.dumps(dict(selected_seconds=seconds)))
+    for native_node in (_fixed_500042,_fixed_500044):
+        payload=native_node(json.dumps(native),json.dumps(parsed))
+        native=json.loads(payload[0])
+        assert 'segments' in native, payload
+    return native,env
+
+
+class RuntimeCases(unittest.TestCase):
+    def probe(self,native,env):
+        return PPCSubmittedTakePlan().apply(json.dumps(native),json.dumps(env),True)
+    def test_new_writing_and_sparse_images(self):
+        for slot,actions,seconds,setting in [
+            (4,["The copper kettle begins to fog.","Beads of steam roll down its lid."],10,"Rainy kitchen"),
+            (7,["A red blossom opens.","A bee lands.","Pollen drops.","The bee lifts off."],26,"Sunlit conservatory")]:
+            native,env=request(slot,actions,seconds,setting)
+            text,active=self.probe(native,env)
+            self.assertTrue(active)
+            p=json.loads(text)
+            self.assertEqual(p['count'],1 if seconds==10 else 2)
+            self.assertEqual(sum(s['keep_count'] for s in p['segments']),native['output_frames'])
+            found=[]
+            for i,s in enumerate(p['segments']):
+                self.assertIn(setting,s['prompt'])
+                self.assertIn('<Picture 1>',s['prompt'])
+                self.assertIn('natural room ambience',s['prompt'])
+                self.assertEqual(s['slot_1'],slot)
+                self.assertFalse(s.get('raw_passthrough'))
+                self.assertTrue(s['visual_only'])
+                found.extend(s['authored_shot_indices'])
+                if seconds>20:self.assertTrue(240<=s['keep_count']<=480)
+                # Pass through the actual loop's segment extractor.
+                actual=_fixed_409612(str(i),text)
+                result=json.loads(actual[0]) if isinstance(actual,tuple) else json.loads(actual)
+                self.assertEqual(result['prompt'],s['prompt'])
+                for j in s['authored_shot_indices']:self.assertIn(actions[j],s['prompt'])
+            self.assertEqual(found,list(range(len(actions))))
+    def test_unsafe_or_unresolved_returns_original_bytes(self):
+        plan,env=request(3,['Water rises.','A leaf drifts.'],10,'Riverside')
+        src=json.dumps(plan)
+        self.assertEqual(PPCSubmittedTakePlan().apply(src,json.dumps(env)),(src,False))
+        for flag in ('audios','videos'):
+            data=json.loads(json.dumps(env));data['inventory'][flag]=[2]
+            self.assertEqual(self.probe(plan,data),(src,False))
+        for key in ('first_frame_enabled','guide_enabled','continuation','carry_image','authored_still'):
+            p=json.loads(src);p['segments'][1][key]=True
+            self.assertEqual(self.probe(p,env),(json.dumps(p),False))
+        for changed in ('cut to the street','use original still as an insert','<d>[Chinese]好的</d>','首帧用原图'):
+            data={**env,'source':env['source'].replace('A leaf drifts.',changed)}
+            self.assertEqual(self.probe(plan,data),(src,False))
+        self.assertEqual(self.probe(plan,{**env,'source':env['source'].replace('One continuous take.','')}),(src,False))
+    def test_mismatched_current_source_and_different_compiled_scene_fail_closed(self):
+        plan,env=request(6,['The cloth ripples.','A raindrop falls.'],12,'Lakeside')
+        text=json.dumps(plan)
+        self.assertEqual(self.probe(plan,{**env,'source':env['source'].replace('raindrop','snowflake')}),(text,False))
+        plan['segments'][1]['prompt']=plan['segments'][1]['prompt'].replace('Lakeside','Cavern')
+        self.assertEqual(self.probe(plan,env),(json.dumps(plan),False))
+
+    def test_new_chinese_actions_keep_native_reference_and_sound_guards(self):
+        plan,env=request(8,['热气贴着玻璃升起。','水珠滑过木桌边缘。'],14,'茶室')
+        text,active=self.probe(plan,env)
+        self.assertTrue(active)
+        prompt=json.loads(text)['segments'][0]['prompt']
+        for fragment in ['热气贴着玻璃升起。','水珠滑过木桌边缘。','Do not insert reference stills',
+                         'Preserve requested ambience without inventing speech','Only the natural room ambience.']:
+            self.assertIn(fragment,prompt)

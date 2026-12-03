@@ -69,22 +69,30 @@ class PPCNativeSpeakerWindows:
     CATEGORY = "PPC/H3"
 
     def apply(self, model, prompt, diagnose_sampling=False):
+        return self._apply(model, prompt, diagnose_sampling)
+
+    def _apply(self, model, prompt, diagnose_sampling=False, report=None):
         try:
             turns = parse_turns(prompt)
         except ValueError:
             turns = None
         if turns is None:
             logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
+            if report is not None:
+                from .speaker_diagnostics import SamplingDiagnostics
+
+                model = model.clone()
+                SamplingDiagnostics(model, report, fallback="incomplete_or_conflicting_timing", log=False)
             return (model,)
         from .speaker_attention import build_speaker_attention, minimax_sage_adapter
 
         clone = model.clone()
         routes = {}
         diagnostics = None
-        if diagnose_sampling:
+        if diagnose_sampling or report is not None:
             from .speaker_diagnostics import SamplingDiagnostics
 
-            diagnostics = SamplingDiagnostics(clone)
+            diagnostics = SamplingDiagnostics(clone, report, log=diagnose_sampling)
 
         def route_block(args, callbacks, *, index, sage=None):
             flags = condition_flags(args["transformer_options"].get("cond_or_uncond"))
@@ -128,7 +136,41 @@ class PPCNativeSpeakerWindows:
         return (clone,)
 
 
+class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
+    RETURN_TYPES = ("MODEL", "PPC_SPEAKER_REPORT")
+    RETURN_NAMES = ("model", "capture")
+    FUNCTION = "capture"
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        # A cached capture would carry observations from an earlier execution.
+        return float("nan")
+
+    def capture(self, model, prompt, diagnose_sampling=False):
+        from .speaker_diagnostics import SamplingReport
+
+        report = SamplingReport()
+        routed, = self._apply(model, prompt, diagnose_sampling, report)
+        return routed, report
+
+
+class PPCNativeSpeakerReport:
+    CATEGORY = "PPC/H3"
+    FUNCTION = "report"
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("json",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"capture": ("PPC_SPEAKER_REPORT",), "sampled_latent": ("LATENT",)}}
+
+    def report(self, capture, sampled_latent):
+        return (capture.to_json(),)
+
+
 NODE_CLASS_MAPPINGS = {
     "PPCNativeSpeakerWindows": PPCNativeSpeakerWindows,
     "PPCH3TimedSpeakerPlan": PPCH3TimedSpeakerPlan,
+    "PPCNativeSpeakerCapture": PPCNativeSpeakerCapture,
+    "PPCNativeSpeakerReport": PPCNativeSpeakerReport,
 }

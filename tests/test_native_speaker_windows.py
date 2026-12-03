@@ -12,6 +12,7 @@ import unittest
 import torch
 
 from yunlu_nodes.native_speaker_windows import PPCNativeSpeakerWindows
+from yunlu_nodes.native_speaker_windows import PPCNativeSpeakerCapture, PPCNativeSpeakerReport
 from yunlu_nodes.native_speaker_windows import parse_turns, windows_for
 from yunlu_nodes.native_speaker_windows.speaker_route import VoiceWindow
 
@@ -92,6 +93,10 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
             self.assertEqual(tuple(node.INPUT_TYPES()["required"]), ("model", "prompt"))
             self.assertEqual(node.RETURN_TYPES, ("MODEL",))
             self.assertEqual(node.FUNCTION, "apply")
+            self.assertEqual(package.NODE_CLASS_MAPPINGS["PPCNativeSpeakerCapture"].RETURN_TYPES,
+                             ("MODEL", "PPC_SPEAKER_REPORT"))
+            self.assertEqual(package.NODE_CLASS_MAPPINGS["PPCNativeSpeakerReport"].RETURN_TYPES,
+                             ("STRING",))
         finally:
             sys.modules.pop(spec.name, None)
 
@@ -274,6 +279,59 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
             ])
         self.assertFalse(rows[-1]["route_called"])
         self.assertEqual(rows[-1]["packed_routes"], [])
+
+    def test_export_isolates_captures_and_distinguishes_no_evidence_from_bypass(self):
+        model = Model()
+        capture_node = PPCNativeSpeakerCapture()
+        report_node = PPCNativeSpeakerReport()
+        routed, captured = capture_node.capture(model, PROMPT)
+        fallback, bypassed = capture_node.capture(model, "<d>Untimed.</d>")
+        _, unused = capture_node.capture(model, PROMPT)
+        self.assertNotEqual(capture_node.IS_CHANGED(), capture_node.IS_CHANGED())
+        self.assertEqual(PPCNativeSpeakerWindows.RETURN_TYPES, ("MODEL",))
+        self.assertNotIn("model_function_wrapper", model.model_options)
+        self.assertEqual(report_node.INPUT_TYPES()["required"]["sampled_latent"], ("LATENT",))
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15,
+                                 segments=((0, 1, "text"), (1, 3, "ref_audio"),
+                                           (3, 4, "ref_audio"), (4, 14, "audio"), (14, 15, "video")))
+        tensors = torch.zeros((1, 1, 15, 2))
+        args = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
+
+        def run_routed(_input, _timestep, **_options):
+            def block(arguments):
+                attention = arguments["transformer_options"]["optimized_attention_override"]
+                return attention(None, tensors, tensors, tensors, 1, skip_reshape=True)
+
+            return routed.patches["double_block", 0](
+                {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}},
+                {"original_block": block},
+            )
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futures = [
+                pool.submit(routed.model_options["model_function_wrapper"], run_routed, args),
+                pool.submit(routed.model_options["model_function_wrapper"], run_routed, args),
+                pool.submit(fallback.model_options["model_function_wrapper"], lambda *_: None, args),
+            ]
+            for future in futures:
+                future.result(timeout=10)
+
+        routed_report, fallback_report, empty_report = (
+            json.loads(report_node.report(token, {"samples": None})[0])
+            for token in (captured, bypassed, unused)
+        )
+        self.assertEqual(len({row["run_id"] for row in (routed_report, fallback_report, empty_report)}), 3)
+        self.assertTrue(routed_report["route_called"])
+        self.assertEqual(routed_report["forwards"], {"returned": 2})
+        self.assertEqual(routed_report["attention_calls"], 2)
+        route, = routed_report["packed_routes"]
+        self.assertEqual([span["packed_keys"] for span in route["references"].values()], [[1, 3], [3, 4]])
+        windows = [window for window in route["windows"] if window["audio_slot"]]
+        self.assertEqual([(window["audio_slot"], window["applications"]) for window in windows], [(1, 2), (2, 2)])
+        self.assertFalse(fallback_report["route_called"])
+        self.assertEqual(fallback_report["bypass_reasons"], {"incomplete_or_conflicting_timing": 1})
+        self.assertEqual(empty_report["status"], "no_sampling_evidence")
+        self.assertIsNone(empty_report["route_called"])
 
     def test_sage_diagnostics_count_successful_calls_and_report_bypass(self):
         model, = PPCNativeSpeakerWindows().apply(SageModel(), PROMPT, diagnose_sampling=True)

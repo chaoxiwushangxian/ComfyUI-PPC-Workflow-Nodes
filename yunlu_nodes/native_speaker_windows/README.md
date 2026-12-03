@@ -39,6 +39,26 @@ The tests use CPU tensors and synthetic H3 block callbacks, including a consumin
 ### Inspect a private sampler run
 
 Enable the optional `diagnose_sampling` input on the two-reference positive model path.
+
+### Export a diagnostic report from a private run
+
+1. Use `PPCNativeSpeakerCapture` in place of `PPCNativeSpeakerWindows` on the
+   model path you want to inspect. Connect its `model` output to the guider for
+   exactly one sampler. Leave `diagnose_sampling` false unless server logs are
+   also needed.
+2. Connect the `capture` output and that same sampler's final `LATENT` output to
+   `PPCNativeSpeakerReport`. The latent is an execution dependency only.
+3. Connect the report's `json` output to SaveText. It contains the observed
+   forwards, attention calls, bypass reasons, packed reference ranges and
+   per-window counts. Slot numbers identify the actual packed audio reference
+   order, including prompts that reverse the character labels.
+
+Every diagnostic capture invalidates its downstream sampling cache to avoid
+reusing an earlier report. A run with no observed forwards returns
+`no_sampling_evidence` and a null `route_called`. A forward that runs without
+routed attention reports `route_called: false`. The JSON contains no prompt
+text or audio. The capture is intended for private diagnosis and leaves the
+existing production node and its ports unchanged.
 Read worker log lines prefixed with `PPCNativeSpeakerWindows.sampling.v1`. One JSON
 record covers one sampler model forward. Use the worker task's log to group records.
 `condition_flags` are the host CFG flags, where 0 marks the conditional branch;

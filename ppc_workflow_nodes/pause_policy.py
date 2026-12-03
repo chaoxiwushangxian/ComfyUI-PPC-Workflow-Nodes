@@ -6,6 +6,7 @@ import math
 import re
 
 from .serialize import pack_error, pack_success
+from .visual_shot_window import infer_visual_end
 
 _HOLD = re.compile(r"\b(?:silent|silence|pause|hold)\b|静默|停顿|无对白|无台词", re.I)
 _DEADLINE = re.compile(
@@ -53,6 +54,11 @@ def build_pause_policy(raw: str):
                 seconds = end - start if start is not None and end is not None else _holds(shot["body"])
                 if not seconds and index + 1 < len(starts) and starts[index] is not None and starts[index + 1] is not None:
                     seconds = starts[index + 1] - starts[index]
+                if not seconds and index == len(starts) - 1 and start is not None and end is None:
+                    inferred_end = infer_visual_end(parsed, shot, starts)
+                    if inferred_end is not None:
+                        shot["authored_end"] = inferred_end
+                        seconds = inferred_end - start
                 assert math.isfinite(seconds) and 0 < seconds <= 120, "silent_hold_without_duration"
                 shot["hold_seconds"] = seconds
             else:

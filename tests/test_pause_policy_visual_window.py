@@ -1,0 +1,55 @@
+import json
+import unittest
+
+from ppc_workflow_nodes.pause_policy import PPCPausePolicy
+
+
+def run_policy(body, header="", end=None, mode="with_voice"):
+    plan = {
+        "mode": mode,
+        "header": header,
+        "shots": [
+            {"authored_start": 0, "authored_end": 24.5, "visual_only": True, "body": ""},
+            {"authored_start": 24.5, "authored_end": end, "visual_only": True, "body": body},
+        ],
+    }
+    return PPCPausePolicy().run(json.dumps(plan))
+
+
+class FinalVisualWindowTest(unittest.TestCase):
+    def test_confirmed_end_from_beats_or_summary(self):
+        for body, header, end in (
+            ("Beat 1 — 0:24.5–0:26: Wide view\nBeat 2 — 0:26–0:27.5: Fade", "", 27.5),
+            ("Wide view", "summary:\nA 30-second vertical 9:16 story.\ndetailed_description:\nWide view", 30),
+        ):
+            with self.subTest(body=body):
+                result, _, failed = run_policy(body, header)
+                self.assertFalse(failed)
+                shot = json.loads(result)["shots"][-1]
+                self.assertEqual((shot["authored_end"], shot["hold_seconds"]), (end, end - 24.5))
+
+    def test_ambiguous_or_missing_end_still_fails(self):
+        for body, header in (
+            ("Wide view", "A 30-second video."),
+            ("Beat 1 — 0:24.5–0:26: Wide view\nBeat 2 — 0:27–0:30: Fade", "summary:\nA 30-second film."),
+            ("Beat 1 — no valid timing", "summary:\nA 30-second film."),
+            ("Beat 1 — 0:24.5–0:28: Wide view", "summary:\nA 30-second film."),
+            ("Wide view", "summary:\nA 30-second film and a 40-second take."),
+        ):
+            with self.subTest(body=body, header=header):
+                result, _, failed = run_policy(body, header)
+                self.assertTrue(failed)
+                self.assertIn("silent_hold_without_duration", result)
+
+    def test_explicit_end_and_hold_take_precedence_and_non_voice_is_unchanged(self):
+        header = "summary:\nA 30-second video."
+        result, _, failed = run_policy("Hold for 2 seconds", header)
+        self.assertFalse(failed)
+        shot = json.loads(result)["shots"][-1]
+        self.assertEqual((shot["authored_end"], shot["hold_seconds"]), (None, 2))
+        result, _, failed = run_policy("Hold for 2 seconds", header, end=25.5)
+        self.assertFalse(failed)
+        self.assertEqual(json.loads(result)["shots"][-1]["hold_seconds"], 1)
+        result, _, failed = run_policy("Wide view", header, mode="without_voice")
+        self.assertFalse(failed)
+        self.assertNotIn("hold_seconds", json.loads(result)["shots"][-1])

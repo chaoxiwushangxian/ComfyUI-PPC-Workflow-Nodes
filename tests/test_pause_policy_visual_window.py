@@ -39,11 +39,11 @@ class FinalVisualWindowTest(unittest.TestCase):
             with self.subTest(body=body, header=header):
                 result, _, failed = run_policy(body, header)
                 self.assertTrue(failed)
-                self.assertIn("silent_hold_without_duration", result)
+                self.assertEqual(result, "AssertionError: silent_hold_without_duration: shot=2")
 
     def test_explicit_end_and_hold_take_precedence_and_non_voice_is_unchanged(self):
         header = "summary:\nA 30-second video."
-        result, _, failed = run_policy("Hold for 2 seconds", header)
+        result, _, failed = run_policy("本镜无对白，停留 2 秒", header)
         self.assertFalse(failed)
         shot = json.loads(result)["shots"][-1]
         self.assertEqual((shot["authored_end"], shot["hold_seconds"]), (None, 2))

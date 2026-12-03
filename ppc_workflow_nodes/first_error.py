@@ -1,4 +1,6 @@
 """Stop the terminal multi-reference script chain at a failed runner."""
+from .guard import public_input_hint
+
 STAGES = (
     "760011", "1801", "500000", "760017", "400442", "500007", "500009", "500012",
     "7801501", "7801502", "500050", "720010", "500024", "500021",
@@ -44,4 +46,8 @@ class PPCRequireRunnerSuccess:
         kind = error_type if error_type in SAFE_ERROR_TYPES else "RunnerError"
         code = detail.partition(": ")[0]
         reason = f" {code}" if code in SAFE_REASONS else ""
-        raise ValueError(f"PPC_FIRST_ERROR node={source_node} type={kind}{reason}")
+        hint = public_input_hint(detail) if reason else ""
+        message = f"PPC_FIRST_ERROR node={source_node} type={kind}{reason}"
+        if hint:
+            message += f"\n{hint}"
+        raise ValueError(message)

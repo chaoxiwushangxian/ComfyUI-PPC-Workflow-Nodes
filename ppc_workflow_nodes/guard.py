@@ -18,6 +18,7 @@ _MISSING_DETAIL = re.compile(
     r"(?:；(?:普通参考图 Picture[0-9]+(?:、Picture[0-9]+)*|参考音频 Audio[0-9]+(?:、Audio[0-9]+)*|参考视频 Video[0-9]+(?:、Video[0-9]+)*))*"
     r"。请上传到对应编号槽位，或将提示词改为已上传的同类素材编号。独立场景槽 scene_1–4 不计入普通参考图 Picture 编号。"
 )
+_SILENT_HOLD_SHOT = re.compile(r"shot=([1-9][0-9]{0,3})")
 
 _PARSER_REASONS = {
     "ambiguous_voice_ownership": "请在提示词中明确每个人物绑定的参考音频编号。",
@@ -49,6 +50,27 @@ def _reasons_for(kind: str) -> dict:
     if kind == "inventory":
         return _INVENTORY_REASONS
     return _PARSER_REASONS
+
+
+def public_input_hint(detail: str) -> str:
+    """Return guidance from known error codes and validated fields only."""
+    code, separator, context = detail.partition(": ")
+    if code == "silent_hold_without_duration":
+        match = _SILENT_HOLD_SHOT.fullmatch(context)
+        subject = f"第 {match[1]} 镜" if match else "有一个无对白镜头"
+        return (
+            f"{subject}缺少可用的时长。请在该镜补充时长，例如「本镜无对白，停留 2 秒」。"
+            "如已填写时码，请检查起止时间是否准确。"
+        )
+    if code == "missing_reference":
+        if _MISSING_DETAIL.fullmatch(detail):
+            return context
+        return "请将缺少的参考素材上传到对应编号槽位，或把提示词中的引用改为已上传的素材编号。"
+    if code == "conflicting_beat_start":
+        return "同一段动作有两个不同的开始时刻。请核对镜头中该段动作的起始时码，使两处一致。"
+    if code == "invalid_silent_hold":
+        return "静默时长无效。请填写有效的停留秒数，并确保静默结束时间晚于开始时间。"
+    return _INVENTORY_REASONS.get(code, "") if not separator else ""
 
 
 def public_reason(text, kind: str) -> str:

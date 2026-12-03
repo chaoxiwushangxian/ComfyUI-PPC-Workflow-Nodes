@@ -20,8 +20,31 @@ class FirstRunnerErrorTest(unittest.TestCase):
         node = PPCRequireRunnerSuccess()
         with self.assertRaises(ValueError) as raised:
             node.run("AssertionError: silent_hold_without_duration: private detail", True, "500024")
-        self.assertEqual(str(raised.exception),
-                         "PPC_FIRST_ERROR node=500024 type=AssertionError silent_hold_without_duration")
+        diagnostic, hint = str(raised.exception).splitlines()
+        self.assertEqual(diagnostic, "PPC_FIRST_ERROR node=500024 type=AssertionError silent_hold_without_duration")
+        self.assertIn("有一个无对白镜头缺少可用的时长", hint)
+        self.assertNotIn("private detail", hint)
+
+    def test_hint_identifies_the_failed_shot_and_masks_extra_context(self):
+        node = PPCRequireRunnerSuccess()
+        for detail, expected in (("shot=7", "第 7 镜"), ("shot=7: private detail", "有一个无对白镜头")):
+            with self.subTest(detail=detail), self.assertRaises(ValueError) as raised:
+                node.run(f"AssertionError: silent_hold_without_duration: {detail}", True, "500024")
+            message = str(raised.exception)
+            self.assertIn(expected, message)
+            self.assertIn("本镜无对白，停留 2 秒", message)
+            self.assertNotIn("private detail", message)
+
+    def test_reuses_actionable_hints_for_known_input_errors(self):
+        node = PPCRequireRunnerSuccess()
+        for source, error, hint in (
+            ("500000", "ValueError: missing_reference", "对应编号槽位"),
+            ("500009", "AssertionError: dialogue_tag_boundaries", "<d> 和 </d>"),
+            ("500024", "AssertionError: invalid_silent_hold", "结束时间晚于开始时间"),
+        ):
+            with self.subTest(error=error), self.assertRaises(ValueError) as raised:
+                node.run(error, True, source)
+            self.assertIn(hint, str(raised.exception))
 
     def test_unknown_type_or_detail_cannot_be_echoed(self):
         node = PPCRequireRunnerSuccess()

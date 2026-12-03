@@ -59,7 +59,8 @@ def build_pause_policy(raw: str):
                     if inferred_end is not None:
                         shot["authored_end"] = inferred_end
                         seconds = inferred_end - start
-                assert math.isfinite(seconds) and 0 < seconds <= 120, "silent_hold_without_duration"
+                if not math.isfinite(seconds) or not 0 < seconds <= 120:
+                    raise AssertionError(f"silent_hold_without_duration: shot={index + 1}")
                 shot["hold_seconds"] = seconds
             else:
                 for row in shot["parts"]:

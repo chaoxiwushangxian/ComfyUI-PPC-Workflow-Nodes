@@ -121,12 +121,22 @@ class PPCShotReferenceSceneRoute:
     @classmethod
     def INPUT_TYPES(cls):
         return {'required':{key:('STRING',{'forceInput':True}) for key in ('plan','source','metadata','inventory')},
-                'optional':{'scene_condition_contract':('BOOLEAN',{'default':False})}}
-    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False):
+                'optional':{'scene_condition_contract':('BOOLEAN',{'default':False}),
+                            'spoken_action_timing':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False):
         result=route(plan,source,metadata,inventory)
         if scene_condition_contract:
             from .shot_scene_conditions import contract
             result=contract(result,source,metadata,inventory)
+        if spoken_action_timing and not json.loads(metadata).get('raw_passthrough'):
+            from .spoken_action_cues import normalize_action_cues
+            compiled=json.loads(result)
+            prompt=compiled.get('prompt')
+            if isinstance(prompt,str):
+                normalized=normalize_action_cues(prompt)
+                if normalized!=prompt:
+                    compiled['prompt']=normalized
+                    result=json.dumps(compiled,ensure_ascii=False)
         return (result,)
 from .authored_still_presentation import PPCAuthoredStillPresentation
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,

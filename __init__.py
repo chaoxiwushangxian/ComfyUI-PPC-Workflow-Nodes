@@ -17,6 +17,7 @@ from .yunlu_nodes import (
     drama_exchange,
     product_refmod,
     reference_tools,
+    rnnoise_compat,
     same_take_plan,
     submitted_take_plan,
     shot_isolation,
@@ -35,6 +36,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {}
 for group in (
     ppc_workflow_nodes,
     reference_tools,
+    rnnoise_compat,
     shot_isolation,
     visual_opening_guard,
     spoken_reference_guard,

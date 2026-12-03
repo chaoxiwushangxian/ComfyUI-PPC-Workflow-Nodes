@@ -20,6 +20,7 @@ from .adapter import PPCReferenceInputAdapter
 from .clock_bridge import PPCClockBridge
 from .duration_adjust import PPCCustomDuration, PPCSpeechEdgeTrim
 from .guard import PPCResultGuard
+from .first_error import PPCRequireRunnerSuccess
 from .measured_clock import (
     PPCClockToWindows,
     PPCDurationPlan,
@@ -42,6 +43,7 @@ NODE_CLASS_MAPPINGS = {
     "PPCStoryboardParser": PPCStoryboardParser,
     "PPCVoiceRoute": PPCVoiceRoute,
     "PPCResultGuard": PPCResultGuard,
+    "PPCRequireRunnerSuccess": PPCRequireRunnerSuccess,
     "PPCStoryboardNormalize": PPCStoryboardNormalize,
     "PPCPausePolicy": PPCPausePolicy,
     "PPCClockBridge": PPCClockBridge,
@@ -76,6 +78,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PPCStoryboardParser": "PPC Storyboard Parser",
     "PPCVoiceRoute": "PPC Voice Route",
     "PPCResultGuard": "PPC Result Guard",
+    "PPCRequireRunnerSuccess": "PPC Require Runner Success",
     "PPCStoryboardNormalize": "PPC Storyboard Normalize",
     "PPCPausePolicy": "PPC Pause Policy",
     "PPCClockBridge": "PPC Clock Bridge",

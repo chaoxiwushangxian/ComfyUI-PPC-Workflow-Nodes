@@ -28,6 +28,11 @@ from .measured_clock import (
     PPCMeasuredDialogueBind,
 )
 from .media import PPCMediaMissing
+from .minimum_delivery import (
+    PPCTerminalCustomMinimumDuration,
+    PPCTerminalDeliveryFloorCheck,
+    PPCTerminalMinimumDelivery,
+)
 from .parser import PPCStoryboardParser
 from .pause_policy import PPCPausePolicy
 from .storyboard_normalize import PPCStoryboardNormalize
@@ -44,6 +49,9 @@ NODE_CLASS_MAPPINGS = {
     "PPCVoiceRoute": PPCVoiceRoute,
     "PPCResultGuard": PPCResultGuard,
     "PPCRequireRunnerSuccess": PPCRequireRunnerSuccess,
+    "PPCTerminalMinimumDelivery": PPCTerminalMinimumDelivery,
+    "PPCTerminalCustomMinimumDuration": PPCTerminalCustomMinimumDuration,
+    "PPCTerminalDeliveryFloorCheck": PPCTerminalDeliveryFloorCheck,
     "PPCStoryboardNormalize": PPCStoryboardNormalize,
     "PPCPausePolicy": PPCPausePolicy,
     "PPCClockBridge": PPCClockBridge,
@@ -79,6 +87,9 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PPCVoiceRoute": "PPC Voice Route",
     "PPCResultGuard": "PPC Result Guard",
     "PPCRequireRunnerSuccess": "PPC Require Runner Success",
+    "PPCTerminalMinimumDelivery": "PPC Terminal Minimum Delivery",
+    "PPCTerminalCustomMinimumDuration": "PPC Terminal Custom Minimum Duration",
+    "PPCTerminalDeliveryFloorCheck": "PPC Terminal Delivery Floor Check",
     "PPCStoryboardNormalize": "PPC Storyboard Normalize",
     "PPCPausePolicy": "PPC Pause Policy",
     "PPCClockBridge": "PPC Clock Bridge",

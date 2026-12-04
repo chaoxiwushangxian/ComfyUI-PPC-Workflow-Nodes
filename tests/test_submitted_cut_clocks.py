@@ -100,7 +100,15 @@ Retain quiet room ambience."""
                         self.assertEqual([json.loads(physical)[f"route_audio_slot_{i}"] for i in (1, 2, 3)], expected)
                     too_long = deepcopy(native)
                     too_long["segments"][0]["measured_seconds"] = 10.1
-                    self.assertEqual(compile_plan(too_long), (json.dumps(too_long), False))
+                    too_long["segments"][1]["measured_seconds"] = 11.0
+                    fallback, grouped = compile_plan(too_long)
+                    self.assertFalse(grouped)
+                    decoded = json.loads(fallback)
+                    diagnostic = decoded.pop("submitted_cut_diagnostic")
+                    self.assertEqual(decoded, too_long)
+                    self.assertEqual(diagnostic["reason"], "speech_exceeds_authored_window")
+                    self.assertEqual([row["shot"] for row in diagnostic["shots"]], [1, 2])
+                    self.assertEqual([row["minimum_frames"] for row in diagnostic["shots"]], [243, 264])
 
     def test_authored_pace_and_self_directed_speech_keep_group_voice_ownership(self):
         source = """subject_definitions:

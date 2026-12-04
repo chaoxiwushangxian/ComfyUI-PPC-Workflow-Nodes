@@ -264,9 +264,34 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         return None
     voice_owners = {}
     if has_reference_voices:
-        if any(not 0 < s["measured_seconds"] <= (right - left) / 24
-               or not math.isfinite(s["measured_seconds"])
-               for left, right, s in zip(bounds, bounds[1:], seg)):
+        conflicts = []
+        fits = True
+        for shot_number, (left, right, segment) in enumerate(zip(bounds, bounds[1:], seg), 1):
+            seconds = segment["measured_seconds"]
+            if not math.isfinite(seconds) or seconds <= 0:
+                return None
+            available = right - left
+            if seconds <= available / 24:
+                continue
+            fits = False
+            # An inferred model-grid length is not a duration the author requested.
+            authored_gap = any(ranges) or (signed and (shot_number < len(seg) or duration_mode == "自定义时长"))
+            if diagnostics is not None and authored_gap and segment.get("speaker_units"):
+                required = math.ceil(seconds * 24)
+                conflicts.append(dict(shot=shot_number, available_frames=available,
+                                      measured_seconds=seconds, minimum_frames=required,
+                                      extra_frames=required - available))
+        if not fits:
+            if conflicts:
+                details = [
+                    f"第{row['shot']}镜现有{row['available_frames']}帧，按实测对白至少需要"
+                    f"{row['minimum_frames']}帧，还差{row['extra_frames']}帧。"
+                    for row in conflicts
+                ]
+                message = ("按原切点合段时，以下镜头的对白超时（24帧/秒）。" + "".join(details)
+                           + "请延长对应镜头并调整相邻切点，或精简台词后重新测长。")
+                diagnostics.update(reason="speech_exceeds_authored_window", fps=24,
+                                   shots=conflicts, message=message)
             return None
         try:
             voice_owners = verified_reference_voice_owners(env, seg, sound)

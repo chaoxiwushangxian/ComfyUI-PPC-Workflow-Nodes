@@ -10,6 +10,28 @@ from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess, STAGES
 
 
 class FirstRunnerErrorTest(unittest.TestCase):
+    def test_unanchored_visual_hold_does_not_inherit_the_next_absolute_clock(self):
+        source = ("subject_definitions:\n<Subject 1> is the host from <Picture 1>.\n"
+                  "detailed_description:\n[Shot 1]\n<Subject 1> says: <d>[Chinese]你好。</d>\n"
+                  "[Shot 2]\nThe camera shows the empty table.\n"
+                  "[Shot 3]\n<Subject 1> says: <d>[Chinese]再见。</d>\n"
+                  "overall_soundscape:\nQuiet room tone.")
+        plan = build_parser_result(json.dumps({"prompt": source, "images": [1]}))
+        plan["shots"][2]["authored_start"] = 24
+        options = json.dumps({"duration_mode": "自动时长", "require_authored_silent_hold": True})
+        msg, _, failed = run_timing_hints(json.dumps(plan), options)
+        self.assertTrue(failed)
+        self.assertIn("silent_hold_without_duration: shot=2", msg)
+        plan["shots"][1]["body"] += " 本镜无对白，停留 2 秒。"
+        result, _, failed = run_timing_hints(json.dumps(plan), options)
+        self.assertFalse(failed, result)
+        self.assertEqual(json.loads(result)["prompt_timing_hints"]["shots"][1]["visual_seconds"], 2)
+        plan["shots"][0]["authored_end"] = 22
+        plan["shots"][1]["body"] = "The camera shows the empty table."
+        result, _, failed = run_timing_hints(json.dumps(plan), options)
+        self.assertFalse(failed, result)
+        self.assertEqual(json.loads(result)["prompt_timing_hints"]["shots"][1]["visual_seconds"], 2)
+
     def test_registered_and_passes_success_through(self):
         name = "PPCRequireRunnerSuccess"
         node = NODE_CLASS_MAPPINGS[name]

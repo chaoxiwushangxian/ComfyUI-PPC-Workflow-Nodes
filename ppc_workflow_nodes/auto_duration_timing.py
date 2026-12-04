@@ -90,10 +90,16 @@ def build_timing_hints(plan_text: str, options_text: str):
         for index, shot in enumerate(plan["shots"]):
             start_authored = shot.get("authored_start")
             end_authored = shot.get("authored_end")
+            strict_visual = require_silent_hold and shot["visual_only"]
+            if strict_visual and index and start_authored is None:
+                start_authored = plan["shots"][index - 1].get("authored_end")
             local = index > 0 and start_authored == 0
             origin = global_end if local or start_authored is None else start_authored
             start = start_authored or 0
-            if end_authored is None:
+            if strict_visual and index and start_authored is None:
+                # A later absolute clock alone cannot measure an unanchored shot.
+                end_authored = None
+            elif end_authored is None:
                 later = plan["shots"][index + 1].get("authored_start") if index + 1 < len(plan["shots"]) else total
                 end_authored = later if later and later > start else None
             duration = end_authored - start if end_authored is not None else explicit(shot["body"])

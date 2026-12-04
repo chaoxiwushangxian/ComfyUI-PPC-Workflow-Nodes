@@ -40,6 +40,34 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
             run(119)
         self.assertEqual(run(120), (120,))
 
+    def test_compact_opt_in_keeps_five_seconds_for_an_authored_silent_group(self):
+        run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        group = {
+            "keep_count": 100, "keep_start": 0, "model_frames": 107, "delivered_frames": 100,
+            "submitted_authored_cut_group": True, "local_cut_frames": [0, 39, 78],
+            "prompt": "A still scene.\noverall_soundscape:\nKeep the wind.",
+            "authored_shot_windows": [
+                {"start": start, "end": end, "metadata": {"visual_only": True}}
+                for start, end in ((0, 39), (39, 78), (78, 100))
+            ],
+        }
+        plan = {"schema": "rh-native-plan-v1", "mode": "without_voice", "segments": [group]}
+        payload = json.dumps(plan)
+        default, = json.loads(run(payload)[0])["segments"]
+        compact, = json.loads(run(payload, compact_silent_sample=True)[0])["segments"]
+        self.assertEqual(default["model_frames"], 141)
+        self.assertEqual(compact["model_frames"], 124)
+        self.assertEqual((compact["keep_count"], compact["delivered_frames"]), (120, 120))
+        self.assertEqual(compact["local_cut_frames"], [0, 39, 78])
+        self.assertIn("through 5.167s", compact["prompt"])
+        for field, value in (("speaker_units", [{"subject": "1"}]), ("guide_enabled", True),
+                             ("authored_insert_windows", [{"start": 39, "end": 78}]),
+                             ("prompt", "Use <Audio 1> as the ambient bed."), ("model_frames", 141)):
+            with self.subTest(field=field):
+                protected = dict(plan, segments=[dict(group, **{field: value})])
+                output, = json.loads(run(json.dumps(protected), compact_silent_sample=True)[0])["segments"]
+                self.assertEqual(output["model_frames"], 141)
+
     def test_short_group_holds_its_final_authorized_still_until_delivery_floor(self):
         run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
         group = {

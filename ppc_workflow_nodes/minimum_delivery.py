@@ -2,12 +2,35 @@
 
 import json
 import math
+import re
 
 
 FPS = 24
 MINIMUM_FRAMES = 5 * FPS
 MODEL_FRAME_STEP = 17
 NATIVE_FRAME_SHORTFALL = 8
+COMPACT_SILENT_SHORTFALL = 4
+
+
+def can_use_compact_silent_sample(plan, segment, windows):
+    if (plan.get("mode") != "without_voice" or len(plan["segments"]) != 1
+            or segment.get("submitted_authored_cut_group") is not True
+            or segment.get("keep_start") != 0 or not windows
+            or len(windows) != len(segment.get("local_cut_frames", []))
+            or len(windows) < 2 or segment.get("authored_insert_windows")):
+        return False
+    protected = ("guide_enabled", "continuation", "carry_image", "first_frame_enabled",
+                 "last_frame_enabled", "source_blocks", "speaker_units", "text", "audio_context",
+                 "preserve_native_spoken_output")
+    if (any(segment.get(flag) for flag in protected)
+            or re.search(r"<(?:d\b|audio\s|video\s|\|(?:singing|lyrics))", segment["prompt"], re.I)):
+        return False
+    for window in windows:
+        metadata = window.get("metadata")
+        if (not isinstance(metadata, dict) or metadata.get("visual_only") is not True
+                or any(metadata.get(flag) for flag in protected)):
+            return False
+    return True
 
 
 class PPCTerminalCustomMinimumDuration:
@@ -33,13 +56,14 @@ class PPCTerminalMinimumDelivery:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"plan_text": ("STRING", {"forceInput": True})}}
+        return {"required": {"plan_text": ("STRING", {"forceInput": True})},
+                "optional": {"compact_silent_sample": ("BOOLEAN", {"default": False})}}
 
     RETURN_TYPES = ("STRING",)
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
 
-    def run(self, plan_text):
+    def run(self, plan_text, compact_silent_sample=False):
         plan = json.loads(plan_text)
         segments = plan["segments"]
         if plan["schema"] != "rh-native-plan-v1" or not segments:
@@ -55,7 +79,10 @@ class PPCTerminalMinimumDelivery:
             raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
         tail_start = (last["keep_start"] + last["keep_count"]) / FPS
         last["keep_count"] += extra
-        needed = last["keep_start"] + last["keep_count"] + NATIVE_FRAME_SHORTFALL
+        reserve = NATIVE_FRAME_SHORTFALL
+        if compact_silent_sample and can_use_compact_silent_sample(plan, last, authored_windows):
+            reserve = COMPACT_SILENT_SHORTFALL
+        needed = last["keep_start"] + last["keep_count"] + reserve
         model_frames = max(last["model_frames"], needed)
         last["model_frames"] = model_frames + (5 - model_frames) % MODEL_FRAME_STEP
         if "delivered_frames" in last:

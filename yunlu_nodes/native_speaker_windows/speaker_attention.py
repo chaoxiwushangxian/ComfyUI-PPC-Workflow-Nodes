@@ -15,7 +15,7 @@ class PackedRange:
     scope: tuple[tuple[int, int], ...]
 
 
-def build_speaker_attention(layout, windows, ordered_reference_roles):
+def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4):
     audio_times = layout.signature[-1]
     blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles)
     spans = []
@@ -30,7 +30,7 @@ def build_speaker_attention(layout, windows, ordered_reference_roles):
     if cursor < matrix_end:
         spans.append(PackedRange(cursor, matrix_end, unrestricted))
 
-    route = SpeakerAttention(spans, layout)
+    route = SpeakerAttention(spans, layout, head_tile)
     for span in spans:
         excluded = span.scope
         route.queries.setdefault(excluded, []).append(span)
@@ -80,12 +80,12 @@ def minimax_sage_adapter(forward):
 
 
 class SpeakerAttention:
-    def __init__(self, spans, layout):
+    def __init__(self, spans, layout, head_tile):
         self.ranges = spans
         self.packed_signature = layout.signature, tuple(layout.segments)
         self.queries = {}
         self.allowed = {}
-        self.head_tile = 4
+        self.head_tile = head_tile
 
     def __call__(self, _native, q, k, v, heads, *, mask=None, skip_reshape=False, kernel=None, **_):
         if (mask is not None or not skip_reshape or q.ndim != 4 or q.shape != k.shape

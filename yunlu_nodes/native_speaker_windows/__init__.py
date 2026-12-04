@@ -71,7 +71,7 @@ class PPCNativeSpeakerWindows:
     def apply(self, model, prompt, diagnose_sampling=False):
         return self._apply(model, prompt, diagnose_sampling)
 
-    def _apply(self, model, prompt, diagnose_sampling=False, report=None):
+    def _apply(self, model, prompt, diagnose_sampling=False, report=None, head_tile=4):
         try:
             turns = parse_turns(prompt)
         except ValueError:
@@ -116,11 +116,11 @@ class PPCNativeSpeakerWindows:
             key = layout.signature, tuple(layout.segments)
             if key not in routes:
                 windows = windows_for(turns, layout.signature[-1])
-                routes[key] = build_speaker_attention(layout, windows, ("A", "B")), windows
+                routes[key] = build_speaker_attention(layout, windows, ("A", "B"), head_tile=head_tile), windows
             route, windows = routes[key]
             on_routed = None
             if diagnostics is not None:
-                on_routed = diagnostics.block(layout, windows, index, "sage" if sage is not None else "native")
+                on_routed = diagnostics.block(layout, windows, index, "sage" if sage is not None else "native", route.head_tile)
             if sage is not None:
                 return route.run_sage_block(args, callbacks, sage, on_routed=on_routed)
             return route.run_block(args, callbacks, on_routed=on_routed)
@@ -142,15 +142,23 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
     FUNCTION = "capture"
 
     @classmethod
+    def INPUT_TYPES(cls):
+        inputs = super().INPUT_TYPES()
+        inputs["optional"]["head_tile"] = ("INT", {"default": 4, "min": 4, "max": 8, "step": 4})
+        return inputs
+
+    @classmethod
     def IS_CHANGED(cls, **kwargs):
         # A cached capture would carry observations from an earlier execution.
         return float("nan")
 
-    def capture(self, model, prompt, diagnose_sampling=False):
+    def capture(self, model, prompt, diagnose_sampling=False, head_tile=4):
         from .speaker_diagnostics import SamplingReport
 
+        if type(head_tile) is not int or head_tile not in (4, 8):
+            raise ValueError("Speaker attention head tile must be 4 or 8")
         report = SamplingReport()
-        routed, = self._apply(model, prompt, diagnose_sampling, report)
+        routed, = self._apply(model, prompt, diagnose_sampling, report, head_tile=head_tile)
         return routed, report
 
 

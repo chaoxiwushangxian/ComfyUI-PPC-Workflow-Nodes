@@ -195,7 +195,7 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
                                            (3, 4, "ref_audio"), (4, 14, "audio"),
                                            (14, 15, "video")))
         generator = torch.Generator().manual_seed(42)
-        query, keys, values = (torch.randn(1, 15, 5, 3, generator=generator) for _ in range(3))
+        query, keys, values = (torch.randn(1, 15, 9, 3, generator=generator) for _ in range(3))
         args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
 
         def block_with_attention(parameters):
@@ -215,6 +215,20 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
             attn_mask=allowed,
         ).transpose(1, 2)
         torch.testing.assert_close(routed, expected)
+        capture_node = PPCNativeSpeakerCapture()
+        self.assertEqual(capture_node.INPUT_TYPES()["optional"]["head_tile"][1]["default"], 4)
+        for head_tile in (4, 8):
+            with self.subTest(head_tile=head_tile):
+                capture_model, report = capture_node.capture(original, PROMPT, head_tile=head_tile)
+                capture_patch = capture_model.patches["double_block", 0]
+                result = capture_model.model_options["model_function_wrapper"](
+                    lambda *_: capture_patch(args, {"original_block": block_with_attention}),
+                    {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]},
+                )
+                torch.testing.assert_close(result, routed)
+                captured, = json.loads(report.to_json())["packed_routes"]
+                self.assertEqual(captured["head_tile"], head_tile)
+                self.assertEqual(captured["attention_backends"], {"sage": 1})
         torch.testing.assert_close(keys, original_keys)
         self.assertEqual(args["transformer_options"], {"cond_or_uncond": [0]})
         self.assertEqual(clone.attention.forward_calls, 1)

@@ -112,7 +112,7 @@ class SamplingDiagnostics:
         if current is not None:
             current[1][reason] += 1
 
-    def block(self, layout, windows, index, backend):
+    def block(self, layout, windows, index, backend, head_tile):
         current = self.current.get()
         if current is None:
             return None
@@ -130,6 +130,7 @@ class SamplingDiagnostics:
                 },
                 "blocks_entered": Counter(),
                 "attention_backends": Counter(),
+                "head_tile": head_tile,
                 "attention_calls": 0,
                 "windows": [
                     {

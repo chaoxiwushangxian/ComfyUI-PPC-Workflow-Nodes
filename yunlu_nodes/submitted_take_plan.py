@@ -12,7 +12,7 @@ PROTECTED = re.compile(r"<(?:d>|audio\s|video\s|subject\s)|首帧|尾帧|原图|
 # seconds still identify a time, even when the digits resemble a common ratio.
 CLOCK = re.compile(
     r"(?<![\d:])(?!(?:9:16|16:10)(?!\d|\.\d))"
-    r"(\d+):([0-5]\d(?:\.\d+)?)(?![\d:])")
+    r"(\d+):([0-5]\d(?:\.\d+)?)(?!\d|[.:]\d)")
 PIC = re.compile(r"<Picture\s+(\d+)>",re.I)
 # Only fields that describe an individual beat can vary within a compatible take.
 PER_BEAT = {"shot","segment_index","output_start","model_frames","keep_count","measured_seconds",

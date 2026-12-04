@@ -352,6 +352,9 @@ Retain quiet room ambience.
         self.assertEqual(build_clip_timing(json.dumps(unresolved), document), unresolved)
 
     def test_ratio_and_clock(self):
+        beat = "Beat 1 — 00:00.000–00:02.375: Keep the wrapper still."
+        self.assertEqual([m[0] for m in CLOCK.finditer(beat)], ["00:00.000", "00:02.375"])
+        self.assertIsNone(CLOCK.search("12:34:56.789"))
         self.assertEqual([m[0] for m in CLOCK.finditer("vertical 9:16; at 09:16–09:20; at 0:03.5")],
                          ["09:16","09:20","0:03.5"])
         self.assertEqual(CLOCK.findall("Render at 9:16. Also support 16:10. Fade by 0:03."),[("0","03")])

@@ -8,6 +8,21 @@ from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
 class TerminalMinimumDeliveryTest(unittest.TestCase):
+    def test_short_spoken_delivery_excludes_reference_preroll_and_grid(self):
+        segment = dict(segment_index=0, model_frames=39, keep_count=39, keep_start=0,
+                       prompt="She says <d>Hello.</d>", original_slots=[1], text="Hello.",
+                       speaker_units=[{"subject": "1", "voice": 1}])
+        plan = dict(schema="rh-native-plan-v1", mode="with_voice", segments=[segment])
+        pad = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        padded = json.loads(pad(json.dumps(plan), minimum_seconds=4)[0])["segments"][0]
+        crop_text, _, failed = _fixed_762001(json.dumps(padded), "{}")
+        self.assertFalse(failed, crop_text)
+        crop = json.loads(crop_text)
+        self.assertEqual(crop["crop_start_frames"], 24)
+        self.assertEqual(crop["head_trim"]["render_frames"], 141)
+        self.assertEqual(crop["delivered_frames"], 96)
+        self.assertEqual(crop["head_trim"]["delivered_frames"], 96)
+
     def test_four_second_silent_custom_removes_only_model_grid_surplus(self):
         flags = "false,true,true,true,true,true,true,true,true|false,true,true|true,true,true|4"
         env = build_adapter_result("No speech.\nUse <Audio 1> as background music.", flags)

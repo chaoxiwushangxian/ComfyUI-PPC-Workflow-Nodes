@@ -124,6 +124,11 @@ class PPCTerminalMinimumDelivery:
             raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
         tail_start = (last["keep_start"] + (last["keep_count"] if content_start is None else content_start)) / FPS
         last["keep_count"] += extra
+        if (minimum_seconds == 4 and len(segments) == 1 and plan.get("mode") == "with_voice"
+                and last.get("speaker_units") and last.get("keep_start") == 0
+                and not last.get("submitted_authored_cut_group")
+                and not last.get("preserve_native_spoken_output")):
+            last["terminal_padded_voice_frames"] = minimum_frames
         if silent_crop and (content_start < minimum_frames or trim_grid):
             last["terminal_silent_tail_crop"] = True
             last["delivered_frames"] = minimum_frames

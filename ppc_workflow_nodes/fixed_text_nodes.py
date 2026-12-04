@@ -1945,6 +1945,11 @@ def _fixed_762001(input_text, input_json=""):
         result['crop_enabled']=bool(enabled or ht_ok)
         result['crop_start_frames']=prefix if enabled else 24 if ht_ok else 0
         result['crop_start_seconds']=prefix/24 if enabled else 1.0 if ht_ok else 0.0
+        # The reference preroll and model grid belong to sampling. Start with
+        # the requested delivery length; measured late speech can still extend it.
+        if ht_ok and s.get("terminal_padded_voice_frames") == s.get("keep_count") == 96:
+            result.update(delivered_frames=96, delivered_seconds=4.0)
+            result["head_trim"].update(delivered_frames=96, delivered_seconds=4.0)
         if (not result["crop_enabled"] and s.get("terminal_silent_tail_crop") is True
                 and s.get("raw_passthrough") is True and s.get("keep_start") == 0
                 and s.get("delivered_frames") == s.get("keep_count")

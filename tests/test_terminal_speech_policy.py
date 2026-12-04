@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 import unittest
+import torch
 
 from yunlu_nodes.drama_exchange import NODE_CLASS_MAPPINGS
 from yunlu_nodes.drama_exchange.terminal_speech_policy import (
@@ -10,6 +11,31 @@ from yunlu_nodes.drama_exchange.terminal_speech_policy import (
 
 
 class VerifiedFinalCutReasonTest(unittest.TestCase):
+    def test_authored_immediate_cut_requires_two_transcripts_and_a_quiet_gap(self):
+        node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
+        video = SimpleNamespace(shape=(270,))
+        sound = {"waveform": torch.zeros(1, 2, 359424), "sample_rate": 32000}
+        primary = {"text": "看看我嗯", "timestamp": [[8250, 8650], [8660, 9260], [9280, 9870], [10650, 11100]]}
+        secondary = dict(primary, timestamp=[[8100, 8580], [8590, 8990], [9000, 9450], [10510, 10905]])
+        script = ("[Shot 1]\n<d>看看我</d>\nAt the instant the last syllable ends, the cat's mouth closes; "
+                  "the image ends on that same frame immediately, with no extra hold, fade, or cut.")
+
+        def evaluate(*, first=primary, second=secondary, audio=sound, source=script, tail=0, fixed=0):
+            return node.evaluate("看看我", json.dumps(first), audio, video, 24, tail, fixed,
+                                 immediate_cut_secondary_asr=json.dumps(second),
+                                 immediate_cut_source_script=source)
+
+        self.assertEqual(evaluate()[:2], (True, 237))
+        loud = dict(sound, waveform=sound["waveform"].clone())
+        loud["waveform"][0, 1, 316000] = 0.03
+        for case in ({"source": "<d>看看我</d>"}, {"tail": 0.5}, {"fixed": 260}, {"audio": loud},
+                     {"second": dict(secondary, text="看看它嗯")},
+                     {"second": dict(secondary, text="看看我啊")},
+                     {"second": dict(secondary, timestamp=[[8100, 8580], [8590, 8990], [9000, 9450], [9890, 10905]])},
+                     {"first": dict(primary, text="嗯看看我嗯")}):
+            with self.subTest(case=next(iter(case))):
+                self.assertEqual(evaluate(**case)[:2], (False, 0))
+
     def test_detail_is_opt_in_and_preserves_delivery_and_timing(self):
         node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
         frames = SimpleNamespace(shape=(60,))

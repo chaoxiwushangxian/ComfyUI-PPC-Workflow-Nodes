@@ -12,7 +12,7 @@ Q = r"(?:[0-9]+(?:\.[0-9]+)?|\.\d+|[零〇一二两三四五六七八九十百�
 S = r"(?:秒(?:钟)?|milliseconds?|msecs?|ms\b|seconds?|secs?|s\b)"
 UNIT = re.compile(rf"(?P<value>{Q})\s*(?P<unit>{S})", re.I)
 CUT = re.compile(
-    r"\b(?:cut|end|stop)\s+(?:the\s+(?:clip|shot)\s+)?(?:immediately|instantly|right away)|\b(?:cut|end)\s+(?:right\s+)?(?:on|with)\s+the\s+(?:final|last)\s+(?:syllable|word)|(?:立即|立刻|马上)(?:切|结束|收片)|(?:说完|末字|话落|落音)(?:即|就|便)切|(?:说完|末字后|话音落后)(?:后)?直接(?:结束|切|收片)|不留(?:白|停顿|余量)",
+    r"\b(?:cut|end|stop)\s+(?:the\s+(?:clip|shot)\s+)?(?:immediately|instantly|right away)|\b(?:cut|end)\s+(?:right\s+)?(?:on|with)\s+the\s+(?:final|last)\s+(?:syllable|word)|\b(?:image|video|shot|clip|scene|film) ends? on (?:that|the) same frame immediately\b|(?:立即|立刻|马上)(?:切|结束|收片)|(?:说完|末字|话落|落音)(?:即|就|便)切|(?:说完|末字后|话音落后)(?:后)?直接(?:结束|切|收片)|不留(?:白|停顿|余量)",
     re.I,
 )
 HOLD = re.compile(

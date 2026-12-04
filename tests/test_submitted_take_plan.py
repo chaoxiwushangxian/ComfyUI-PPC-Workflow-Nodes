@@ -25,6 +25,27 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_short_explicit_ranges_keep_their_clock_before_padding(self):
+        actions = ["From 00:00.000 to 00:02.000, Show the table.",
+                   "From 00:02.000 to 00:04.000, Show the window."]
+        native, env = request(1, actions, 5, "Indoor room.", direction="Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                packed, grouped = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(env), enabled=True,
+                    group_authored_cuts=True, duration_mode=mode,
+                    emit_authored_windows=True, unclamped_custom_seconds=4)
+                self.assertTrue(grouped)
+                content, = json.loads(packed)["segments"]
+                self.assertEqual(content["local_cut_frames"], [0, 48])
+                self.assertEqual(content["keep_count"], 96)
+                padded, = PPCTerminalMinimumDelivery().run(packed)
+                final, = json.loads(padded)["segments"]
+                self.assertEqual(final["keep_count"], 120)
+                self.assertEqual(final["authored_shot_windows"][-1]["end"], 120)
+                self.assertIn("From 4.000s", final["prompt"])
+                self.assertIn("closed. Add no speech.", final["prompt"])
+
     def probe(self,native,env):
         return PPCSubmittedTakePlan().apply(json.dumps(native),json.dumps(env),True)
 

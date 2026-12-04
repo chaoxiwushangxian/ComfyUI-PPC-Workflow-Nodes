@@ -168,7 +168,9 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             return None
         if duration_mode == "自定义时长" and bounds[-1] != total:
             return None
-        if not 120 <= bounds[-1] <= 1440:
+        # These are content frames. The delivery floor extends the final shot
+        # after grouping, so a short authored clock must survive this stage.
+        if not 0 < bounds[-1] <= 1440:
             return None
         total = bounds[-1]
     elif signed==len(marks):

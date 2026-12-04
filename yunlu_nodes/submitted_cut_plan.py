@@ -213,7 +213,14 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         if (before and CONTINUING_LINE.search(before[-1])) or (after and CONTINUED_LINE.match(after[0]))
     }
     ends = natural_blocks(bounds, blocked)
-    if not ends or (not has_reference_voices and len(ends) >= len(seg)):
+    if not ends:
+        return None
+    # Even with one render per shot, explicit silent ranges can correct a
+    # delivery clock rounded to the native sampling grid.
+    needs_authored_clock = any(ranges) and any(
+        shot["keep_count"] != right - left for shot, left, right in zip(seg, bounds, bounds[1:])
+    )
+    if not has_reference_voices and len(ends) == len(seg) and not needs_authored_clock:
         return None
     voice_owners = {}
     if has_reference_voices:

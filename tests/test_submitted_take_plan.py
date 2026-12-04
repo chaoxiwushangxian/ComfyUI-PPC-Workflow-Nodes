@@ -25,6 +25,21 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_two_explicit_ranges_keep_clock_one_frame_past_twenty_seconds(self):
+        actions = ["From 00:00.000 to 00:10.000, Show the table.",
+                   "From 00:10.000 to 00:20.042, Show the window."]
+        native, envelope = request(2, actions, 20.042, "Restaurant.", "Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                packed, active = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(envelope), True, True, mode, True)
+                self.assertTrue(active)
+                plan = json.loads(packed)
+                self.assertEqual(plan["output_frames"], 481)
+                self.assertEqual([s["keep_count"] for s in plan["segments"]], [240, 241])
+                self.assertEqual([s["slot_1"] for s in plan["segments"]], [2, 2])
+                self.assertEqual([s["output_start"] for s in plan["segments"]], [0, 240])
+
     def test_short_explicit_ranges_keep_their_clock_before_padding(self):
         actions = ["From 00:00.000 to 00:02.000, Show the table.",
                    "From 00:02.000 to 00:04.000, Show the window."]

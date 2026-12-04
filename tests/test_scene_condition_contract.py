@@ -1,5 +1,7 @@
 import json
 import unittest
+from yunlu_nodes.explicit_empty_scene import scope as scope_empty_scene
+from yunlu_nodes.authored_still_presentation import PPCAuthoredStillPresentation
 from yunlu_nodes.shot_reference_scene_route import PPCShotReferenceSceneRoute, route
 
 SOURCE="""subject_definitions:
@@ -55,6 +57,75 @@ class SceneContract(unittest.TestCase):
 
     def test_scene_override(self):
         self.assertEqual(self.evaluate(*self.inputs(1,[1,3]))["scene_condition_slot"],3)
+
+    def test_group_preserves_later_scene_crop_and_voice_references(self):
+        source = """subject_definitions:
+<Picture 1> is the actor identity.
+<Picture 2> is the first location.
+<Picture 3> is the second location.
+detailed_description:
+[Shot 1] At 00:00.000,
+Shot references: <Picture 1> (actor), <Picture 2> (setting).
+Use <Picture 2> as the scene.
+[Shot 2] At 00:04.000,
+Use <Picture 3> as the scene.
+<Subject 2> speaks with <Audio 2>: <d>[Chinese]请坐。</d>
+[Shot 3] At 00:08.000,
+Return to <Picture 2> as the scene.
+<Subject 1> speaks with <Audio 1>: <d>[Chinese]谢谢。</d>
+"""
+        plan_text, _, meta_text, flags = self.inputs(
+            0, [1, 2, 3], authored_shot_indices=[0, 1, 2])
+        plan = json.loads(plan_text)
+        plan.update(prompt=source, crop_3=True, route_audio_slot_2=1)
+        actual = self.evaluate(json.dumps(plan), source, meta_text, flags)
+        for key, value in plan.items():
+            self.assertEqual(actual[key], value, key)
+        self.assertEqual(actual["scene_condition_slot"], 0)
+        self.assertFalse(actual["authored_insert_enabled"])
+        self.assertFalse(any(actual[f"compose_scene_{j}"] for j in range(1, 10)))
+
+    def test_empty_scene_does_not_replace_later_silent_shot(self):
+        source = """detailed_description:
+[Shot 1]
+Shot references: <Picture 2> (location).
+An empty establishing shot. No people are visible.
+The narrator says <d>[Chinese]到了。</d>
+[Shot 2]
+The actor from <Picture 3> enters the café in silence.
+overall_soundscape:
+Keep the room ambience throughout.
+"""
+        plan_text, _, meta_text, _ = self.inputs(
+            0, [2, 3], authored_shot_indices=[0, 1])
+        plan = json.loads(plan_text)
+        plan.update(prompt=source.replace("<Picture 2>", "<Picture 1>").replace(
+            "<Picture 3>", "<Picture 2>"), route_audio_slot_1=0)
+        plan_text = json.dumps(plan)
+        self.assertEqual(scope_empty_scene(plan_text, source, meta_text), plan_text)
+
+    def test_grouped_certificate_replaces_only_authorized_windows(self):
+        import torch
+
+        source = SOURCE.replace(
+            "The actor stands still.",
+            "Show <Picture 4> as the sole image source. Display the original image.")
+        plan_text, _, meta_text, flags = self.inputs(
+            2, [1, 3], authored_shot_indices=[2, 3, 4], local_cut_frames=[0, 3, 7],
+            keep_count=10, authored_insert_windows=[
+                {"shot": 2, "start": 0, "end": 3, "slot": 4, "needs_labels": False},
+                {"shot": 4, "start": 7, "end": 10, "slot": 4, "needs_labels": False}])
+        plan = self.evaluate(plan_text, source, meta_text, flags)
+        self.assertEqual(plan["authored_insert_slot"], 4)
+        self.assertEqual([plan["route_slot_1"], plan["route_slot_2"], plan["route_slot_3"]], [1, 3, 0])
+        video = torch.zeros(10, 8, 8, 3)
+        photo = torch.ones(1, 8, 8, 3)
+        result, = PPCAuthoredStillPresentation().render(
+            photo, video, source, meta_text, json.dumps(plan), "{}")
+        self.assertTrue(torch.equal(result[3:7], video[3:7]))
+        self.assertTrue(torch.all(result[:3] == 1))
+        self.assertTrue(torch.all(result[7:] == 1))
+        self.assertTrue(torch.all(video == 0))
 
     def test_authorized_original(self):
         actual=self.evaluate(*self.inputs(2,[4]))

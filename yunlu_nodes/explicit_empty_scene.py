@@ -1,5 +1,6 @@
 """Honor an explicit empty-scene shot with its own declared visual reference list."""
 import json,re
+from .shot_reference_scene_route import has_grouped_shots
 SHOTS=re.compile(r"(?im)^\s*\[Shot\s+(\d+)\][^\n]*$")
 BIND=re.compile(r"(?im)^[ \t*]*(?:参考图绑定|本镜参考图|visual references|shot references)[* \t]*[:：]([^\n]+)")
 PIC=re.compile(r"<Picture\s+(\d+)>|(?:参考图|图片|图)\s*(\d+)",re.I)
@@ -17,8 +18,10 @@ NEGATED_EMPTY = re.compile(
 
 
 def scope(plan_text, source, segment_json):
-    plan=json.loads(plan_text)
     meta=json.loads(segment_json)
+    if has_grouped_shots(meta):
+        return plan_text
+    plan=json.loads(plan_text)
     if meta.get('guide_enabled') or meta.get('continuation') or meta.get('first_frame_enabled') or meta.get('last_frame_enabled'):
         return plan_text
     # This route addresses native speech without externally bound voice references.

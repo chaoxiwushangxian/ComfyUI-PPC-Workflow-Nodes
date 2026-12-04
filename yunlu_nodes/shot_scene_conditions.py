@@ -2,7 +2,7 @@
 import json
 import re
 from copy import deepcopy
-from .shot_reference_scene_route import clauses, ids, SCENE, SHARED, NO_SCENE, NEG
+from .shot_reference_scene_route import clauses, has_grouped_shots, ids, SCENE, SHARED, NO_SCENE, NEG
 from .shot_cast_scope import authored_sections as sections,cast_scope
 from .explicit_empty_scene import EMPTY, OFF, NEGATED_EMPTY
 
@@ -176,14 +176,27 @@ def scoped(source,body,slots,overlay):
 def contract(plan_text,source,meta_text,inventory):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
-    def finish(p,scene=0,composed=(),plate=0):
+    def finish(p,scene=0,composed=(),plate=0,labels=None):
         from .authored_still_presentation import needs_labels,visual_text
         p=dict(p,scene_condition_slot=scene,authored_insert_slot=plate,
                authored_insert_enabled=bool(plate),
-               authored_insert_needs_labels=bool(plate and needs_labels(visual_text(source,meta))))
+               authored_insert_needs_labels=bool(plate and (labels if labels is not None
+                                                            else needs_labels(visual_text(source,meta)))))
         for j in range(1,10):
             p[f"compose_scene_{j}"]=j<=len(composed)
         return json.dumps(p,ensure_ascii=False)
+    if has_grouped_shots(meta):
+        if meta.get("authored_insert_windows"):
+            from .authored_still_presentation import grouped_insert_windows
+            windows = grouped_insert_windows(source, meta)
+            slots = {slot for _, _, slot, _ in windows}
+            flags = inventory.lower().split(",")
+            available = {i for i, flag in enumerate(flags, 1) if flag.strip() in ("0", "false")}
+            if len(slots) != 1 or len(flags) != 9 or not slots <= available:
+                raise ValueError("合段原图插镜缺少已核验的参考图或逐镜时窗")
+            return finish(plan, plate=slots.pop(), labels=any(
+                window["needs_labels"] for window in meta["authored_insert_windows"]))
+        return finish(plan)
     silent_single=False
     if protected(meta):
         # The native planner has no speech source block for a standalone silent shot.

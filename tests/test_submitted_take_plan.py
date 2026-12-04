@@ -3,6 +3,7 @@ import unittest
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_duration_plan
+from ppc_workflow_nodes.minimum_delivery import PPCTerminalMinimumDelivery
 from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500044
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
@@ -26,6 +27,25 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 class RuntimeCases(unittest.TestCase):
     def probe(self,native,env):
         return PPCSubmittedTakePlan().apply(json.dumps(native),json.dumps(env),True)
+
+    def test_sub_five_custom_group_keeps_content_clock_until_tail_is_added(self):
+        native, env = request(4, ["A kite lifts.", "It passes the tree."], 5, "Park", "A film.")
+        group = PPCSubmittedTakePlan().apply
+        grouped, active = group(
+            json.dumps(native), json.dumps(env), True, True, "自定义时长", True, True, 4)
+        self.assertTrue(active)
+        content, = json.loads(grouped)["segments"]
+        self.assertEqual(content["keep_count"], 96)
+        self.assertEqual(content["authored_shot_windows"][-1]["end"], 96)
+        padded, = PPCTerminalMinimumDelivery().run(grouped)
+        segment, = json.loads(padded)["segments"]
+        self.assertEqual(segment["local_cut_frames"], content["local_cut_frames"])
+        self.assertEqual(segment["original_slots"], content["original_slots"])
+        self.assertEqual((segment["keep_count"],segment["delivered_frames"]), (120,120))
+        self.assertEqual(segment["measured_seconds"], 5.0)
+        self.assertEqual(segment["authored_shot_windows"][-1]["end"], 120)
+        self.assertIn("From 4.000s", segment["prompt"])
+        self.assertIn("closed. Add no speech.", segment["prompt"])
     def test_new_writing_and_sparse_images(self):
         for slot,actions,seconds,setting in [
             (4,["The copper kettle begins to fog.","Beads of steam roll down its lid."],10,"Rainy kitchen"),

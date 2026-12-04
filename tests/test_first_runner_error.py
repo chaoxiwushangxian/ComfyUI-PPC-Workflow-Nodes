@@ -13,7 +13,8 @@ class FirstRunnerErrorTest(unittest.TestCase):
         required = node.INPUT_TYPES()["required"]
         self.assertEqual(tuple(required), ("result_text", "has_error", "source_node"))
         self.assertEqual(required["source_node"], (list(STAGES),))
-        self.assertEqual(len(STAGES), 14)
+        self.assertEqual(len(STAGES), 15)
+        self.assertIn("414013", STAGES)
         self.assertEqual(node().run(' {"value": 1} ', False, "500024"), (' {"value": 1} ',))
 
     def test_failure_keeps_first_node_and_known_code(self):

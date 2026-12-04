@@ -1,12 +1,89 @@
 import json,unittest
 from copy import deepcopy
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_414013, _fixed_500116
+from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
 from test_submitted_take_plan import request
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
-from yunlu_nodes.submitted_cut_plan import CLOCK, natural_blocks
+from yunlu_nodes.submitted_cut_plan import CLOCK, authored_cut_plan, natural_blocks
 
 
 class CutClock(unittest.TestCase):
+    def test_long_original_insert_is_planned_as_a_picture_window_with_voice(self):
+        bodies = [
+            "The host appears in <Picture 4>.",
+            "<Picture 3> is the sole image source. Show the original image.\n"
+            "The off-screen voiceover says <d>[Chinese]看这里。</d>",
+            "A guest arrives in <Picture 4>.",
+            "The guest sits in <Picture 4>.",
+        ]
+        source = (
+            "subject_definitions:\n<Picture 3> is the certificate insert source.\n"
+            "<Picture 4> is the setting.\ndetailed_description:\n"
+            + "\n".join(f"[Shot {i}]\n{body}" for i, body in enumerate(bodies, 1))
+            + "\noverall_soundscape:\nQuiet room ambience.\n"
+        )
+        env = {"source": source, "selected_seconds": 24, "parser_input": json.dumps({"prompt": source}),
+               "caption_policy": "",
+               "inventory": {"images": [3, 4], "audios": [], "videos": []}}
+        segments = [
+            {"shot": i, "keep_count": 144, "original_slots": [3, 4],
+             "prompt": body.replace("<Picture 3>", "<Picture 1>").replace("<Picture 4>", "<Picture 2>"),
+             "source_blocks": [0] if i == 1 else [],
+             "speaker_units": [{"subject": "1", "voice": None}] if i == 1 else []}
+            for i, body in enumerate(bodies)
+        ]
+        native = {"schema": "rh-native-plan-v1", "mode": "without_voice", "count": 4,
+                  "output_frames": 576, "segments": segments}
+        self.assertIsNone(authored_cut_plan(native, env, "自动时长"))
+        candidate = authored_cut_plan(native, env, "自动时长", group_authored_inserts=True)
+        first, second = candidate["segments"]
+        self.assertEqual([first["keep_count"], second["keep_count"]], [288, 288])
+        self.assertEqual(first["original_slots"], [4])
+        self.assertEqual(second["original_slots"], [4])
+        self.assertEqual(first["authored_insert_windows"], [
+            {"shot": 1, "start": 144, "end": 288, "slot": 3, "needs_labels": False}])
+        self.assertNotIn("authored_insert_windows", second)
+        self.assertIn("off-screen voiceover says <d>[Chinese]看这里。</d>", first["prompt"])
+        self.assertIn("Quiet room ambience.", first["prompt"])
+        self.assertNotIn("certificate", first["prompt"])
+
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                options = dict(enabled=True, group_authored_cuts=True, duration_mode=mode,
+                               preserve_spoken_output=True, group_authored_inserts=True)
+                node = PPCSubmittedTakePlan()
+                payload = json.dumps(native)
+                self.assertEqual(node.apply(payload, json.dumps(env), **options), (payload, False))
+                result, active = node.apply(
+                    payload, json.dumps(env), emit_authored_windows=True, **options)
+                self.assertTrue(active)
+                groups = json.loads(result)["segments"]
+                self.assertEqual([(s["output_start"], s["delivered_frames"]) for s in groups],
+                                 [(0, 288), (288, 288)])
+                self.assertTrue(all(s["model_frames"] >= s["delivered_frames"] for s in groups))
+                self.assertFalse(any(s.get("preserve_native_spoken_output") for s in groups))
+                spoken = groups[0]
+                self.assertTrue(spoken["protect_group_audio_crop"])
+                self.assertNotIn("protect_group_audio_crop", groups[1])
+                self.assertFalse(_fixed_500116(json.dumps(
+                    {"crop_none": True, "env": env, "segment": spoken}))[2])
+                measure = json.dumps([288, 12, 32000])
+                metadata = json.dumps(spoken)
+                self.assertFalse(_fixed_414013(measure, metadata, "0.30-3.21,6.20-11.93")[2])
+                tail_failure = _fixed_414013(measure, metadata, "6.20-12.03")
+                self.assertTrue(tail_failure[2])
+                with self.assertRaisesRegex(ValueError, "台词可能延续到裁切点"):
+                    PPCRequireRunnerSuccess().run(tail_failure[0], True, "414013")
+                self.assertTrue(_fixed_414013(measure, metadata, "")[2])
+                self.assertTrue(_fixed_414013(json.dumps([287, 287 / 24, 32000]),
+                                              metadata, "6.20-11.80")[2])
+
+        shared_source = source.replace(bodies[0], "<Picture 3> is also held in the live scene.")
+        shared_env = dict(env, source=shared_source, parser_input=json.dumps({"prompt": shared_source}))
+        native["segments"][0]["prompt"] = "<Picture 1> is also held in the live scene."
+        self.assertIsNone(authored_cut_plan(native, shared_env, "自动时长", group_authored_inserts=True))
+
     def test_spoken_auto_keeps_full_native_and_fixed_uses_existing_timing(self):
         plan,env=request(4,["She lifts the cup. <Subject 1> (S1) speaks: <d>[Chinese]茶已经泡好了。</d>",
                             "She nods. <Subject 1> (S1) speaks: <d>[Chinese]请慢慢喝。</d>"],12,"Park","A film.")

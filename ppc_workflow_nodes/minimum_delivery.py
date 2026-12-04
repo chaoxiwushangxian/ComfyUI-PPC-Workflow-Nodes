@@ -50,11 +50,30 @@ class PPCTerminalMinimumDelivery:
 
         last = segments[-1]
         extra = MINIMUM_FRAMES - frames
+        authored_windows = last.get("authored_shot_windows")
+        if authored_windows and authored_windows[-1]["end"] != last["keep_count"]:
+            raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
         tail_start = (last["keep_start"] + last["keep_count"]) / FPS
         last["keep_count"] += extra
         needed = last["keep_start"] + last["keep_count"] + NATIVE_FRAME_SHORTFALL
         model_frames = max(last["model_frames"], needed)
         last["model_frames"] = model_frames + (5 - model_frames) % MODEL_FRAME_STEP
+        if "delivered_frames" in last:
+            if last.get("preserve_native_spoken_output"):
+                last["delivered_frames"] = last["model_frames"]
+            else:
+                last["delivered_frames"] = last["keep_count"]
+            last["measured_seconds"] = last["keep_count"] / FPS
+        if authored_windows:
+            authored_windows[-1]["end"] = last["keep_count"]
+        insert_windows = last.get("authored_insert_windows")
+        if insert_windows and insert_windows[-1]["end"] == last["keep_count"] - extra:
+            # A short clip ending on an authorized still holds that same still
+            # through the dialogue-free delivery tail.
+            insert_windows[-1]["end"] = last["keep_count"]
+        if (last.get("exact_group_delivery_clock")
+                and (last.get("speaker_units") or last.get("text", "").strip())):
+            last["protect_group_audio_crop"] = True
         tail_end = last["model_frames"] / FPS
         instruction = (
             f"From {tail_start:.3f}s through {tail_end:.3f}s of this clip, "

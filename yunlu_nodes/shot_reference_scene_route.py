@@ -22,6 +22,10 @@ def sections(text):
 def clauses(text):
     return re.split(r"[\n。；;]|(?<=[.!?])\s+",text)
 
+def has_grouped_shots(meta):
+    indices = meta.get("authored_shot_indices")
+    return isinstance(indices, list) and len(indices) > 1
+
 SCENE_CATALOG = re.compile(r"^(?:\s*\**)(?:场景设定|场景清单|scene settings|location list)\**\s*[:：]",re.I)
 def scope_scene_catalog(text, mapping):
     lines=[]
@@ -42,6 +46,10 @@ def scope_scene_catalog(text, mapping):
 
 def route(plan_text,source,meta_text,inventory):
     plan=json.loads(plan_text); meta=json.loads(meta_text)
+    if has_grouped_shots(meta):
+        # The compiler already assigned local tags for every shot in the group.
+        # A scene route derived from its first shot can remove a later reference.
+        return plan_text
     header,shots=sections(source)
     shot=meta.get("shot")
     if not isinstance(shot,int) or [n for n,_ in shots]!=list(range(1,len(shots)+1)) or not 0<=shot<len(shots):

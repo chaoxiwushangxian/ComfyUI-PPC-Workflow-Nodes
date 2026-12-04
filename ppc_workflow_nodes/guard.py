@@ -70,6 +70,12 @@ def public_input_hint(detail: str) -> str:
         return "同一段动作有两个不同的开始时刻。请核对镜头中该段动作的起始时码，使两处一致。"
     if code == "invalid_silent_hold":
         return "静默时长无效。请填写有效的停留秒数，并确保静默结束时间晚于开始时间。"
+    if code == "grouped_speech_near_cut":
+        return "台词可能延续到裁切点。请把切点放在台词说完后的停顿处。"
+    if code == "grouped_speech_boundary_unverified":
+        return "无法确认本段末句人声已结束，片段未交付。请保留任务号以便核查。"
+    if code == "grouped_delivery_frame_mismatch":
+        return "实际帧数与原图插镜时窗不一致，片段未交付。请保留任务号以便核查。"
     return _INVENTORY_REASONS.get(code, "") if not separator else ""
 
 

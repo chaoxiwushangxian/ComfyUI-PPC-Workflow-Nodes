@@ -39,3 +39,44 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "未达到 5 秒"):
             run(119)
         self.assertEqual(run(120), (120,))
+
+    def test_short_group_holds_its_final_authorized_still_until_delivery_floor(self):
+        run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        group = {
+            "keep_count": 90, "keep_start": 0, "model_frames": 90, "delivered_frames": 90,
+            "exact_group_delivery_clock": True, "text": "你好。",
+            "local_cut_frames": [0, 30, 60],
+            "prompt": "<d>你好。</d>\noverall_soundscape:\nKeep the wind.",
+            "authored_shot_windows": [
+                {"start": 0, "end": 30}, {"start": 30, "end": 60}, {"start": 60, "end": 90}],
+            "authored_insert_windows": [{"start": 0, "end": 30}, {"start": 60, "end": 90}],
+        }
+        fixed, = run(json.dumps({"schema": "rh-native-plan-v1", "segments": [group]}))
+        segment, = json.loads(fixed)["segments"]
+        self.assertEqual(segment["authored_insert_windows"],
+                         [{"start": 0, "end": 30}, {"start": 60, "end": 120}])
+        self.assertEqual(segment["delivered_frames"], 120)
+        self.assertTrue(segment["protect_group_audio_crop"])
+        self.assertIn("closed. Add no speech.", segment["prompt"])
+
+    def test_grouped_spoken_tail_preserves_native_audio_and_cuts(self):
+        run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        group = {
+            "keep_count": 100, "keep_start": 0, "model_frames": 107,
+            "delivered_frames": 107, "preserve_native_spoken_output": True,
+            "prompt": "<d>你好。</d>\noverall_soundscape:\nKeep the wind.",
+            "text": "你好。", "local_cut_frames": [0, 39, 78],
+            "authored_shot_windows": [
+                {"start": 0, "end": 39},
+                {"start": 39, "end": 78},
+                {"start": 78, "end": 100},
+            ],
+        }
+        fixed, = run(json.dumps({"schema": "rh-native-plan-v1", "segments": [group]}))
+        segment, = json.loads(fixed)["segments"]
+        self.assertEqual(segment["keep_count"], 120)
+        self.assertEqual(segment["delivered_frames"], segment["model_frames"])
+        self.assertEqual(segment["authored_shot_windows"][:-1], group["authored_shot_windows"][:-1])
+        self.assertEqual(segment["authored_shot_windows"][-1], {"start": 78, "end": 120})
+        self.assertEqual(segment["local_cut_frames"], group["local_cut_frames"])
+        self.assertEqual(segment["prompt"].count("<d>你好。</d>"), 1)

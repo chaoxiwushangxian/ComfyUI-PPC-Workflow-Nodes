@@ -202,13 +202,25 @@ class PPCFixed414015:
     def run(self, input_text, input_json):
         return _fixed_414015(input_text, input_json)
 
-def _fixed_414013(input_text, input_json=""):
+def _fixed_414013(input_text, input_json="", raw_group_vad=""):
     result = ""
     try:
         n,seconds,sr=json.loads(input_text);s=json.loads(input_json)
         n=int(n);seconds=float(seconds);sr=int(sr)
         assert s.get('native_audio') and 0<=int(s['segment_index']), 'S42_NATIVE_SOURCE'
         assert n>0 and int(s.get('delivered_frames',s['model_frames']))-8<=n<=int(s.get('delivered_frames',s['model_frames']))+1, 'S42_DECODED_FRAME_COUNT'
+        if s.get("exact_group_delivery_clock") and n != s["delivered_frames"]:
+            raise ValueError("grouped_delivery_frame_mismatch")
+        if s.get("protect_group_audio_crop"):
+            matches = [re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*", span)
+                       for span in raw_group_vad.strip().split(",")]
+            if not all(matches):
+                raise ValueError("grouped_speech_boundary_unverified")
+            intervals = [(float(match[1]), float(match[2])) for match in matches]
+            if any(not math.isfinite(right) or left >= right for left, right in intervals):
+                raise ValueError("grouped_speech_boundary_unverified")
+            if max(end for _, end in intervals) > (n - 1) / 24:
+                raise ValueError("grouped_speech_near_cut")
         assert math.isfinite(seconds) and seconds>0 and sr==32000, 'S42_NATIVE_AUDIO'
         assert abs(seconds-n/24)<=1/24+1e-8, 'S42_NATIVE_AV_DURATION'
         result=dict(segment_index=int(s['segment_index']),retained_count=n,keep_count=n,keep_start=0,decoded_count=n,model_frames=int(s['model_frames']),native_audio_seconds=seconds,sample_rate=sr,source_blocks=s['source_blocks'],original_slots=s['original_slots'],text=s['text'],planned_output_start=s['output_start'])
@@ -228,15 +240,16 @@ class PPCFixed414013:
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True})
-            }
+            },
+            "optional": {"raw_group_vad": ("STRING", {"forceInput": True})},
         }
     RETURN_TYPES = RUNNER_RETURN
     RETURN_NAMES = RUNNER_NAMES
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 414013."
-    def run(self, input_text, input_json):
-        return _fixed_414013(input_text, input_json)
+    def run(self, input_text, input_json, raw_group_vad=""):
+        return _fixed_414013(input_text, input_json, raw_group_vad)
 
 def _fixed_500116(input_text, input_json=""):
     result = ""

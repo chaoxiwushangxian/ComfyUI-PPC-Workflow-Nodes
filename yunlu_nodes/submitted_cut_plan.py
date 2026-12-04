@@ -35,7 +35,7 @@ def natural_blocks(bounds):
     result=best(0)
     return result[2] if result else ()
 
-def authored_cut_plan(plan,env,duration_mode):
+def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False):
     source=json.loads(env["parser_input"])["prompt"]
     if SAME.search(env["source"]): return None
     pictures=env["inventory"]["images"]
@@ -47,7 +47,9 @@ def authored_cut_plan(plan,env,duration_mode):
             or [int(m[1]) for m in marks]!=list(range(1,len(seg)+1))
             or plan.get("count")!=len(seg) or plan.get("mode")!="without_voice"
             or env["inventory"]["audios"] or env["inventory"]["videos"] or not pictures
-            or SAME.search(source) or BOUNDARY.search(source) or re.search(r"<(?:Audio\s|Video\s)",source,re.I)):
+            or SAME.search(source) or re.search(r"<(?:Audio\s|Video\s)",source,re.I)):
+        return None
+    if not group_authored_inserts and BOUNDARY.search(source):
         return None
     if any(s.get("shot")!=i
            or s.get("keep_start",0)!=0 or any(s.get(k) for k in PROTECTED) for i,s in enumerate(seg)):
@@ -97,6 +99,43 @@ def authored_cut_plan(plan,env,duration_mode):
         native_body=PIC.sub(lambda m:f"<Picture {local_slots.index(int(m[1]))+1}>",body)
         if " ".join(native_body.split()) not in " ".join(s["prompt"].split()):
             return None
+    inserts = {}
+    if group_authored_inserts:
+        from .shot_scene_conditions import insert_source, protected
+
+        inserts = {i: slot for i, body in enumerate(bodies) if (slot := insert_source(body))}
+        if inserts:
+            from .authored_still_presentation import needs_labels, visual_text
+            from .shot_scene_conditions import scoped
+            if __package__ and "." in __package__:
+                from ..ppc_workflow_nodes.parser import scope_picture_context
+            else:
+                from ppc_workflow_nodes.parser import scope_picture_context
+
+            editorial = set(inserts.values())
+            live = [body for i, body in enumerate(bodies) if i not in inserts]
+            if (len(editorial) != 1 or not live
+                    or any(protected(seg[i]) for i in inserts)
+                    or editorial & set(map(int, PIC.findall("\n".join(live) + sound)))):
+                return None
+            allowed = [slot for slot in pictures if slot not in editorial]
+            header = scope_picture_context(header, set(allowed))
+            if editorial & set(map(int, PIC.findall(header))):
+                return None
+            for index, slot in inserts.items():
+                underlay = scoped(source, bodies[index], allowed, overlay=True)
+                if underlay is None:
+                    return None
+                underlay = underlay.partition("detailed_description:\n[Shot 1]\n")[2]
+                ending = SOUND.search(underlay)
+                if ending:
+                    underlay = underlay[:ending.start()]
+                tags = dialogue.findall(bodies[index])
+                if dialogue.findall(underlay) != tags:
+                    return None
+                bodies[index] = underlay.strip()
+    if BOUNDARY.search("\n".join([header, *bodies, sound]) if inserts else source):
+        return None
     if len(ends)>1 and CLOCK.search(header+sound):
         return None
     begin=0
@@ -128,11 +167,23 @@ def authored_cut_plan(plan,env,duration_mode):
                  bindings=[],crop_source=0,identity_subjects=[],declared_subjects=[],subject_roles={},
                  authored_shot_indices=list(range(begin,end)),local_cut_frames=[n-start for n in bounds[begin:end]])
         s.update({f"slot_{i}":v for i,v in enumerate(padded,1)})
+        if slots != pictures:
+            s["reference_scope"] = {
+                "reason": "explicit_authored_shot",
+                "available_slots": list(pictures),
+                "selected_slots": list(slots),
+            }
         s["source_blocks"]=[v for b in seg[begin:end] for v in b.get("source_blocks",[])]
         s["speaker_units"]=[v for b in seg[begin:end] for v in b.get("speaker_units",[])]
         s["text"]="".join(b.get("text","") for b in seg[begin:end])
         s["grouped_source_provenance"]=[{k:seg[i][k] for k in ("shot","source_metadata","action_provenance")
                                          if k in seg[i]} for i in range(begin,end)]
+        if any(i in inserts for i in range(begin,end)):
+            s["authored_insert_windows"] = [
+                {"shot": i, "start": bounds[i] - start, "end": bounds[i + 1] - start,
+                 "slot": inserts[i], "needs_labels": needs_labels(visual_text(source, seg[i]))}
+                for i in range(begin, end) if i in inserts
+            ]
         output.append(s)
         begin=end
     return dict(plan,count=len(output),segments=output,output_frames=bounds[-1],actual_seconds=bounds[-1]/24)

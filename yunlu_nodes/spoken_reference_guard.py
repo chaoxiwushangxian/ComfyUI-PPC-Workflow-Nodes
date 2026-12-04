@@ -140,7 +140,7 @@ class PPCSpokenReferenceFrameGuard:
     def check_group(self, images, group, source, fps, audio, vad, references):
         if (not isinstance(group, dict) or group.get("submitted_authored_cut_group") is not True
                 or group.get("keep_start") != 0 or not source.strip()
-                or any(group.get(key) for key in ("guide_enabled", "continuation", "raw_passthrough"))):
+                or any(group.get(key) for key in ("guide_enabled", "continuation"))):
             return images, 0
         cuts = group.get("local_cut_frames")
         windows = group.get("authored_shot_windows")
@@ -158,6 +158,8 @@ class PPCSpokenReferenceFrameGuard:
         if timing is None:
             return images, 0
         waveform, rate, intervals = timing
+        # A compiled group uses raw_passthrough to preserve its prompt. A native
+        # shot marked raw_passthrough still owns its own frame boundaries.
         # These ports carry the original upload slots, independent of the H3 route.
         original_slots = {f"route_slot_{slot}": slot for slot in range(1, 10)}
         authored_inserts = group.get("authored_insert_windows", [])

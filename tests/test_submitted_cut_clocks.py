@@ -1,10 +1,11 @@
 import json,unittest
 from copy import deepcopy
+import torch
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.audio_route import route_single_speaker
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
 from ppc_workflow_nodes.fixed_text_nodes import (
-    _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500116,
+    _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500116,
 )
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
 from ppc_workflow_nodes.measured_clock import build_duration_plan
@@ -12,6 +13,7 @@ from ppc_workflow_nodes.parser import build_parser_result
 from test_submitted_take_plan import request
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 from yunlu_nodes.submitted_cut_plan import CLOCK, authored_cut_plan, natural_blocks
+from yunlu_nodes.spoken_reference_guard import PPCSpokenReferenceFrameGuard
 
 
 def compile_reference_speech(source, seconds, line_seconds):
@@ -75,6 +77,7 @@ None.
         physical = json.loads(routed)
         self.assertEqual([physical[f"route_audio_slot_{i}"] for i in (1, 2, 3)], [1, 2, 0])
         self.assertEqual(physical["prompt"], group["prompt"])
+        self.assert_group_reference_guard_repair(source, packed)
         crossed = group["prompt"].replace("<Audio 1>", "<temporary>").replace(
             "<Audio 2>", "<Audio 1>").replace("<temporary>", "<Audio 2>")
         crossed_error, _, failed = route_single_speaker(
@@ -89,6 +92,26 @@ None.
         self.assertEqual(node.apply(payload, json.dumps(compressed), **opts), (payload, False))
         oversized = dict(env, selected_seconds=20.05)
         self.assertEqual(node.apply(payload, json.dumps(oversized), **opts), (payload, False))
+
+    def assert_group_reference_guard_repair(self, source, packed):
+        metadata, _, failed = _fixed_409612("0", packed)
+        self.assertFalse(failed, metadata)
+        segment = json.loads(metadata)
+        self.assertTrue(segment["raw_passthrough"])
+        self.assertTrue(segment["protect_group_audio_crop"])
+        _, cut = segment["local_cut_frames"]
+        count = segment["keep_count"]
+        reference = torch.zeros(1, 12, 8, 3)
+        reference[:, :, :4] = 1
+        images = torch.full((count, 12, 8, 3), .25)
+        images[cut:cut + 3] = reference
+        audio = {"waveform": torch.zeros(1, 2, count * 32000 // 24), "sample_rate": 32000}
+        output, repaired = PPCSpokenReferenceFrameGuard().apply(
+            images, metadata, source, 24, decoded_audio=audio,
+            decoded_vad=f"{(cut + 10) / 24:.5f}-{(cut + 20) / 24:.5f}", ref_1=reference)
+        self.assertEqual(repaired, 3)
+        self.assertTrue(torch.equal(output[:cut], images[:cut]))
+        self.assertTrue(torch.equal(output[cut + 3:], images[cut + 3:]))
 
     def test_long_group_remaps_reference_two_to_local_one_only_in_its_take(self):
         source = """subject_definitions:

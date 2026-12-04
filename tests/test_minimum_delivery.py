@@ -4,13 +4,14 @@ import unittest
 from ppc_workflow_nodes import NODE_CLASS_MAPPINGS
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.fixed_text_nodes import _fixed_414013, _fixed_500045, _fixed_762001
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_762009, _fixed_7801685
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
 class TerminalMinimumDeliveryTest(unittest.TestCase):
     def test_short_spoken_delivery_excludes_reference_preroll_and_grid(self):
         segment = dict(segment_index=0, model_frames=39, keep_count=39, keep_start=0,
-                       prompt="She says <d>Hello.</d>", original_slots=[1], text="Hello.",
+                       prompt="detailed_description:\n[Shot 1] She says <d>Hello.</d>\noverall_soundscape:\nRoom tone.", original_slots=[1], text="Hello.",
                        speaker_units=[{"subject": "1", "voice": 1}])
         plan = dict(schema="rh-native-plan-v1", mode="with_voice", segments=[segment])
         pad = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
@@ -22,6 +23,14 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         self.assertEqual(crop["head_trim"]["render_frames"], 141)
         self.assertEqual(crop["delivered_frames"], 96)
         self.assertEqual(crop["head_trim"]["delivered_frames"], 96)
+        setup, _, failed = _fixed_762009(json.dumps(padded), crop_text)
+        self.assertFalse(failed, setup)
+        compiled, _, failed = _fixed_7801685(setup)
+        self.assertFalse(failed, compiled)
+        prompt = json.loads(compiled)["prompt"]
+        self.assertIn("dialogue ends by 00:02.625", prompt)
+        self.assertIn("ending by 00:02.625", prompt)
+        self.assertIn("<d>Hello.</d>", prompt)
 
     def test_four_second_silent_custom_removes_only_model_grid_surplus(self):
         flags = "false,true,true,true,true,true,true,true,true|false,true,true|true,true,true|4"

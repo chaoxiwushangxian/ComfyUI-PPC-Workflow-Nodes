@@ -129,6 +129,7 @@ class PPCTerminalMinimumDelivery:
                 and not last.get("submitted_authored_cut_group")
                 and not last.get("preserve_native_spoken_output")):
             last["terminal_padded_voice_frames"] = minimum_frames
+            last["terminal_voice_content_end_frame"] = last["keep_count"] - extra
         if silent_crop and (content_start < minimum_frames or trim_grid):
             last["terminal_silent_tail_crop"] = True
             last["delivered_frames"] = minimum_frames
@@ -160,6 +161,10 @@ class PPCTerminalMinimumDelivery:
             "continue the same shot naturally. Visible characters keep their mouths "
             "closed. Add no speech. Preserve the existing ambient sound and music."
         )
+        if "terminal_voice_content_end_frame" in last:
+            instruction = ("After the final assigned syllable, continue the same shot naturally. "
+                           "Visible characters keep their mouths closed. Add no speech. "
+                           "Preserve the existing ambient sound and music.")
         prompt = last["prompt"]
         detail, separator, sound = prompt.partition("\noverall_soundscape:")
         last["prompt"] = detail + "\n" + instruction + separator + sound

@@ -1817,7 +1817,11 @@ def _fixed_762009(input_text, input_json=""):
         htplan=p.get('head_trim',{})
         if htplan.get('enabled'):
             assert not p['enabled'] and not s.get('audio_context'),'HEAD_TRIM_DOUBLE_PREFIX'
-            assert htplan['prefix_frames']==24 and htplan['prefix_seconds']==1.0 and htplan['delivered_frames']==s['model_frames'],'HEAD_TRIM_PLAN_MISMATCH'
+            expected_delivery = s['model_frames']
+            if s.get('terminal_padded_voice_frames') == s.get('keep_count') == 96:
+                assert s['model_frames'] >= 96, 'HEAD_TRIM_PLAN_MISMATCH'
+                expected_delivery = 96
+            assert htplan['prefix_frames']==24 and htplan['prefix_seconds']==1.0 and htplan['delivered_frames']==expected_delivery,'HEAD_TRIM_PLAN_MISMATCH'
             before=s['prompt'];parts=re.split(r'(<d>.*?</d>)',before,flags=re.S)
             assert before.count('<d>')==before.count('</d>')==len(re.findall(r'<d>.*?</d>',before,re.S)),'HEAD_TRIM_DIALOGUE_ENVELOPE'
             def ht_shift(m):
@@ -8551,6 +8555,13 @@ def _fixed_7801685(input_text, input_json=""):
             op=('. '.join(op.split('. ')[:2]).strip()[:420].rstrip('.')+'.') if op else 'the current authored shot.'
             setup='Opening beat 00:00.000\u201300:01.000 belongs to this same continuous shot and may be shown: from the very first frame the image already shows this shot\'s own framing, subjects and location as described here: '+op+' No other view, establishing view, empty scene, reference still, earlier shot or camera cut appears before, at or after 00:01.000 unless the authored text below explicitly asks for it. During the opening beat keep a quiet natural settle in that same framing with the scene ambience; the authored action and dialogue continue in the same take from about 00:01.000 to '+fmt(end)+'. After '+fmt(end)+' until '+fmt(rend)+', hold the final physical state without adding words or events.\n'
             sound='Opening-beat sound: the scene\'s natural ambience is present from 00:00.000. Begin the exact assigned dialogue at or after about 00:01.000 and speak every assigned word once inside this clip, ending by '+fmt(end)+'; never repeat words in the final hold.\n'
+            content_end = s.get("terminal_voice_content_end_frame")
+            if (s.get("terminal_padded_voice_frames") == 96 and type(content_end) is int
+                    and 0 < content_end < 96 and ht.get("prefix_frames") == 24):
+                deadline = fmt((ht["prefix_frames"] + content_end) / 24)
+                setup = setup.replace("the authored action and dialogue continue in the same take from about 00:01.000 to " + fmt(end),
+                                      "the authored action continues in the same take; the dialogue ends by " + deadline)
+                sound = sound.replace("ending by " + fmt(end), "ending by " + deadline)
             pr=hd+dd[1]+setup+intro+shot+od[1]+sound+od[2]
             assert pr.count('detailed_description:\n')==1 and pr.count('overall_soundscape:\n')==1,'G1_SECTION_ENVELOPE'
             assert DP.split(pr)[1::2]==DP.split(before)[1::2],'G1_SCRIPT_CHANGED'

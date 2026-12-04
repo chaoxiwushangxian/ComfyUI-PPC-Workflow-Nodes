@@ -2,9 +2,16 @@
 import json
 import re
 
+LETTERING = re.compile(
+    r"caption|lettering|print|wrapper|packag|label|logo|signage|specification|ingredient panel|"
+    r"\b(?:text|words?|brand name)\b|文字|字样|品名|品牌名|字幕|印字|包装|配料表|标签|招牌", re.I)
+ALL_SHOTS = re.compile(
+    r"\b(?:each|every|all) (?:shots?|frames?)\b|"
+    r"全片|全程|所有镜头|每(?:一个|个|一)?(?:镜头|镜|帧)|各镜", re.I)
+
 
 def scope_texture_labels(plan_text, source, metadata):
-    from .shot_reference_scene_route import has_grouped_shots, ids, sections
+    from .shot_reference_scene_route import clauses, has_grouped_shots, ids, sections
 
     meta = json.loads(metadata)
     if has_grouped_shots(meta) or any(meta.get(k) for k in (
@@ -20,9 +27,12 @@ def scope_texture_labels(plan_text, source, metadata):
     refs = ids(body)
     if len(refs) != 1 or not re.search(r"cross[- ]section|切面|截面", body, re.I):
         return plan_text
-    if re.search(r"<d>|caption|lettering|print|wrapper|packag|label|logo|signage|specification|ingredient panel|字幕|印字|包装|配料表|标签|招牌", body, re.I):
+    if "<d>" in body.lower() or LETTERING.search(body):
         return plan_text
-    if re.search(r"(?:every|all|each) shots?[^.\n]{0,120}(?:label|wrapper)|(?:label|wrapper)[^.\n]{0,120}(?:every|all|each) shots?|每镜[^。\n]*(?:标签|包装)", header, re.I):
+    if any((ALL_SHOTS.search(c) and LETTERING.search(c)) or
+           (re.search(r"\bthroughout\b", c, re.I) and re.search(
+               r"\b(?:text|words?|labels?|lettering|logos?|readable|legible)\b", c, re.I))
+           for c in clauses(header)):
         return plan_text
     plan = json.loads(plan_text)
     if [plan.get(f"route_slot_{i}") for i in range(1, 10) if plan.get(f"route_slot_{i}")] != list(refs):

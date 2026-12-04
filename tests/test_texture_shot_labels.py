@@ -31,6 +31,10 @@ class TextureLabelTests(unittest.TestCase):
             {"body": self.body + " Keep the packaging label readable."},
             {"body": self.body + " Show the printed sign."},
             {"header": "Keep the label readable in every shot."},
+            {"header": "每个镜头都要保留品名字样。"},
+            {"header": "The text stays readable throughout."},
+            {"body": self.body + " Keep the word Tea visible."},
+            {"body": self.body + " 切面上保留品牌名。"},
             {"body": self.body + " <d>Tea</d>"},
             {"slots": (3, 2)}, {"slots": (2,)}, {"meta": {"authored_shot_indices": [1, 2]}},
         ]:

@@ -12,6 +12,7 @@ BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match
 PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuation","carry_image",
            "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
 AUDIO = re.compile(r"<Audio\s+(\d+)>", re.I)
+SHOT_RANGE = re.compile(r"From[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]+to[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，][ \t]*", re.I)
 SPOKEN_BY = re.compile(
     r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?)\b[^\n:]*|)\s*[:：]\s*$",
     re.I,
@@ -157,7 +158,20 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     if not isinstance(total,int) or total<=0:
         return None
     signed=sum(bool(m[2]) for m in marks)
-    if signed==len(marks):
+    ranges = [SHOT_RANGE.match(source, mark.end()) for mark in marks]
+    if any(ranges):
+        if signed or not all(ranges) or any(s.get("source_blocks") or s.get("speaker_units") for s in seg):
+            return None
+        spans = [(cue_frame(r[1], r[2]), cue_frame(r[3], r[4])) for r in ranges]
+        bounds = [left for left, right in spans] + [spans[-1][1]]
+        if any(right != bounds[i+1] for i, (_, right) in enumerate(spans)):
+            return None
+        if duration_mode == "自定义时长" and bounds[-1] != total:
+            return None
+        if not 120 <= bounds[-1] <= 1440:
+            return None
+        total = bounds[-1]
+    elif signed==len(marks):
         bounds=[cue_frame(m[2],m[3]) for m in marks]+[total]
     elif signed==0:
         counts=[s["keep_count"] for s in seg]
@@ -271,8 +285,9 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 if not bounds[i]<=t<=bounds[i+1]:
                     raise ValueError("out-of-shot action clock")
                 return stamp(t-start)
+            action = SHOT_RANGE.sub("", bodies[i], count=1) if ranges[i] else bodies[i]
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
-                         for k,piece in enumerate(DIALOGUE.split(bodies[i])))
+                         for k,piece in enumerate(DIALOGUE.split(action)))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")
         selected_units = [unit for shot in seg[begin:end] for unit in shot.get("speaker_units", [])]
         take_header = header

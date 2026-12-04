@@ -35,6 +35,20 @@ def compile_reference_speech(source, seconds, line_seconds):
 
 
 class CutClock(unittest.TestCase):
+    def test_explicit_silent_ranges_override_native_frame_rounding(self):
+        actions = ["From 00:00.000 to 00:03.000, Show the table.",
+                   "From 00:03.000 to 00:06.000, Show the window.",
+                   "From 00:06.000 to 00:09.000, Return to the table."]
+        def plan_for(lines, seconds=9, mode="自动时长"):
+            native, env = request(1, lines, seconds, "Indoor room.", direction="Hard cuts.")
+            return authored_cut_plan(native, env, mode)
+        result = plan_for(actions)
+        self.assertEqual(result["segments"][0]["local_cut_frames"], [0, 72, 144])
+        self.assertEqual(result["output_frames"], 216)
+        self.assertIsNone(plan_for(actions, 10, "自定义时长"))
+        self.assertIsNone(plan_for([actions[0], actions[1].replace("03.000", "03.250"), actions[2]]))
+        self.assertIsNone(plan_for([actions[0], "Show the window.", actions[2]]))
+
     def test_reference_voice_group_keeps_physical_audio_slots_and_authored_dialogue(self):
         source = """subject_definitions:
 <Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.

@@ -66,6 +66,24 @@ class AuthoredAVCutAlignTest(unittest.TestCase):
                                   ([19, 37, 58, 74, 90, 104], [0, 19, 38, 58, 77, 96, 110, 120])):
             self.assertFalse(verified_intervals(detected, planned))
 
+    def test_short_audio_block_retries_from_original_with_bounded_tempo(self):
+        from yunlu_nodes.authored_av_cut_align import align
+        video = self.video[:17]
+        audio = {"sample_rate": 32000, "waveform": self.audio["waveform"][:, :, :22667]}
+        intervals = [(0, 17, 0, 18)]
+        for retry_length, accepted in ((23861, True), (23475, False)):
+            with self.subTest(retry_length=retry_length), patch(
+                "yunlu_nodes.authored_av_cut_align.tempo",
+                side_effect=[torch.zeros(2, 23475), torch.zeros(2, retry_length)],
+            ) as apply_tempo:
+                result = align(video, audio, intervals)
+                self.assertEqual(result is not None, accepted)
+                first, second = apply_tempo.call_args_list
+                self.assertIs(first.args[0], second.args[0])
+                self.assertLess(second.args[2], first.args[2])
+                if accepted:
+                    self.assertEqual(result[1]["waveform"].shape[-1], 24000)
+
     def test_missing_encoder_does_not_retime_just_the_video(self):
         with patch("yunlu_nodes.authored_av_cut_align.detected_cuts", side_effect=FileNotFoundError):
             images, sound, audit = self.node.apply(self.video, self.audio, json.dumps(self.metadata), True)

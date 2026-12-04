@@ -107,9 +107,17 @@ def align(images, audio, intervals):
         retimed = tempo(source, rate, speed) if speed != 1 else source
         count = at(after) - at(before)
         residual = count - retimed.shape[-1]
+        tolerance = min(round(rate / FPS), round(count * 0.02))
+        if speed != 1 and tolerance < abs(residual) <= round(rate / FPS):
+            # Correct atempo's block-length error with one pass over the
+            # original samples. Keep both the tempo and final residual bounded.
+            corrected_speed = speed * Fraction(retimed.shape[-1], count)
+            if Fraction(17, 20) <= corrected_speed <= Fraction(23, 20):
+                retimed = tempo(source, rate, corrected_speed)
+                residual = count - retimed.shape[-1]
         # atempo may pad or omit a short block. Bound the residual
         # before a small exact-length resample instead of adding silence.
-        if abs(residual) > min(round(rate / FPS), round(count * 0.02)) or not torch.isfinite(retimed).all():
+        if abs(residual) > tolerance or not torch.isfinite(retimed).all():
             return None
         if residual:
             retimed = F.interpolate(retimed.unsqueeze(0), size=count, mode="linear", align_corners=False)[0]

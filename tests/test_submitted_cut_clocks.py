@@ -2,7 +2,7 @@ import json,unittest
 from copy import deepcopy
 import torch
 from ppc_workflow_nodes.adapter import build_adapter_result
-from ppc_workflow_nodes.audio_route import route_single_speaker
+from ppc_workflow_nodes.audio_route import GROUPED_VOICE_CUE, route_single_speaker
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
 from ppc_workflow_nodes.fixed_text_nodes import (
     _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500116,
@@ -47,7 +47,7 @@ detailed_description:
 [Shot 1]
 <Subject 1> (S1) says: <d>[English]Good morning.</d>
 [Shot 2]
-<Subject 2> (S2) says: <d>[English]Please come in.</d>
+<Subject 2> (S2) says in an off-screen voiceover: <d>[English]Please come in.</d>
 overall_soundscape:
 Retain the ambient sound of the room.
 non_diegetic_music:
@@ -76,7 +76,19 @@ None.
         self.assertFalse(failed, routed)
         physical = json.loads(routed)
         self.assertEqual([physical[f"route_audio_slot_{i}"] for i in (1, 2, 3)], [1, 2, 0])
-        self.assertEqual(physical["prompt"], group["prompt"])
+        first = GROUPED_VOICE_CUE.format(voice=1, subject="1") + "\n"
+        second = GROUPED_VOICE_CUE.format(voice=2, subject="2") + "\n"
+        self.assertIn(first + "<Subject 1> (S1) says", physical["prompt"])
+        self.assertIn(second + "<Subject 2> (S2) says in an off-screen voiceover", physical["prompt"])
+        self.assertEqual(physical["prompt"].replace(first, "").replace(second, ""), group["prompt"])
+        replay, _, failed = route_single_speaker(routed, json.dumps({"segment": group, "env": env}))
+        self.assertFalse(failed, replay)
+        self.assertEqual(json.loads(replay)["prompt"], physical["prompt"])
+        conflicting_turn = group["prompt"].replace("<Subject 1> (S1) says:", "<Subject 2> (S2) says:")
+        error, _, failed = route_single_speaker(
+            json.dumps({"prompt": conflicting_turn}), json.dumps({"segment": group, "env": env}))
+        self.assertTrue(failed)
+        self.assertIn("grouped_reference_voice_mismatch", error)
         self.assert_group_reference_guard_repair(source, packed)
         crossed = group["prompt"].replace("<Audio 1>", "<temporary>").replace(
             "<Audio 2>", "<Audio 1>").replace("<temporary>", "<Audio 2>")

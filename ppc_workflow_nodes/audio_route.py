@@ -14,6 +14,35 @@ import re
 from .serialize import pack_error, pack_success
 
 
+GROUPED_SPEAKER_LINE = re.compile(
+    r"^[ \t]*<Subject (?P<subject>[1-9]\d*)>[ \t]*\(S(?P<alias>[1-9]\d*)\)"
+    r"[ \t]*(?:speaks?|says?)\b[^\r\n<>]*?:[ \t]*(?=<d>)",
+    re.IGNORECASE | re.MULTILINE,
+)
+GROUPED_VOICE_CUE = "Use the vocal timbre of <Audio {voice}> only for this line by <Subject {subject}>."
+
+
+def bind_grouped_lines(prompt, speaker_units, owners):
+    """Attach each validated local audio reference to its own written line."""
+    matches = list(GROUPED_SPEAKER_LINE.finditer(prompt))
+    if len(matches) != len(speaker_units):
+        return prompt
+    for match, unit in zip(matches, speaker_units):
+        if match["subject"] != str(unit["subject"]) or match["alias"] != match["subject"]:
+            raise ValueError("grouped_reference_voice_mismatch")
+    revised = []
+    cursor = 0
+    for match in matches:
+        subject = match["subject"]
+        cue = GROUPED_VOICE_CUE.format(voice=owners[subject], subject=subject)
+        revised.append(prompt[cursor:match.start()])
+        if not prompt[:match.start()].endswith(cue + "\n"):
+            revised.append(cue + "\n")
+        cursor = match.start()
+    revised.append(prompt[cursor:])
+    return "".join(revised)
+
+
 def grouped_voice_route(payload, segment, uploaded):
     slots = segment["confirmed_group_voice_slots"]
     units = segment.get("speaker_units", [])
@@ -38,6 +67,8 @@ def grouped_voice_route(payload, segment, uploaded):
         raise ValueError("grouped_reference_voice_mismatch")
     for index in (1, 2, 3):
         payload[f"route_audio_slot_{index}"] = slots[index - 1] if index <= len(slots) else 0
+    if len(slots) > 1:
+        payload["prompt"] = bind_grouped_lines(payload["prompt"], units, expected_owners)
     payload["reference_audio_route_v1"] = {"applied": True, "reason": "verified_grouped_voice_slots"}
     return payload
 

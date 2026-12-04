@@ -54,7 +54,8 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
         self.assertEqual(tuple(silent.INPUT_TYPES()["required"]), ("images", "segment_json", "fps"))
         self.assertEqual(tuple(spoken.INPUT_TYPES()["required"]), ("images", "segment_json", "authored_shot", "fps"))
         self.assertEqual(tuple(spoken.INPUT_TYPES()["optional"]),
-                         tuple(f"ref_{i}" for i in range(1, 10)) + ("preserve_on_ambiguity",))
+                         tuple(f"ref_{i}" for i in range(1, 10))
+                         + ("preserve_on_ambiguity", "decoded_audio", "decoded_vad"))
         self.assertEqual(silent.RETURN_NAMES, ("images", "removed_prefix_frames"))
         self.assertEqual(spoken.RETURN_NAMES, ("images", "replaced_frames"))
 
@@ -192,6 +193,47 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
         got, n = guard.apply(images, '{"text":"Hello."}', "", 24, preserve_on_ambiguity=True)
         self.assertIs(got, images)
         self.assertEqual(n, 0)
+
+    def test_group_spoken_prefix_requires_paired_silent_decoded_frames(self):
+        ref = torch.zeros(1, 48, 32, 3)
+        ref[:, :, :16] = 1
+        images = torch.cat((torch.full((24, 48, 32, 3), .75), ref.repeat(3, 1, 1, 1),
+                            torch.full((21, 48, 32, 3), .25)))
+        group = {
+            "submitted_authored_cut_group": True, "keep_start": 0, "keep_count": 48,
+            "local_cut_frames": [0, 24], "authored_shot_windows": [
+                {"start": 0, "end": 24, "metadata": {"shot": 0, "visual_only": True}},
+                {"start": 24, "end": 48, "metadata": {"shot": 1, "text": "Hello.", "route_slot_1": 8}},
+            ],
+        }
+        source = "[Shot 1]\nWalk outside.\n[Shot 2]\nTurn toward the camera."
+        audio = {"waveform": torch.zeros(1, 2, 64000), "sample_rate": 32000}
+        guard = PPCSpokenReferenceFrameGuard()
+
+        def apply(*, frames=images, plan=group, script=source, pcm=audio, vad="1.4-1.8"):
+            return guard.apply(frames, json.dumps(plan), script, 24,
+                               decoded_audio=pcm, decoded_vad=vad, ref_1=ref)
+
+        result, count = apply()
+        self.assertEqual(count, 3)
+        self.assertTrue(torch.equal(images[:24], result[:24]))
+        self.assertTrue(torch.equal(images[27:], result[27:]))
+        self.assertTrue(torch.equal(result[24:27], images[27:28].expand(3, -1, -1, -1)))
+        noisy = dict(audio, waveform=audio["waveform"].clone())
+        noisy["waveform"][:, 1, 32100] = .06
+        cases = (
+            {"vad": "0.95-1.02,1.4-1.8"}, {"vad": "1.15-1.8"}, {"vad": ""},
+            {"pcm": noisy}, {"pcm": dict(audio, waveform=audio["waveform"][..., :48000])},
+            {"script": source + " Use Picture 1 as the first frame."},
+            {"plan": dict(group, authored_insert_windows=[{"shot": 1}])},
+            {"plan": dict(group, keep_start=1)},
+            {"frames": torch.cat((images[:23], ref, images[24:]))},
+        )
+        for case in cases:
+            with self.subTest(kind=next(iter(case))):
+                result, count = apply(**case)
+                self.assertEqual(count, 0)
+                self.assertIs(result, case.get("frames", images))
 
     @staticmethod
     def player():

@@ -9,6 +9,23 @@ from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
 class TerminalMinimumDeliveryTest(unittest.TestCase):
+    def test_long_opening_keeps_full_shot_body_and_only_repeats_complete_sentence(self):
+        first = "Both speakers remain in frame."
+        long_pose = "Her right hand rests on the wooden desk beside the book. ".replace(".", ",") * 10
+        for opening, expected in ((first + " " + long_pose, first),
+                                  (long_pose, "the current authored shot.")):
+            prompt = "detailed_description:\n[Shot 1] " + opening + "<d>Hello.</d>\noverall_soundscape:\nRoom tone."
+            segment = dict(prompt=prompt, model_frames=243)
+            timing = dict(enabled=False, head_trim=dict(enabled=True, prefix_frames=24, prefix_seconds=1.0,
+                          delivered_frames=243, delivered_seconds=243/24, render_frames=277))
+            setup, _, failed = _fixed_762009(json.dumps(segment), json.dumps(timing))
+            self.assertFalse(failed, setup)
+            compiled, _, failed = _fixed_7801685(setup)
+            self.assertFalse(failed, compiled)
+            result = json.loads(compiled)
+            self.assertIn("as described here: " + expected + " No other view", result["head_trim"]["render_setup"])
+            self.assertIn(opening + "<d>Hello.</d>", result["prompt"])
+
     def test_short_spoken_delivery_excludes_reference_preroll_and_grid(self):
         segment = dict(segment_index=0, model_frames=39, keep_count=39, keep_start=0,
                        prompt="detailed_description:\n[Shot 1] She says <d>Hello.</d>\noverall_soundscape:\nRoom tone.", original_slots=[1], text="Hello.",

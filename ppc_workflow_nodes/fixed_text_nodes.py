@@ -8549,10 +8549,18 @@ def _fixed_7801685(input_text, input_json=""):
             hd=dd[0].replace('first frame. At 00:01.000,','first frame.',1)
             k=shot.find('[Shot 1]');op=shot[k+8:] if k>=0 else ''
             cut=[x for x in [op.find(m) for m in ('<Subject','<d>','[Shot 2]','Follow the chosen','Perform each described')] if x>=0]
-            op=op[:min(cut)] if cut else op[:420]
+            op=op[:min(cut)] if cut else op
             op=op.replace('From the first frame (00:00.000),','').strip()
             if op.startswith('Beat 1') and 0<op.find(': ')<45:op=op[op.find(': ')+2:].strip()
-            op=('. '.join(op.split('. ')[:2]).strip()[:420].rstrip('.')+'.') if op else 'the current authored shot.'
+            op = '. '.join(op.split('. ')[:2]).strip()
+            if len(op) > 420:
+                # Repeat only a complete sentence in the preroll. The full
+                # authored description remains in the shot body below.
+                ends = [m.end() for m in re.finditer(r'[。！？]|[.!?](?=\s|$)', op) if m.end() <= 420]
+                op = op[:ends[-1]] if ends else ''
+            op = op or 'the current authored shot.'
+            if op[-1] not in '.!?。！？':
+                op += '.'
             setup='Opening beat 00:00.000\u201300:01.000 belongs to this same continuous shot and may be shown: from the very first frame the image already shows this shot\'s own framing, subjects and location as described here: '+op+' No other view, establishing view, empty scene, reference still, earlier shot or camera cut appears before, at or after 00:01.000 unless the authored text below explicitly asks for it. During the opening beat keep a quiet natural settle in that same framing with the scene ambience; the authored action and dialogue continue in the same take from about 00:01.000 to '+fmt(end)+'. After '+fmt(end)+' until '+fmt(rend)+', hold the final physical state without adding words or events.\n'
             sound='Opening-beat sound: the scene\'s natural ambience is present from 00:00.000. Begin the exact assigned dialogue at or after about 00:01.000 and speak every assigned word once inside this clip, ending by '+fmt(end)+'; never repeat words in the final hold.\n'
             content_end = s.get("terminal_voice_content_end_frame")

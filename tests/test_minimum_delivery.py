@@ -178,6 +178,32 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
                     self.assertTrue(segment["prompt"].startswith(prompt))
                     self.assertEqual(segment["prompt"].count("<Audio 1>"), 1)
 
+    def test_single_spoken_shot_only_discards_verified_sampler_surplus(self):
+        run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        heading = "[Shot 1] This shot covers 00:00.000–00:04.000. She speaks."
+        base = {
+            "keep_count": 107, "keep_start": 0, "model_frames": 107, "source_blocks": [0],
+            "speaker_units": [{"source_block": 0}], "measured_seconds": 3.94,
+            "action_provenance": [{"source_block": 0, "original_action": heading}],
+            "prompt": heading + " <d>Hello!</d>",
+        }
+        for overrides, expected in (({}, 96), ({"measured_seconds": 4}, 96),
+                                   ({"measured_seconds": 4.001}, 107), ({"guide_enabled": True}, 107),
+                                   ({"action_provenance": []}, 107), ({"model_frames": 124}, 107),
+                                   ({"action_provenance": [{"source_block": 0, "original_action":
+                                       heading.replace("00:04", "00:06")}]}, 107)):
+            with self.subTest(overrides=overrides):
+                segment = dict(base, **overrides)
+                raw = json.dumps({"schema": "rh-native-plan-v1", "mode": "with_voice", "segments": [segment]})
+                result, = run(raw, minimum_seconds=4)
+                output, = json.loads(result)["segments"]
+                self.assertEqual(output["keep_count"], expected)
+                if expected == 107:
+                    self.assertEqual(result, raw)
+                else:
+                    self.assertEqual(output["model_frames"], 107)
+                    self.assertEqual(output["prompt"].count("<d>Hello!</d>"), 1)
+
     def test_explicit_silent_raw_tail_uses_the_same_five_second_av_crop(self):
         plan = {"schema": "rh-native-plan-v1", "requested_content_seconds": 4, "segments": [{
             "segment_index": 0, "keep_count": 107, "keep_start": 0, "output_start": 0,

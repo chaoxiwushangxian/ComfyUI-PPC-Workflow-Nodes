@@ -24,6 +24,35 @@ SPOKEN_INSTRUCTION = re.compile(
     r"\b(?:speaks?|says?|whispers?|sings?|narrates?|spoken|speech|dialogue|narration|voice[- ]?over)\b|开口说|说话|对白|台词|旁白|哼唱|唱歌", re.I)
 
 
+FOUR_SECOND_SHOT = re.compile(
+    r"^\s*\[Shot 1\]\s*(?:This shot covers\s+0+:00(?:\.0+)?\s*[-–—]\s*0+:04(?:\.0+)?\.(?=\s|$)"
+    r"|From\s+0+:00(?:\.0+)?\s+to\s+0+:04(?:\.0+)?\s*[,，])", re.I)
+
+
+def measured_voice_frames(segment):
+    seconds = segment.get("measured_seconds")
+    native = segment["keep_count"]
+    if (type(seconds) not in (int, float) or not 0 < seconds <= native / FPS
+            or not segment.get("source_blocks") or segment["model_frames"] != native):
+        return None
+    measured = math.ceil(seconds * FPS)
+    grid = max(5, measured)
+    return measured if grid + (5 - grid) % MODEL_FRAME_STEP == native else None
+
+
+def authored_four_second_voice(segment):
+    protected = ("guide_enabled", "continuation", "carry_image", "first_frame_enabled",
+                 "last_frame_enabled", "internal_split_origin", "boundary_image_inherit",
+                 "raw_passthrough", "authored_shot_windows", "authored_insert_windows")
+    actions = segment.get("action_provenance") or []
+    if (any(segment.get(flag) for flag in protected) or len(actions) != 1
+            or not isinstance(actions[0], dict)
+            or segment["source_blocks"] != [actions[0].get("source_block")]):
+        return False
+    action = actions[0].get("original_action") or ""
+    return bool(FOUR_SECOND_SHOT.match(action) and len(re.findall(r"\[Shot \d+\]", action, re.I)) == 1)
+
+
 def padding_start_frame(plan, last, minimum_seconds):
     """Use an explicit content clock for raw single shots padded before delivery."""
     if (len(plan["segments"]) != 1 or last.get("raw_passthrough") is not True
@@ -116,8 +145,15 @@ class PPCTerminalMinimumDelivery:
                        and not any(last.get(flag) for flag in (
                            "guide_enabled", "continuation", "carry_image",
                            "first_frame_enabled", "last_frame_enabled")))
-        trim_grid = (minimum_seconds == 4 and silent_crop and plan.get("mode") == "without_voice"
-                     and minimum_frames < frames < minimum_frames + MODEL_FRAME_STEP)
+        short_voice = (minimum_seconds == 4 and len(segments) == 1 and plan.get("mode") == "with_voice"
+                and last.get("speaker_units") and last.get("keep_start") == 0
+                and not last.get("submitted_authored_cut_group")
+                and not last.get("preserve_native_spoken_output"))
+        measured = measured_voice_frames(last) if short_voice else None
+        trim_grid = (minimum_seconds == 4 and minimum_frames < frames < minimum_frames + MODEL_FRAME_STEP
+                     and ((silent_crop and plan.get("mode") == "without_voice")
+                          or (measured is not None and measured <= minimum_frames
+                              and authored_four_second_voice(last))))
         if frames >= minimum_frames and not trim_grid:
             return (plan_text,)
         extra = minimum_frames - frames
@@ -126,21 +162,9 @@ class PPCTerminalMinimumDelivery:
             raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
         tail_start = (last["keep_start"] + (last["keep_count"] if content_start is None else content_start)) / FPS
         last["keep_count"] += extra
-        if (minimum_seconds == 4 and len(segments) == 1 and plan.get("mode") == "with_voice"
-                and last.get("speaker_units") and last.get("keep_start") == 0
-                and not last.get("submitted_authored_cut_group")
-                and not last.get("preserve_native_spoken_output")):
+        if short_voice:
             last["terminal_padded_voice_frames"] = minimum_frames
-            content_frames = last["keep_count"] - extra
-            seconds = last.get("measured_seconds")
-            if (type(seconds) in (int, float) and 0 < seconds <= content_frames / FPS
-                    and last.get("source_blocks") and last["model_frames"] == content_frames):
-                # Recover the end of the measured window only when it agrees
-                # with the native sampler grid. Keep older/cropped plans intact.
-                measured = math.ceil(seconds * FPS)
-                grid = max(5, measured)
-                if grid + (5 - grid) % MODEL_FRAME_STEP == content_frames:
-                    content_frames = measured
+            content_frames = measured if measured is not None else frames
             last["terminal_voice_content_end_frame"] = content_frames
         if silent_crop and (content_start < minimum_frames or trim_grid):
             last["terminal_silent_tail_crop"] = True

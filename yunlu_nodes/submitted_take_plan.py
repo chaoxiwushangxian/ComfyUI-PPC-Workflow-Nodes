@@ -1,6 +1,7 @@
 """Coalesce compatible silent beats using the current request and its native plan."""
 from copy import deepcopy
 import json
+import math
 import re
 
 SHOT = re.compile(r"(?im)^[ \t]*\[Shot[ \t]+(\d+)\](?:[ \t]+At[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，])?[ \t]*")
@@ -82,17 +83,26 @@ def grouped_plan(plan, envelope, duration_mode):
         starts.append(starts[-1]+s["keep_count"])
     if starts[-1]!=plan.get("output_frames"):
         return
-    # A continuous take can be consolidated into one render. This graph does
-    # not carry a generated frame between groups, so keep the native plan if
-    # consolidation would introduce a new independent render boundary.
-    if starts[-1] > 480:
-        return
-    # In automatic mode the duration widget may still hold the last custom
-    # value. Only the compiled delivery duration controls the sampling limit.
-    if duration_mode != "自动时长":
+    if duration_mode == "自定义时长":
+        from .submitted_cut_plan import frames
+
+        requested = envelope.get("selected_seconds")
+        if type(requested) not in (int, float) or not math.isfinite(requested) or requested <= 0:
+            return
+        # Native per-beat sampling rounds each beat to its own model grid.
+        # Keep the original interior cut points on the requested delivery clock.
+        target = frames(requested)
+        if target <= starts[-2]:
+            return
+        starts[-1] = target
+    elif duration_mode != "自动时长":
         requested = envelope.get("selected_seconds")
         if type(requested) not in (int, float) or not 0 < requested <= 20:
             return
+    # Automatic mode uses the compiled delivery clock. Never introduce an
+    # independent render boundary into a continuous take.
+    if starts[-1] > 480:
+        return
     ends=(len(seg),)
     footer=SOUND.search(source,marks[-1].end())
     boundary=footer.start() if footer else len(source)
@@ -128,7 +138,10 @@ def grouped_plan(plan, envelope, duration_mode):
                                         for i in range(begin,end)]
         merged.append(s)
         begin=end
-    return {**plan,"count":len(merged),"segments":merged}
+    result = dict(plan, count=len(merged), segments=merged)
+    if duration_mode == "自定义时长":
+        result.update(output_frames=starts[-1], actual_seconds=starts[-1] / 24)
+    return result
 
 
 class PPCSubmittedTakePlan:

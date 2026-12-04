@@ -5,7 +5,7 @@ from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_duration_plan
 from ppc_workflow_nodes.minimum_delivery import PPCTerminalMinimumDelivery
 from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500044
-from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
+from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan, stamp
 
 
 def request(slot,actions,seconds,environment,direction='One continuous take.'):
@@ -95,6 +95,28 @@ class RuntimeCases(unittest.TestCase):
         grouped = json.loads(result)
         self.assertEqual(grouped["count"], 1)
         self.assertEqual(grouped["segments"][0]["keep_count"], plan["output_frames"])
+
+    def test_custom_continuous_take_uses_requested_delivery_frames(self):
+        node = PPCSubmittedTakePlan()
+        for seconds, target in ((13, 312), (20, 480), (20.02, 480), (20.021, 481)):
+            with self.subTest(seconds=seconds):
+                native, envelope = request(
+                    7, ["A flower opens.", "A bee lands."], seconds, "Garden")
+                raw = json.dumps(native)
+                result, grouped = node.apply(raw, json.dumps(envelope), True, True, "自定义时长")
+                if target > 480:
+                    self.assertEqual((result, grouped), (raw, False))
+                    continue
+                self.assertTrue(grouped)
+                plan = json.loads(result)
+                take, = plan["segments"]
+                self.assertEqual((plan["output_frames"], take["keep_count"], take["delivered_frames"]),
+                                 (target, target, target))
+                self.assertEqual(plan["actual_seconds"], target / 24)
+                original_cut = native["segments"][1]["output_start"]
+                self.assertIn(f"[Shot 2] At {stamp(original_cut)},", take["prompt"])
+                self.assertIn("A bee lands.", take["prompt"])
+                self.assertEqual(take["original_slots"], [7])
 
     def test_automatic_continuous_take_uses_delivery_clock_not_custom_widget(self):
         plan, envelope = request(7, ["A flower opens.", "A bee lands."], 20, "Garden")

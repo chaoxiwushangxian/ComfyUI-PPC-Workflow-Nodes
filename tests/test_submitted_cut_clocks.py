@@ -377,7 +377,8 @@ Retain quiet room ambience.
     def test_explicit_one_take_unchanged(self):
         p,e=request(4,["A kite lifts.","It passes the tree."],10,"Park")
         args=json.dumps(p),json.dumps(e); node=PPCSubmittedTakePlan()
-        self.assertEqual(node.apply(*args,True),node.apply(*args,True,True,"自定义时长"))
+        self.assertEqual(node.apply(*args, True, False, "自定义时长"),
+                         node.apply(*args, True, True, "自定义时长"))
 
     def test_late_infeasible_cut_and_twenty_second_boundary(self):
         self.assertEqual(natural_blocks([0,100,480]),(2,))

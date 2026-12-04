@@ -6,7 +6,7 @@ import re
 
 
 FPS = 24
-MINIMUM_FRAMES = 5 * FPS
+FLOOR_INPUT = ("INT", {"default": 5, "min": 4, "max": 5})
 MODEL_FRAME_STEP = 17
 NATIVE_FRAME_SHORTFALL = 8
 COMPACT_SILENT_SHORTFALL = 4
@@ -22,7 +22,7 @@ SPOKEN_INSTRUCTION = re.compile(
     r"\b(?:speaks?|says?|whispers?|sings?|narrates?|spoken|speech|dialogue|narration|voice[- ]?over)\b|开口说|说话|对白|台词|旁白|哼唱|唱歌", re.I)
 
 
-def padding_start_frame(plan, last):
+def padding_start_frame(plan, last, minimum_seconds):
     """Use an explicit content clock for raw single shots padded before delivery."""
     if (len(plan["segments"]) != 1 or last.get("raw_passthrough") is not True
             or last.get("submitted_authored_cut_group") or last["keep_start"] != 0
@@ -37,11 +37,11 @@ def padding_start_frame(plan, last):
         declared = {4.0}
     if not declared:
         selected = plan.get("requested_content_seconds")
-        if type(selected) in (int, float) and 0 < selected < 5:
+        if type(selected) in (int, float) and 0 < selected <= minimum_seconds:
             declared = {selected}
     if len(declared) == 1:
         seconds, = declared
-        if 0 < seconds <= MINIMUM_FRAMES / FPS:
+        if 0 < seconds <= minimum_seconds:
             return max(1, round(seconds * FPS))
     return None
 
@@ -73,15 +73,15 @@ class PPCTerminalCustomMinimumDuration:
         return {"required": {
             "seconds": ("FLOAT", {"forceInput": True}),
             "duration_mode": ("STRING", {"forceInput": True}),
-        }}
+        }, "optional": {"minimum_seconds": FLOOR_INPUT}}
 
     RETURN_TYPES = ("FLOAT",)
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
 
-    def run(self, seconds, duration_mode):
-        if duration_mode == "自定义时长" and math.isfinite(seconds) and 0 < seconds < 5:
-            return (5.0,)
+    def run(self, seconds, duration_mode, minimum_seconds=5):
+        if duration_mode == "自定义时长" and math.isfinite(seconds) and 0 < seconds < minimum_seconds:
+            return (float(minimum_seconds),)
         return (seconds,)
 
 
@@ -91,36 +91,42 @@ class PPCTerminalMinimumDelivery:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {"plan_text": ("STRING", {"forceInput": True})},
-                "optional": {"compact_silent_sample": ("BOOLEAN", {"default": False})}}
+                "optional": {"compact_silent_sample": ("BOOLEAN", {"default": False}), "minimum_seconds": FLOOR_INPUT}}
 
     RETURN_TYPES = ("STRING",)
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
 
-    def run(self, plan_text, compact_silent_sample=False):
+    def run(self, plan_text, compact_silent_sample=False, minimum_seconds=5):
+        minimum_frames = minimum_seconds * FPS
         plan = json.loads(plan_text)
         segments = plan["segments"]
         if plan["schema"] != "rh-native-plan-v1" or not segments:
             raise ValueError("无法读取成片时长计划。请保留任务号以便核查。")
         frames = sum(segment["keep_count"] for segment in segments)
-        if frames >= MINIMUM_FRAMES:
-            return (plan_text,)
-
         last = segments[-1]
-        extra = MINIMUM_FRAMES - frames
+        content_start = padding_start_frame(plan, last, minimum_seconds)
+        # A raw 4s silent request can arrive as 107 frames after H3 grid rounding.
+        # Only discard that grid surplus when the source confirms the content end.
+        silent_crop = (content_start is not None
+                       and NO_SPEECH.search(last["prompt"])
+                       and not SPOKEN_INSTRUCTION.search(NO_SPEECH.sub("", last["prompt"]))
+                       and not any(last.get(flag) for flag in (
+                           "guide_enabled", "continuation", "carry_image",
+                           "first_frame_enabled", "last_frame_enabled")))
+        trim_grid = (minimum_seconds == 4 and silent_crop and plan.get("mode") == "without_voice"
+                     and minimum_frames < frames < minimum_frames + MODEL_FRAME_STEP)
+        if frames >= minimum_frames and not trim_grid:
+            return (plan_text,)
+        extra = minimum_frames - frames
         authored_windows = last.get("authored_shot_windows")
         if authored_windows and authored_windows[-1]["end"] != last["keep_count"]:
             raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
-        content_start = padding_start_frame(plan, last)
         tail_start = (last["keep_start"] + (last["keep_count"] if content_start is None else content_start)) / FPS
         last["keep_count"] += extra
-        if (content_start is not None and content_start < MINIMUM_FRAMES
-                and NO_SPEECH.search(last["prompt"])
-                and not SPOKEN_INSTRUCTION.search(NO_SPEECH.sub("", last["prompt"]))
-                and not any(last.get(flag) for flag in ("guide_enabled", "continuation", "carry_image",
-                                                       "first_frame_enabled", "last_frame_enabled"))):
+        if silent_crop and (content_start < minimum_frames or trim_grid):
             last["terminal_silent_tail_crop"] = True
-            last["delivered_frames"] = MINIMUM_FRAMES
+            last["delivered_frames"] = minimum_frames
         reserve = NATIVE_FRAME_SHORTFALL
         if compact_silent_sample and can_use_compact_silent_sample(plan, last, authored_windows):
             reserve = COMPACT_SILENT_SHORTFALL
@@ -152,21 +158,22 @@ class PPCTerminalMinimumDelivery:
         prompt = last["prompt"]
         detail, separator, sound = prompt.partition("\noverall_soundscape:")
         last["prompt"] = detail + "\n" + instruction + separator + sound
-        plan["output_frames"] = MINIMUM_FRAMES
-        plan["actual_seconds"] = MINIMUM_FRAMES / FPS
+        plan["output_frames"] = minimum_frames
+        plan["actual_seconds"] = minimum_frames / FPS
         return (json.dumps(plan, ensure_ascii=False),)
 
 
 class PPCTerminalDeliveryFloorCheck:
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"frames": ("INT", {"forceInput": True})}}
+        return {"required": {"frames": ("INT", {"forceInput": True})},
+                "optional": {"minimum_seconds": FLOOR_INPUT}}
 
     RETURN_TYPES = ("INT",)
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
 
-    def run(self, frames):
-        if frames < MINIMUM_FRAMES:
-            raise ValueError("成片未达到 5 秒，已停止交付。请保留任务号以便核查。")
+    def run(self, frames, minimum_seconds=5):
+        if frames < minimum_seconds * FPS:
+            raise ValueError(f"成片未达到 {minimum_seconds} 秒，已停止交付。请保留任务号以便核查。")
         return (frames,)

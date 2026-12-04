@@ -1947,8 +1947,10 @@ def _fixed_762001(input_text, input_json=""):
         result['crop_start_seconds']=prefix/24 if enabled else 1.0 if ht_ok else 0.0
         if (not result["crop_enabled"] and s.get("terminal_silent_tail_crop") is True
                 and s.get("raw_passthrough") is True and s.get("keep_start") == 0
-                and s.get("delivered_frames") == s.get("keep_count") == 120 <= frames):
-            result.update(crop_enabled=True, delivered_frames=120, delivered_seconds=5.0)
+                and s.get("delivered_frames") == s.get("keep_count")
+                and s.get("keep_count") in (96, 120) and s["keep_count"] <= frames):
+            result.update(crop_enabled=True, delivered_frames=s["keep_count"],
+                          delivered_seconds=s["keep_count"] / 24)
         return pack_success(result)
     except UnboundLocalError as exc:
         return _pack_unbound(exc)

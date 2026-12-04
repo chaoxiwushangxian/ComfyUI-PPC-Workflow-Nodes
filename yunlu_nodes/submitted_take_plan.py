@@ -168,8 +168,8 @@ class PPCSubmittedTakePlan:
                 short_custom = (
                     duration_mode == "自定义时长"
                     and type(unclamped_custom_seconds) in (int, float)
-                    and 0 < unclamped_custom_seconds < 5
-                    and request.get("selected_seconds") == 5
+                    and request.get("selected_seconds") in (4, 5)
+                    and 0 < unclamped_custom_seconds < request["selected_seconds"]
                 )
                 if short_custom:
                     request["selected_seconds"] = unclamped_custom_seconds
@@ -211,7 +211,9 @@ class PPCSubmittedTakePlan:
                             segment["preserve_native_spoken_output"]=True
                             segment["delivered_frames"]=segment["model_frames"]
                     return json.dumps(candidate,ensure_ascii=False),True
-                if (short_custom and request.get("raw_route") is True
+                exact_four = (duration_mode == "自定义时长" and unclamped_custom_seconds == 4
+                              and request.get("selected_seconds") == 4)
+                if ((short_custom or exact_four) and request.get("raw_route") is True
                         and len(plan["segments"]) == 1 and plan["segments"][0].get("raw_passthrough")):
                     # The delivery floor sees the compiler's clamped seconds.
                     # Preserve the selected content time for its closing cue.

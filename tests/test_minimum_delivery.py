@@ -8,6 +8,44 @@ from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
 class TerminalMinimumDeliveryTest(unittest.TestCase):
+    def test_four_second_silent_custom_removes_only_model_grid_surplus(self):
+        flags = "false,true,true,true,true,true,true,true,true|false,true,true|true,true,true|4"
+        env = build_adapter_result("No speech.\nUse <Audio 1> as background music.", flags)
+        native, _, failed = _fixed_500045(json.dumps(env))
+        self.assertFalse(failed, native)
+        planned, _ = PPCSubmittedTakePlan().apply(
+            native, json.dumps(env), enabled=True, duration_mode="自定义时长", unclamped_custom_seconds=4)
+        result, = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run(planned, minimum_seconds=4)
+        segment, = json.loads(result)["segments"]
+        self.assertEqual(segment["keep_count"], 96)
+        crop, _, failed = _fixed_762001(json.dumps(segment), "{}")
+        self.assertFalse(failed, crop)
+        self.assertEqual(json.loads(crop)["delivered_seconds"], 4.0)
+
+    def test_four_second_policy_through_custom_input_and_both_delivery_routes(self):
+        clamp = NODE_CLASS_MAPPINGS["PPCTerminalCustomMinimumDuration"]().run
+        pad = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        check = NODE_CLASS_MAPPINGS["PPCTerminalDeliveryFloorCheck"]().run
+        for mode, selected in (("自动时长", 2.5), ("自定义时长", 4.0)):
+            self.assertEqual(clamp(2.5, mode, minimum_seconds=4), (selected,))
+            self.assertEqual(clamp(4, mode, minimum_seconds=4), (4,))
+        for frames in (39, 95, 96, 97, 120):
+            for mode, text in (("with_voice", "我不知道啊！"), ("without_voice", "")):
+                segment = dict(keep_count=frames, model_frames=frames, keep_start=0,
+                               prompt=text + "\noverall_soundscape:\nRoom tone.", text=text)
+                request = json.dumps(dict(schema="rh-native-plan-v1", mode=mode, segments=[segment]))
+                output, = pad(request, minimum_seconds=4)
+                if frames >= 96:
+                    self.assertEqual(output, request)
+                    continue
+                result = json.loads(output)
+                self.assertEqual(result["output_frames"], 96)
+                self.assertEqual(result["segments"][0]["text"], text)
+                self.assertIn("closed. Add no speech.", result["segments"][0]["prompt"])
+                self.assertEqual(check(96, minimum_seconds=4), (96,))
+        with self.assertRaisesRegex(ValueError, "未达到 4 秒"):
+            check(95, minimum_seconds=4)
+
     def test_only_short_custom_values_are_raised(self):
         run = NODE_CLASS_MAPPINGS["PPCTerminalCustomMinimumDuration"]().run
         self.assertEqual(run(4.0, "自定义时长"), (5.0,))

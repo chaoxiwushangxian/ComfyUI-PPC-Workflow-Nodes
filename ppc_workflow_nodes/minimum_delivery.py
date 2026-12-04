@@ -16,6 +16,10 @@ EXPLICIT_TOTAL = re.compile(
 FIRST_FOUR_SECONDS = re.compile(r"\b(?:during|in|for) the first (?:4|four) seconds\b", re.I)
 SILENT_END = re.compile(r"\b(?:remains silent|stays silent|keeps (?:her|his|their) mouth closed)\b", re.I)
 AFTER_ACTION = re.compile(r"\b(?:after the action|afterwards?|then holds?)\b", re.I)
+NO_SPEECH = re.compile(
+    r"^[ \t]*(?:no speech(?: throughout)?|全程(?:无对白|不说话))[.。!]?[ \t]*$", re.I | re.M)
+SPOKEN_INSTRUCTION = re.compile(
+    r"\b(?:speaks?|says?|whispers?|sings?|narrates?|spoken|speech|dialogue|narration|voice[- ]?over)\b|开口说|说话|对白|台词|旁白|哼唱|唱歌", re.I)
 
 
 def padding_start_frame(plan, last):
@@ -23,10 +27,10 @@ def padding_start_frame(plan, last):
     if (len(plan["segments"]) != 1 or last.get("raw_passthrough") is not True
             or last.get("submitted_authored_cut_group") or last["keep_start"] != 0
             or any(last.get(key) for key in ("source_blocks", "speaker_units", "text"))):
-        return last["keep_count"]
+        return None
     prompt = last["prompt"]
     if re.search(r"<(?:d\b|video\s)", prompt, re.I):
-        return last["keep_count"]
+        return None
     declared = {float(value) for value in EXPLICIT_TOTAL.findall(prompt)}
     if (not declared and FIRST_FOUR_SECONDS.search(prompt)
             and SILENT_END.search(prompt) and AFTER_ACTION.search(prompt)):
@@ -39,7 +43,7 @@ def padding_start_frame(plan, last):
         seconds, = declared
         if 0 < seconds <= MINIMUM_FRAMES / FPS:
             return max(1, round(seconds * FPS))
-    return last["keep_count"]
+    return None
 
 
 def can_use_compact_silent_sample(plan, segment, windows):
@@ -107,8 +111,16 @@ class PPCTerminalMinimumDelivery:
         authored_windows = last.get("authored_shot_windows")
         if authored_windows and authored_windows[-1]["end"] != last["keep_count"]:
             raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
-        tail_start = (last["keep_start"] + padding_start_frame(plan, last)) / FPS
+        content_start = padding_start_frame(plan, last)
+        tail_start = (last["keep_start"] + (last["keep_count"] if content_start is None else content_start)) / FPS
         last["keep_count"] += extra
+        if (content_start is not None and content_start < MINIMUM_FRAMES
+                and NO_SPEECH.search(last["prompt"])
+                and not SPOKEN_INSTRUCTION.search(NO_SPEECH.sub("", last["prompt"]))
+                and not any(last.get(flag) for flag in ("guide_enabled", "continuation", "carry_image",
+                                                       "first_frame_enabled", "last_frame_enabled"))):
+            last["terminal_silent_tail_crop"] = True
+            last["delivered_frames"] = MINIMUM_FRAMES
         reserve = NATIVE_FRAME_SHORTFALL
         if compact_silent_sample and can_use_compact_silent_sample(plan, last, authored_windows):
             reserve = COMPACT_SILENT_SHORTFALL

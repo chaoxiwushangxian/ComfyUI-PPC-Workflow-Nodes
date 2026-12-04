@@ -3,7 +3,7 @@ import unittest
 
 from ppc_workflow_nodes import NODE_CLASS_MAPPINGS
 from ppc_workflow_nodes.adapter import build_adapter_result
-from ppc_workflow_nodes.fixed_text_nodes import _fixed_500045
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_414013, _fixed_500045, _fixed_762001
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
@@ -76,6 +76,33 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
                     self.assertIn(f"From {expected_start}s through 5.875s", segment["prompt"])
                     self.assertTrue(segment["prompt"].startswith(prompt))
                     self.assertEqual(segment["prompt"].count("<Audio 1>"), 1)
+
+    def test_explicit_silent_raw_tail_uses_the_same_five_second_av_crop(self):
+        plan = {"schema": "rh-native-plan-v1", "requested_content_seconds": 4, "segments": [{
+            "segment_index": 0, "keep_count": 107, "keep_start": 0, "output_start": 0,
+            "model_frames": 107, "native_audio": True, "raw_passthrough": True,
+            "source_blocks": [], "original_slots": [1], "text": "",
+            "prompt": "She opens a parcel.\nNo speech.\nUse <Audio 1> as background music."}]}
+        node = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]()
+        for suffix, expected in (("", True), ("\nShe whispers an apology.", False)):
+            with self.subTest(suffix=suffix):
+                original, = plan["segments"]
+                short = dict(plan, segments=[dict(original, prompt=original["prompt"] + suffix)])
+                padded, = node.run(json.dumps(short), compact_silent_sample=True)
+                segment, = json.loads(padded)["segments"]
+                crop_text, _, failed = _fixed_762001(json.dumps(segment), "{}")
+                self.assertFalse(failed, crop_text)
+                crop = json.loads(crop_text)
+                self.assertIs(crop["crop_enabled"], expected)
+                self.assertEqual(crop["render_frames"], 141)
+                if expected:
+                    self.assertEqual((crop["crop_start_frames"], crop["crop_start_seconds"]), (0, 0))
+                    self.assertEqual((crop["delivered_frames"], crop["delivered_seconds"]), (120, 5))
+                    receipt, _, failed = _fixed_414013(json.dumps([120, 5, 32000]), json.dumps(segment))
+                    self.assertFalse(failed, receipt)
+                    self.assertEqual(json.loads(receipt)["retained_count"], 120)
+                else:
+                    self.assertEqual(crop["delivered_frames"], 141)
 
     def test_compact_opt_in_keeps_five_seconds_for_an_authored_silent_group(self):
         run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run

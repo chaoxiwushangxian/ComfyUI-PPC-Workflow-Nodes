@@ -18,7 +18,7 @@ _MISSING_DETAIL = re.compile(
     r"(?:；(?:普通参考图 Picture[0-9]+(?:、Picture[0-9]+)*|参考音频 Audio[0-9]+(?:、Audio[0-9]+)*|参考视频 Video[0-9]+(?:、Video[0-9]+)*))*"
     r"。请上传到对应编号槽位，或将提示词改为已上传的同类素材编号。独立场景槽 scene_1–4 不计入普通参考图 Picture 编号。"
 )
-_SILENT_HOLD_SHOT = re.compile(r"shot=([1-9][0-9]{0,3})")
+_SILENT_HOLD_SHOTS = re.compile(r"shot=([1-9][0-9]{0,3}(?:,[1-9][0-9]{0,3}){0,119})")
 
 _PARSER_REASONS = {
     "ambiguous_voice_ownership": "请在提示词中明确每个人物绑定的参考音频编号。",
@@ -56,10 +56,15 @@ def public_input_hint(detail: str) -> str:
     """Return guidance from known error codes and validated fields only."""
     code, separator, context = detail.partition(": ")
     if code == "silent_hold_without_duration":
-        match = _SILENT_HOLD_SHOT.fullmatch(context)
-        subject = f"第 {match[1]} 镜" if match else "有一个无对白镜头"
+        match = _SILENT_HOLD_SHOTS.fullmatch(context)
+        subject = "有一个无对白镜头"
+        instruction = "请在相应镜头补充时长"
+        if match:
+            shots = match[1].split(",")
+            subject = f"第 {'、'.join(shots)} 镜"
+            instruction = "请在该镜补充时长" if len(shots) == 1 else "请分别为这些镜头补充时长"
         return (
-            f"{subject}缺少可用的时长。请在该镜补充时长，例如「本镜无对白，停留 2 秒」。"
+            f"{subject}缺少可用的时长。{instruction}，例如「本镜无对白，停留 2 秒」。"
             "如已填写时码，请检查起止时间是否准确。"
         )
     if code == "missing_reference":

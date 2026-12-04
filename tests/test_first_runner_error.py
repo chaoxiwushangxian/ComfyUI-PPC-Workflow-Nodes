@@ -44,6 +44,14 @@ class FirstRunnerErrorTest(unittest.TestCase):
         self.assertTrue(has_error)
         with self.assertRaisesRegex(ValueError, "第 2 镜缺少可用的时长"):
             PPCRequireRunnerSuccess().run(result, has_error, "720003")
+        multiple = script.replace(
+            "overall_soundscape:",
+            "[Shot 3]\nThe unoccupied corridor from <Picture 1> is visible.\noverall_soundscape:",
+        )
+        result, _, has_error = prepare(multiple)
+        self.assertTrue(has_error)
+        with self.assertRaisesRegex(ValueError, "第 2、3 镜缺少可用的时长"):
+            PPCRequireRunnerSuccess().run(result, has_error, "720003")
         for hold in ("Hold for 2 seconds.", "本镜无对白，停留 2 秒。"):
             repaired = script.replace("No person is visible.", "No person is visible. " + hold)
             result, _, has_error = prepare(repaired)
@@ -87,7 +95,12 @@ class FirstRunnerErrorTest(unittest.TestCase):
 
     def test_hint_identifies_the_failed_shot_and_masks_extra_context(self):
         node = PPCRequireRunnerSuccess()
-        for detail, expected in (("shot=7", "第 7 镜"), ("shot=7: private detail", "有一个无对白镜头")):
+        for detail, expected in (
+            ("shot=7", "第 7 镜"),
+            ("shot=2,8,9", "第 2、8、9 镜"),
+            ("shot=7: private detail", "有一个无对白镜头"),
+            ("shot=2,8: private detail", "有一个无对白镜头"),
+        ):
             with self.subTest(detail=detail), self.assertRaises(ValueError) as raised:
                 node.run(f"AssertionError: silent_hold_without_duration: {detail}", True, "500024")
             message = str(raised.exception)

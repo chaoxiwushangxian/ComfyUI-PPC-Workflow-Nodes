@@ -86,6 +86,7 @@ def build_timing_hints(plan_text: str, options_text: str):
             and options.get("duration_mode") == "自动时长"
             and any(not shot["visual_only"] for shot in plan["shots"])
         )
+        untimed_shots = []
         for index, shot in enumerate(plan["shots"]):
             start_authored = shot.get("authored_start")
             end_authored = shot.get("authored_end")
@@ -130,7 +131,7 @@ def build_timing_hints(plan_text: str, options_text: str):
                     # Use the same quiet-hold syntax advertised by the first-error hint.
                     duration = _holds(shot["body"]) if end_authored is None else duration
                     if duration <= 0:
-                        raise AssertionError(f"silent_hold_without_duration: shot={index + 1}")
+                        untimed_shots.append(str(index + 1))
                 else:
                     errors.append("visual_only_duration_unknown")
             hints.append(
@@ -146,6 +147,8 @@ def build_timing_hints(plan_text: str, options_text: str):
                 }
             )
             global_end = origin + duration
+        if untimed_shots:
+            raise AssertionError("silent_hold_without_duration: shot=" + ",".join(untimed_shots))
         parallel = max(explicit(part) for part in plan["tail"].split("non_diegetic_music:"))
         options["prompt_timing_hints"] = {
             "shots": hints,

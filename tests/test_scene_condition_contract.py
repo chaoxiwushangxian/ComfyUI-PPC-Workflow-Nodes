@@ -104,6 +104,32 @@ Keep the room ambience throughout.
         plan_text = json.dumps(plan)
         self.assertEqual(scope_empty_scene(plan_text, source, meta_text), plan_text)
 
+    def test_explicit_no_person_lightbox_uses_only_its_reference(self):
+        body = (
+            "The existing barbecue promotional lightbox in the upper-left area of <Picture 3> is "
+            "shown as a flat in-store sign, with a slight push-in. The lightbox keeps its printed "
+            "promotional-art state; no real skewers, smoke, or flame are generated. No person is "
+            "visible; there is no dialogue and no on-screen lip movement. Only low indoor room tone continues."
+        )
+        source = SOURCE.replace("Use <Picture 3> as the scene. A performer turns.", body)
+        plan_text, _, meta_text, flags = self.inputs(
+            1, [1, 2, 3], segment_index=1, source_blocks=[], visual_only=True)
+        plan = json.loads(plan_text)
+        plan.update(
+            prompt="summary:\nUse <Picture 1> in the business.\ndetailed_description:\n[Shot 1]\n"
+                   + body + "\noverall_soundscape:\nKeep the indoor room tone.",
+            route_audio_slot_1=0, crop_3=True,
+        )
+        actual = self.evaluate(json.dumps(plan), source, meta_text, flags)
+        self.assertEqual([actual[f"route_slot_{i}"] for i in range(1, 4)], [3, 0, 0])
+        self.assertTrue(actual["crop_1"])
+        self.assertFalse(actual["authored_insert_enabled"])
+        self.assertIn(body.replace("<Picture 3>", "<Picture 1>"), actual["prompt"])
+        self.assertTrue(actual["prompt"].endswith("Keep the indoor room tone."))
+        protected = dict(json.loads(meta_text), first_frame_enabled=True)
+        actual = self.evaluate(json.dumps(plan), source, json.dumps(protected), flags)
+        self.assertEqual([actual[f"route_slot_{i}"] for i in range(1, 4)], [1, 2, 3])
+
     def test_grouped_certificate_replaces_only_authorized_windows(self):
         import torch
 

@@ -37,6 +37,21 @@ _NON_PERSON = re.compile(r"\b(?:prop|product|ingredients?|basin|bowl|equipment|o
 _PERSON = re.compile(r"\b(?:face|hair|wardrobe|clothing|outfit|person|character|identity|hands?|body|appearance)\b|人脸|人物|外观|服饰|体型|双手", re.I)
 
 
+def plain_voice_declaration(line):
+    """A plain subject heading and a matching explicit speaker/voice clause."""
+    heading = re.match(r"^Subject ([1-9]\d*) [—–-] ", line, re.I)
+    if not heading or re.findall(r"\(S(\d+)\)", line, re.I) != [heading[1]]:
+        return None
+    binding = re.search(r"(?:^|[.;]\s+)(?:she|he|they) (?:is|are) \(S\d+\), "
+                        r"voice identity referenced by <Audio (\d+)>\.(?=\s|$)", line, re.I)
+    if not binding or re.findall(r"<Audio\s+(\d+)>", line, re.I) != [binding[1]]:
+        return None
+    others = line[:binding.start()] + "." + line[binding.end():]
+    if re.search(r"\b(?:voice|timbre|audio|speaker)\b|<Subject\s+", others, re.I):
+        return None
+    return heading[1], int(binding[1])
+
+
 def identity_picture_ids(line):
     result = []
     for picture in _PICTURE.finditer(line):
@@ -123,6 +138,10 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
     background = set()
     for line in header.splitlines():
         subject_ids = set(re.findall(r"<Subject\s+(\d+)>", line))
+        if scene_scope_contract and not subject_ids:
+            declared = plain_voice_declaration(line)
+            if declared:
+                subject_ids.add(declared[0])
         pictures = identity_picture_ids(line) if scene_scope_contract else [int(m) for m in re.findall(r"<Picture\s+(\d+)>",line)]
         voice_line = _EXCLUDED_VOICE.sub("", line) if subject_ids else line
         audios = [int(x) for x in re.findall(r"<Audio\s+(\d+)>", voice_line)]

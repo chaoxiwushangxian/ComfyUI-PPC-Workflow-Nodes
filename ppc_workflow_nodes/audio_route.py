@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 
+from .parser import plain_voice_declaration
 from .serialize import pack_error, pack_success
 
 
@@ -79,6 +80,18 @@ def grouped_voice_route(payload, segment, uploaded):
         if not refs:
             continue
         owner = re.match(r"\s*-?\s*<Subject\s+(\d+)>", line, re.I)
+        if not owner:
+            declared = plain_voice_declaration(line)
+            if declared and expected_owners.get(declared[0]) == declared[1]:
+                found.add(declared[0])
+                continue
+            # A separate affirmative sentence may repeat the S-number binding
+            # after visual references. Every audio token must be accounted for.
+            repeated = re.search(r"(?:^|[.]\s+)<Audio (\d+)> retains the S(\d+) "
+                                 r"voice identity throughout\.$", line, re.I)
+            if (repeated and expected_owners.get(repeated[2]) == int(repeated[1])
+                    and not re.search(r"<Audio\s+\d+>", line[:repeated.start()], re.I)):
+                continue
         if not owner and verified_role_voice_summary(line, preamble, expected_owners):
             continue
         if not owner or refs != {expected_owners.get(owner[1])}:

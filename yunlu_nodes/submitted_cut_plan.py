@@ -57,9 +57,9 @@ def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False):
 def verified_reference_voice_owners(env, segments, sound):
     """Prove that grouping retains the parser's exact utterance and upload ownership."""
     if __package__ and "." in __package__:
-        from ..ppc_workflow_nodes.parser import build_parser_result
+        from ..ppc_workflow_nodes.parser import build_parser_result, plain_voice_declaration
     else:
-        from ppc_workflow_nodes.parser import build_parser_result
+        from ppc_workflow_nodes.parser import build_parser_result, plain_voice_declaration
 
     audio_slots = env["inventory"]["audios"]
     if (not isinstance(audio_slots, list) or not audio_slots
@@ -77,7 +77,7 @@ def verified_reference_voice_owners(env, segments, sound):
             if not refs:
                 continue
             if (len(refs) != 1 or not VOICE_ROLE.search(definition)
-                    or NEGATED_VOICE.search(definition)
+                    or (NEGATED_VOICE.search(definition) and not plain_voice_declaration(definition))
                     or not refs <= set(audio_slots)):
                 return {}
             slot, = refs

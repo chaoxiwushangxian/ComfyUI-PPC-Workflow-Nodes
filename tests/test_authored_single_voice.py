@@ -36,3 +36,13 @@ class AuthoredSingleVoiceTest(unittest.TestCase):
                     prompt.replace("main voice timbre.", "background audio.")):
             with self.subTest(prompt=bad), self.assertRaises(ValueError):
                 grouped_voice_route({"prompt": bad}, segment, [1, 2])
+
+    def test_plain_heading_voice_clause_requires_matching_alias_and_unique_assignment(self):
+        from ppc_workflow_nodes.parser import plain_voice_declaration
+        line = ("Subject 1 — the woman from <Picture 1> wears charcoal, never purple; "
+                "she is (S1), voice identity referenced by <Audio 1>. Her hair is tied back.")
+        self.assertEqual(plain_voice_declaration(line), ("1", 1))
+        for changed in (line.replace("(S1)", "(S2)"), line.replace("referenced", "not referenced"),
+                        line + " Never use this voice.", line + " Play <Audio 2>."):
+            with self.subTest(changed=changed):
+                self.assertIsNone(plain_voice_declaration(changed))

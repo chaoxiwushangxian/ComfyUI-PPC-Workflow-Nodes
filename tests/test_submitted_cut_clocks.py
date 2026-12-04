@@ -102,6 +102,47 @@ Retain quiet room ambience."""
                     too_long["segments"][0]["measured_seconds"] = 10.1
                     self.assertEqual(compile_plan(too_long), (json.dumps(too_long), False))
 
+    def test_authored_pace_and_self_directed_speech_keep_group_voice_ownership(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] From 00:00.000 to 00:10.000, show the host.
+<Subject 2> (S2) speaks in a low voice, pace: natural, with clear articulation: <d>[English]Ready?</d>
+[Shot 2] From 00:10.000 to 00:20.000, show the guest.
+<Subject 1> (S1) murmurs to herself, pace: natural, with clear articulation: <d>[English]Yes.</d>
+overall_soundscape:
+Quiet room tone."""
+        for ending, lengths in (("20.000", [480]), ("20.042", [240, 241])):
+            script = source.replace("20.000", ending)
+            native, env = compile_reference_speech(script, float(ending), (3, 3), "false,false,true")
+            for mode in ("自动时长", "自定义时长"):
+                with self.subTest(mode=mode, ending=ending):
+                    result, active = PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env),
+                        True, True, mode, True, True, group_reference_voices=True)
+                    self.assertTrue(active)
+                    takes = json.loads(result)["segments"]
+                    self.assertEqual([s["keep_count"] for s in takes], lengths)
+                    for take in takes:
+                        routed, _, error = route_single_speaker(json.dumps({"prompt": take["prompt"]}),
+                            json.dumps({"segment": take, "env": env}))
+                        self.assertFalse(error, routed)
+                        payload = json.loads(routed)
+                        units = take["speaker_units"]
+                        slots = sorted({u["voice"] for u in units})
+                        self.assertEqual([payload[f"route_audio_slot_{i}"] for i in (1, 2, 3)],
+                                         slots + [0] * (3 - len(slots)))
+                        if len(units) == 2:
+                            for unit in units:
+                                self.assertIn(GROUPED_VOICE_CUE.format(voice=unit["voice"],
+                                              subject=unit["subject"]), payload["prompt"])
+
+                    crossed = deepcopy(native)
+                    crossed["segments"][1]["speaker_units"][0]["voice"] = 2
+                    raw = json.dumps(crossed)
+                    self.assertEqual(PPCSubmittedTakePlan().apply(raw, json.dumps(env), True, True,
+                                     mode, True, True, group_reference_voices=True), (raw, False))
+
     def test_sparse_per_line_audio_matches_only_the_compiled_owner(self):
         source = """subject_definitions:
 <Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.

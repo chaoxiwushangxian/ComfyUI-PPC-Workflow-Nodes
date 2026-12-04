@@ -15,7 +15,8 @@ AUDIO = re.compile(r"<Audio\s+(\d+)>", re.I)
 SHOT_RANGE = re.compile(r"\s*From[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]+to[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，][ \t]*", re.I)
 SHOT_COVER = re.compile(r"\s*This shot covers[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[-–—][ \t]*(\d+):([0-5]\d(?:\.\d+)?)\.(?=\s|$)", re.I)
 SPOKEN_BY = re.compile(
-    r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?)\b[^\n:]*|)\s*[:：]\s*$",
+    r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?|murmurs? to (?:herself|himself|themselves))"
+    r"\b[^\r\n:]*(?:\bpace:[^\r\n:<>]*)?)?\s*[:：]\s*$",
     re.I,
 )
 VOICE_ROLE = re.compile(r"\b(?:voice|vocal|timbre)\b|声音|音色", re.I)

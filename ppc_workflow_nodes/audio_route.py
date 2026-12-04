@@ -18,8 +18,7 @@ SPEAKER_PREFIX = (
     r"^[ \t]*<Subject (?P<subject>[1-9]\d*)>[ \t]*\(S(?P<alias>[1-9]\d*)\)"
 )
 SPEAKER_SUFFIX = r"\b[^\r\n<>]*?:[ \t]*(?=<d>)"
-GROUPED_SPEAKER_LINE = re.compile(SPEAKER_PREFIX + r"[ \t]*(?:speaks?|says?)" + SPEAKER_SUFFIX, re.I | re.M)
-AUTHORED_SPEAKER_LINE = re.compile(
+SPEAKER_LINE = re.compile(
     SPEAKER_PREFIX + r"[ \t]*(?:speaks?|says?|murmurs? to (?:herself|himself|themselves))" + SPEAKER_SUFFIX,
     re.I | re.M,
 )
@@ -28,7 +27,7 @@ GROUPED_VOICE_CUE = "Use the vocal timbre of <Audio {voice}> only for this line 
 
 def bind_grouped_lines(prompt, speaker_units, owners):
     """Attach each validated local audio reference to its own written line."""
-    matches = list(GROUPED_SPEAKER_LINE.finditer(prompt))
+    matches = list(SPEAKER_LINE.finditer(prompt))
     if len(matches) != len(speaker_units):
         return prompt
     for match, unit in zip(matches, speaker_units):
@@ -91,7 +90,7 @@ def authored_single_voice(payload, segment, uploaded):
     prompt = payload["prompt"]
     if type(voice) is not int or voice not in uploaded or prompt.count("<d>") != 1 or prompt.count("</d>") != 1:
         return None
-    matches = list(AUTHORED_SPEAKER_LINE.finditer(prompt))
+    matches = list(SPEAKER_LINE.finditer(prompt))
     if len(matches) != 1 or matches[0]["subject"] != owner or matches[0]["alias"] != owner:
         return None
     tag = f"<Audio {voice}>"

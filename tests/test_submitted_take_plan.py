@@ -25,6 +25,27 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_unsplittable_ranges_report_native_fallback_cut_shifts(self):
+        bounds = [0, 3, 6, 9, 21]
+        actions = [f"From 00:{a:06.3f} to 00:{b:06.3f}, Show the table."
+                   for a, b in zip(bounds, bounds[1:])]
+        native, env = request(3, actions, 21, "Restaurant.", "Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                packed, grouped = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(env), True, True, mode, True)
+                self.assertFalse(grouped)
+                fallback = json.loads(packed)
+                diagnostic = fallback.pop("submitted_cut_diagnostic")
+                self.assertEqual(fallback, native)
+                self.assertEqual(diagnostic["fps"], 24)
+                self.assertEqual(diagnostic["reason"], "no_safe_duration_cut")
+                self.assertEqual(diagnostic["fallback_cut_shifts"], [
+                    {"shot": 2, "authored_frame": 72, "fallback_frame": 124, "delta_frames": 52},
+                    {"shot": 3, "authored_frame": 144, "fallback_frame": 248, "delta_frames": 104},
+                    {"shot": 4, "authored_frame": 216, "fallback_frame": 372, "delta_frames": 156},
+                ])
+
     def test_authored_hold_checks_decoded_and_merged_frame_counts(self):
         segment = dict(segment_index=0, native_audio=True, model_frames=56, delivered_frames=48,
                        source_blocks=[], original_slots=[3], text="", output_start=0)

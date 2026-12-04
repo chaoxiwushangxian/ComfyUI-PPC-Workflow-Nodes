@@ -248,7 +248,15 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             # Distinguish a timing conflict from a cut that would split an utterance.
             possible = natural_blocks(bounds, authored_clock=True) if blocked else ()
             conflicting = sorted(set(possible) & blocked)
+            shifted_cuts = []
+            for index, segment in enumerate(seg[1:], 1):
+                planned = segment.get("output_start")
+                authored = bounds[index]
+                if type(planned) is int and planned != authored:
+                    shifted_cuts.append({"shot": index + 1, "authored_frame": authored,
+                                         "fallback_frame": planned, "delta_frames": planned - authored})
             diagnostics.update(
+                fallback_cut_shifts=shifted_cuts, fps=24,
                 reason="dialogue_crosses_cut" if conflicting else "no_safe_duration_cut",
                 authored_frames=bounds[-1], cut_frames=bounds[1:-1],
                 conflicting_cuts=[{"after_shot": i, "before_shot": i + 1, "frame": bounds[i]}

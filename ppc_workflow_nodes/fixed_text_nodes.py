@@ -1311,7 +1311,14 @@ def _fixed_500044(input_text, input_json=""):
             s['action_provenance']=provenance
             all_words.append(s['text'])
         assert ''.join(all_words)==''.join(r['text'] for r in p['rows']), 'dialogue_changed'
-        assert plan['output_frames']==sum(s['model_frames'] for s in plan['segments']) and plan['output_frames']<=plan['max_seconds']*24, 'total_frame_budget'
+        delivered = 0
+        for s in plan['segments']:
+            count = s.get('authored_visual_delivery_frames', s['model_frames'])
+            if 'authored_visual_delivery_frames' in s:
+                assert (s['visual_only'] and not s['source_blocks'] and 0 < count <= s['model_frames']
+                        and count == s['keep_count'] == s['delivered_frames']), 'invalid_visual_hold_frames'
+            delivered += count
+        assert plan['output_frames']==delivered and delivered<=plan['max_seconds']*24, 'total_frame_budget'
         result=plan
         return pack_success(result)
     except UnboundLocalError as exc:
@@ -1965,6 +1972,11 @@ def _fixed_762001(input_text, input_json=""):
                 and s.get("keep_count") in (96, 120) and s["keep_count"] <= frames):
             result.update(crop_enabled=True, delivered_frames=s["keep_count"],
                           delivered_seconds=s["keep_count"] / 24)
+        keep = s.get("authored_visual_delivery_frames")
+        if (keep is not None and s.get("visual_only") and not s.get("source_blocks")
+                and keep == s.get("keep_count") == s.get("delivered_frames") and 0 < keep <= frames):
+            result.update(crop_enabled=True, delivered_frames=keep, delivered_seconds=keep / 24)
+            result["head_trim"].update(delivered_frames=keep, delivered_seconds=keep / 24)
         return pack_success(result)
     except UnboundLocalError as exc:
         return _pack_unbound(exc)

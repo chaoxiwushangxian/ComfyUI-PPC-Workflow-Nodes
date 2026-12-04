@@ -16,7 +16,7 @@ SYNC_TAG = re.compile(r"<(?:d\b|audio\s|video\s)|<\|(?:singing|lyrics)|sing\s+th
 
 def requested_boundaries(segment, count):
     if (segment.get("submitted_authored_cut_group") is not True
-            or segment.get("keep_count") != count or not 120 <= count <= 480
+            or segment.get("keep_count") != count or not 4 * FPS <= count <= 20 * FPS
             or any(segment.get(key) for key in (
                 "source_blocks", "speaker_units", "text", "guide_enabled", "continuation",
                 "carry_image", "first_frame_enabled", "last_frame_enabled", "authored_insert_windows",

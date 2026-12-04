@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import torch
 
-from yunlu_nodes.authored_av_cut_align import PPCAuthoredAVCutAlign, verified_intervals
+from yunlu_nodes.authored_av_cut_align import PPCAuthoredAVCutAlign, requested_boundaries, verified_intervals
 
 
 class AuthoredAVCutAlignTest(unittest.TestCase):
@@ -31,6 +31,14 @@ class AuthoredAVCutAlignTest(unittest.TestCase):
     def tempo(samples, rate, speed):
         count = round(samples.shape[-1] / float(speed)) - 100
         return samples[:, :count].clone() if count < samples.shape[-1] else samples[:, :1].expand(-1, count)
+
+    def test_four_second_silent_group_enters_the_existing_alignment_checks(self):
+        for count, eligible in ((95, False), (96, True), (119, True), (120, True)):
+            with self.subTest(count=count):
+                self.metadata["keep_count"] = count
+                self.metadata["authored_shot_windows"][-1]["end"] = count
+                self.assertEqual(requested_boundaries(self.metadata, count),
+                                 [0, 39, 78, count] if eligible else [])
 
     def test_aligns_the_three_views_and_their_audio_to_the_exact_same_clock(self):
         with patch("yunlu_nodes.authored_av_cut_align.detected_cuts", return_value=[44, 82]), patch(

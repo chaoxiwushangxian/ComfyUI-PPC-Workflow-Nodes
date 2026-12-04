@@ -102,6 +102,37 @@ Retain quiet room ambience."""
                     too_long["segments"][0]["measured_seconds"] = 10.1
                     self.assertEqual(compile_plan(too_long), (json.dumps(too_long), False))
 
+    def test_sparse_per_line_audio_matches_only_the_compiled_owner(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 3>.
+detailed_description:
+[Shot 1] From 00:00.000 to 00:10.000, show the host.
+<Subject 2> (S2) says with the voice of <Audio 3>: <d>[English]Would you like tea?</d>
+[Shot 2] From 00:10.000 to 00:20.000, show the guest.
+<Subject 1> (S1) says with the voice of <Audio 1>: <d>[English]Yes, please.</d>
+overall_soundscape:
+Retain quiet room ambience."""
+        plan, env = compile_reference_speech(source, 20, (3, 3), "false,true,false")
+        cue = "(S2) says with the voice of <Audio 2>"
+        for mode in ("自动时长", "自定义时长"):
+            for changed in (False, True):
+                native = deepcopy(plan)
+                shot = native["segments"][0]
+                self.assertIn(cue, shot["prompt"])
+                if changed:
+                    shot["prompt"] = shot["prompt"].replace(cue, "(S2) says with the voice of <Audio 1>")
+                raw = json.dumps(native)
+                out, active = PPCSubmittedTakePlan().apply(raw, json.dumps(env), True, True, mode,
+                                                          True, True, group_reference_voices=True)
+                self.assertEqual(active, not changed)
+                if changed:
+                    self.assertEqual(out, raw)
+                else:
+                    take, = json.loads(out)["segments"]
+                    self.assertEqual(take["confirmed_group_voice_slots"], [1, 3])
+                    self.assertIn(cue + ": <d>[English]Would you like tea?</d>", take["prompt"])
+
     def test_long_take_rebases_an_action_interval_inside_a_shot(self):
         actions = [
             f"At 00:{start:02}.000,\nThis shot covers 00:{start:02}.000–00:{start+6:02}.000. Show the table."

@@ -271,7 +271,16 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         local_slots=s["original_slots"]
         if not set(map(int,PIC.findall(body)))<=set(local_slots):
             return None
-        native_body=PIC.sub(lambda m:f"<Picture {local_slots.index(int(m[1]))+1}>",body)
+        chunks = DIALOGUE.split(body)
+        for pos in range(0, len(chunks), 2):
+            prose = PIC.sub(lambda m: f"<Picture {local_slots.index(int(m[1])) + 1}>", chunks[pos])
+            if voice_owners:
+                # The native per-shot compiler packs all uploaded audio slots
+                # densely. The grouped output below packs just this take's voices.
+                uploaded = env["inventory"]["audios"]
+                prose = AUDIO.sub(lambda m: f"<Audio {uploaded.index(int(m[1])) + 1}>", prose)
+            chunks[pos] = prose
+        native_body = "".join(chunks)
         compiled = " ".join(s["prompt"].split())
         if " ".join(native_body.split()) not in compiled:
             if not exact_native_speech:

@@ -16,9 +16,9 @@ from yunlu_nodes.submitted_cut_plan import CLOCK, authored_cut_plan, natural_blo
 from yunlu_nodes.spoken_reference_guard import PPCSpokenReferenceFrameGuard
 
 
-def compile_reference_speech(source, seconds, line_seconds):
+def compile_reference_speech(source, seconds, line_seconds, audio_flags="false,false,true"):
     env = build_adapter_result(
-        source, "false,false,true,true,true,true,true,true,true|false,false,true|true,true,true|" + str(seconds))
+        source, "false,false,true,true,true,true,true,true,true|" + audio_flags + "|true,true,true|" + str(seconds))
     parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
     temporal, _, failed = _fixed_500043(json.dumps(parsed))
     assert not failed, temporal
@@ -72,11 +72,17 @@ detailed_description:
 <Subject 1> (S1) says: <d>[English]Yes, please.</d>
 overall_soundscape:
 Retain quiet room ambience."""
-        for end, lengths, routes in (("20.000", [480], [[1, 2, 0]]),
-                                    ("20.042", [240, 241], [[2, 0, 0], [1, 0, 0]])):
-            native, env = compile_reference_speech(source.replace("END", end), float(end), (3, 3))
+        cases = [
+            ("20.000", 2, "false,false,true", [480], [[1, 2, 0]]),
+            ("20.042", 2, "false,false,true", [240, 241], [[2, 0, 0], [1, 0, 0]]),
+            ("20.000", 3, "false,true,false", [480], [[1, 3, 0]]),
+            ("20.042", 3, "false,true,false", [240, 241], [[3, 0, 0], [1, 0, 0]]),
+        ]
+        for end, host_slot, audio_flags, lengths, routes in cases:
+            script = source.replace("END", end).replace("<Audio 2>", f"<Audio {host_slot}>")
+            native, env = compile_reference_speech(script, float(end), (3, 3), audio_flags)
             for mode in ("自动时长", "自定义时长"):
-                with self.subTest(end=end, mode=mode):
+                with self.subTest(end=end, mode=mode, host_slot=host_slot):
                     def compile_plan(plan):
                         return PPCSubmittedTakePlan().apply(json.dumps(plan), json.dumps(env),
                             enabled=True, group_authored_cuts=True, duration_mode=mode,
@@ -85,7 +91,7 @@ Retain quiet room ambience."""
                     self.assertTrue(active)
                     takes = json.loads(result)["segments"]
                     self.assertEqual([take["keep_count"] for take in takes], lengths)
-                    self.assertEqual([u["voice"] for take in takes for u in take["speaker_units"]], [2, 1])
+                    self.assertEqual([u["voice"] for take in takes for u in take["speaker_units"]], [host_slot, 1])
                     for take, expected in zip(takes, routes):
                         self.assertEqual(take["original_slots"], [1, 2])
                         physical, _, failed = route_single_speaker(json.dumps({"prompt": take["prompt"]}),

@@ -61,7 +61,9 @@ def verified_reference_voice_owners(env, segments, sound):
         from ppc_workflow_nodes.parser import build_parser_result
 
     audio_slots = env["inventory"]["audios"]
-    if audio_slots != list(range(1, len(audio_slots) + 1)):
+    if (not isinstance(audio_slots, list) or not audio_slots
+            or any(type(slot) is not int or not 1 <= slot <= 3 for slot in audio_slots)
+            or audio_slots != sorted(set(audio_slots))):
         return {}
     parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
     if (parsed["mode"] != "with_voice" or len(parsed["shots"]) != len(segments)

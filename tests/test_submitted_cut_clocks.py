@@ -225,6 +225,49 @@ Retain quiet room ambience.
         self.assertEqual(default_group["delivered_frames"], default_group["keep_count"])
         self.assertEqual(n.apply(src,json.dumps(env),True,True,"自定义时长",True,True),(src,False))
 
+    def test_native_spoken_material_uses_authored_delivery_clock_with_proven_budget(self):
+        actions = [
+            "The host opens a bag. <Subject 1> (S1) speaks: <d>[Chinese]你看这边。</d>",
+            "She turns the bag. <Subject 1> (S1) speaks: <d>[Chinese]这个也能用。</d>",
+            "She raises an item. <Subject 1> (S1) speaks: <d>[Chinese]里面是这个。</d>",
+            "She sets it down. <Subject 1> (S1) speaks: <d>[Chinese]谢谢你。</d>",
+        ]
+        for length, shot_actions in ((20, actions[:2]), (24, actions)):
+            for mode in ("自动时长", "自定义时长"):
+                with self.subTest(length=length, mode=mode):
+                    native, env = request(4, shot_actions, length, "Studio", "A film.")
+                    native["output_frames"] = length * 24
+                    native["duration_estimate"] = {
+                        "budget_sufficient": True,
+                        "windows": [
+                            {"shot": s["shot"], "source_blocks": s["source_blocks"],
+                             "rows": [{"source_block": block, "start": 0.25, "speech_seconds": 2}
+                                      for block in s["source_blocks"]]}
+                            for s in native["segments"]
+                        ],
+                    }
+                    options = dict(enabled=True, group_authored_cuts=True, duration_mode=mode,
+                                   emit_authored_windows=True, preserve_spoken_output=True,
+                                   protect_native_speech_clock=True)
+                    out, active = PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env), **options)
+                    self.assertTrue(active)
+                    groups = json.loads(out)["segments"]
+                    self.assertEqual(len(groups), 1 if length == 20 else 2)
+                    head = 0
+                    for group in groups:
+                        self.assertTrue(group["native_speech_clock_verified"])
+                        self.assertEqual(group["output_start"], head)
+                        self.assertEqual(group["delivered_frames"], group["keep_count"])
+                        self.assertTrue(group["protect_group_audio_crop"])
+                        head += group["delivered_frames"]
+                    self.assertEqual(head, length * 24)
+
+                    estimates = native["duration_estimate"]["windows"]
+                    estimates[0]["rows"][0]["speech_seconds"] = 20
+                    unverified = json.dumps(native)
+                    self.assertEqual(PPCSubmittedTakePlan().apply(unverified, json.dumps(env), **options),
+                                     (unverified, False))
+
     def test_group_clock_and_voice_responsibility_follow_each_source_shot(self):
         actions = ["The on-camera presenter says <d>Start now.</d>",
                    "The off-screen narrator says <d>Keep going.</d>"]

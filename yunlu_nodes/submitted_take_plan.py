@@ -135,13 +135,14 @@ class PPCSubmittedTakePlan:
                             "current_request":("STRING",{"forceInput":True})},
                 "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False}),"preserve_spoken_output":("BOOLEAN",{"default":False}),"unclamped_custom_seconds":("FLOAT",{"forceInput":True}),
                             "group_authored_inserts":("BOOLEAN",{"default":False}),
-                            "group_reference_voices":("BOOLEAN",{"default":False})}}
+                            "group_reference_voices":("BOOLEAN",{"default":False}),
+                            "protect_native_speech_clock":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False,protect_native_speech_clock=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
@@ -159,13 +160,15 @@ class PPCSubmittedTakePlan:
                     candidate=authored_cut_plan(
                         plan,request,duration_mode,
                         group_authored_inserts=group_authored_inserts and emit_authored_windows,
-                        group_reference_voices=group_reference_voices and emit_authored_windows)
+                        group_reference_voices=group_reference_voices and emit_authored_windows,
+                        protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows)
                 if candidate and emit_authored_windows:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)
                 if candidate:
                     # Insert windows and verified reference voices keep the authored clock.
                     exact_clock = any(s.get("authored_insert_windows") or s.get("confirmed_group_voice_slots")
+                                      or s.get("native_speech_clock_verified")
                                       for s in candidate["segments"])
                     if (preserve_spoken_output and not exact_clock and duration_mode != "自动时长"
                             and any(s.get("speaker_units") or s.get("text", "").strip()
@@ -179,7 +182,8 @@ class PPCSubmittedTakePlan:
                         segment["delivered_frames"]=segment["keep_count"]
                         if exact_clock:
                             segment["exact_group_delivery_clock"] = True
-                            if (segment["model_frames"] > segment["keep_count"]
+                            if ((segment["model_frames"] > segment["keep_count"]
+                                 or segment.get("native_speech_clock_verified"))
                                     and (segment.get("speaker_units") or segment.get("text", "").strip())):
                                 segment["protect_group_audio_crop"] = True
                         if (preserve_spoken_output and not exact_clock and duration_mode=="自动时长"

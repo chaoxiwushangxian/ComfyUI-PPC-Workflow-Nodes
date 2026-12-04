@@ -92,8 +92,39 @@ def verified_reference_voice_owners(env, segments, sound):
     return {slot: subject for subject, slot in owners.items()} if used == set(audio_slots) else {}
 
 
+def native_speech_fits_clock(plan, bounds):
+    """Use native dialogue budgeting before enabling exact-clock delivery."""
+    estimate = plan.get("duration_estimate") or {}
+    if estimate.get("budget_sufficient") is not True:
+        return False
+    entries = estimate.get("windows") or estimate.get("shots") or []
+    for segment, begin, end in zip(plan["segments"], bounds, bounds[1:]):
+        blocks = segment.get("source_blocks", [])
+        if not blocks:
+            continue
+        aligned = [entry for entry in entries if entry.get("shot") == segment["shot"]
+                   and entry.get("source_blocks") == blocks]
+        if len(aligned) != 1:
+            return False
+        rows = aligned[0].get("rows", [])
+        if [row.get("source_block") for row in rows] != blocks:
+            return False
+        last_end = 0
+        for row in rows:
+            start = row.get("start")
+            length = row.get("speech_seconds")
+            if (type(start) not in (int, float) or type(length) not in (int, float)
+                    or not math.isfinite(start) or not math.isfinite(length)
+                    or start < last_end or length <= 0):
+                return False
+            last_end = start + length
+            if last_end > (end - begin) / 24:
+                return False
+    return True
+
+
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
-                      group_reference_voices=False):
+                      group_reference_voices=False, protect_native_speech_clock=False):
     source=json.loads(env["parser_input"])["prompt"]
     if SAME.search(env["source"]): return None
     pictures=env["inventory"]["images"]
@@ -165,6 +196,10 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             return None
     elif any(u.get("voice") for u in units) or len({u.get("subject") for u in units}) > 1:
         return None
+    exact_native_speech = (
+        protect_native_speech_clock and bool(units) and not has_reference_voices
+        and native_speech_fits_clock(plan, bounds)
+    )
     if not all(bodies) or not set(map(int,PIC.findall(source)))<=set(pictures):
         return None
     for body,s in zip(bodies,seg):
@@ -209,6 +244,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 if dialogue.findall(underlay) != tags:
                     return None
                 bodies[index] = underlay.strip()
+    if protect_native_speech_clock and units and not (voice_owners or inserts or exact_native_speech):
+        return None
     if BOUNDARY.search("\n".join([header, *bodies, sound]) if inserts else source):
         return None
     if len(ends)>1 and CLOCK.search(header+sound):
@@ -272,6 +309,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         s["speaker_units"] = selected_units
         if voice_owners:
             s["confirmed_group_voice_slots"] = voice_slots
+        if exact_native_speech:
+            s["native_speech_clock_verified"] = True
         s["text"]="".join(b.get("text","") for b in seg[begin:end])
         s["grouped_source_provenance"]=[{k:seg[i][k] for k in ("shot","source_metadata","action_provenance")
                                          if k in seg[i]} for i in range(begin,end)]

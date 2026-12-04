@@ -46,6 +46,22 @@ def bind_grouped_lines(prompt, speaker_units, owners):
     return "".join(revised)
 
 
+def verified_role_voice_summary(line, preamble, expected_owners):
+    """Check repeated role-name declarations against unique subject definitions."""
+    clauses = line.strip().split(". ")
+    for clause in clauses:
+        assignment = re.fullmatch(r"<Audio (\d+)> is the ([\w-]+)'s (?:main )?voice timbre\.?",
+                                  clause, re.I)
+        if not assignment:
+            return False
+        role = re.escape(assignment[2])
+        pattern = rf"^<Subject (\d+)> is the (?:[\w-]+ ){{0,4}}{role}:"
+        subjects = re.findall(pattern, preamble, re.I | re.M)
+        if len(subjects) != 1 or expected_owners.get(subjects[0]) != int(assignment[1]):
+            return False
+    return True
+
+
 def grouped_voice_route(payload, segment, uploaded):
     slots = segment["confirmed_group_voice_slots"]
     units = segment.get("speaker_units", [])
@@ -63,6 +79,8 @@ def grouped_voice_route(payload, segment, uploaded):
         if not refs:
             continue
         owner = re.match(r"\s*-?\s*<Subject\s+(\d+)>", line, re.I)
+        if not owner and verified_role_voice_summary(line, preamble, expected_owners):
+            continue
         if not owner or refs != {expected_owners.get(owner[1])}:
             raise ValueError("grouped_reference_voice_mismatch")
         found.add(owner[1])

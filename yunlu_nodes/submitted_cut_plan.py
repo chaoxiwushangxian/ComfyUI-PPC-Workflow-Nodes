@@ -197,6 +197,20 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             return None
         total = bounds[-1]
     elif signed==len(marks):
+        starts = [int(m[2]) * 60 + float(m[3]) for m in marks]
+        final = seg[-1]
+        if duration_mode == "自动时长" and has_reference_voices and final.get("visual_only"):
+            if __package__ and "." in __package__:
+                from ..ppc_workflow_nodes.visual_shot_window import infer_visual_end
+            else:
+                from ppc_workflow_nodes.visual_shot_window import infer_visual_end
+            # Use the same original closing beat or summary that the native clock
+            # used for this silent hold. Model-grid padding is not its authored end.
+            final_body = SOUND.split(source[marks[-1].end():], maxsplit=1)[0]
+            end = infer_visual_end({"header": source[:marks[0].start()]}, {"body": final_body}, starts)
+            if (end is not None and end <= 120 and (end <= 60 or frames(end) <= total)
+                    and math.isclose(end - starts[-1], final["measured_seconds"])):
+                total = frames(end)
         bounds=[cue_frame(m[2],m[3]) for m in marks]+[total]
     elif signed==0:
         counts=[s["keep_count"] for s in seg]
@@ -424,6 +438,16 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                  "slot": inserts[i], "needs_labels": needs_labels(visual_text(source, seg[i]))}
                 for i in range(begin, end) if i in inserts
             ]
+        if voice_owners:
+            # Validate the final local-slot header before selecting the grouped route.
+            if __package__ and "." in __package__:
+                from ..ppc_workflow_nodes.audio_route import grouped_voice_route
+            else:
+                from ppc_workflow_nodes.audio_route import grouped_voice_route
+            try:
+                grouped_voice_route({"prompt": s["prompt"]}, s, env["inventory"]["audios"])
+            except ValueError:
+                return None
         output.append(s)
         begin=end
     return dict(plan,count=len(output),segments=output,output_frames=bounds[-1],actual_seconds=bounds[-1]/24)

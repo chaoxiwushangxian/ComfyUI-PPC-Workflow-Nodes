@@ -79,7 +79,7 @@ def public_input_hint(detail: str) -> str:
         return "台词可能延续到裁切点。请把切点放在台词说完后的停顿处。"
     if code == "grouped_speech_boundary_unverified":
         return "无法确认本段末句人声已结束，片段未交付。请保留任务号以便核查。"
-    if code == "grouped_delivery_frame_mismatch":
+    if code in {"grouped_delivery_frame_mismatch", "authored_visual_frame_mismatch"}:
         return "实际帧数与原定逐镜时窗不一致，片段未交付。请保留任务号以便核查。"
     if code == "grouped_reference_voice_mismatch":
         return "本段的台词与参考音频编号不一致。请核对每个说话人是否对应正确的上传音频。"

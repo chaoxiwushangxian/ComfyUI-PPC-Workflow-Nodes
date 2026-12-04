@@ -4,7 +4,7 @@ from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_duration_plan
 from ppc_workflow_nodes.minimum_delivery import PPCTerminalMinimumDelivery
-from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500044
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_414017, _fixed_500042, _fixed_500044
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan, stamp
 
 
@@ -25,6 +25,28 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_authored_hold_checks_decoded_and_merged_frame_counts(self):
+        segment = dict(segment_index=0, native_audio=True, model_frames=56, delivered_frames=48,
+                       source_blocks=[], original_slots=[3], text="", output_start=0)
+        plan = dict(count=1, mode="with_voice", max_seconds=20, segments=[segment])
+        for count in (47, 48, 49, 56):
+            with self.subTest(count=count):
+                measured = json.dumps([count, count / 24, 32000])
+                segment["authored_visual_delivery_frames"] = 48
+                record, _, failed = _fixed_414013(measured, json.dumps(segment))
+                self.assertEqual(failed, count != 48)
+                if failed:
+                    self.assertIn("authored_visual_frame_mismatch", record)
+                retained = dict(segment_index=0, output_start=0, source_blocks=[], original_slots=[3],
+                                text="", retained_count=count, decoded_count=count, keep_count=count, keep_start=0)
+                state = dict(paths=["output/selflift_auto_segment_hold.mp4"], records=[retained])
+                result, _, failed = _fixed_414017(json.dumps(state), json.dumps(plan))
+                self.assertEqual(failed, count != 48)
+                if failed:
+                    self.assertIn("authored_visual_frame_mismatch", result)
+                del segment["authored_visual_delivery_frames"]
+                self.assertEqual(_fixed_414013(measured, json.dumps(segment))[2], count == 56)
+
     def test_two_explicit_ranges_keep_clock_one_frame_past_twenty_seconds(self):
         actions = ["From 00:00.000 to 00:10.000, Show the table.",
                    "From 00:10.000 to 00:20.042, Show the window."]

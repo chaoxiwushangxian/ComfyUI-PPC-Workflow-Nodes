@@ -16,6 +16,7 @@ SAFE_REASONS = frozenset({
     "invalid_silent_hold", "invalid_source_schema", "invalid_authored_clock",
     "conflicting_beat_start", "empty_spoken_dialogue", "dialogue_split_changed_words",
     "grouped_delivery_frame_mismatch", "grouped_speech_boundary_unverified", "grouped_speech_near_cut",
+    "authored_visual_frame_mismatch",
     "grouped_reference_voice_mismatch",
 })
 SAFE_ERROR_TYPES = frozenset({

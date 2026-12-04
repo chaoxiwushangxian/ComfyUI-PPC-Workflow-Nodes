@@ -138,6 +138,8 @@ def _fixed_414017(input_text, input_json=""):
          scoped=scoped or (proof.get('previous_slots')==s['original_slots'] and state['ds_guard_verdicts_v1'][i] is True)
          assert r['text']==s['text'] and r['source_blocks']==s['source_blocks'] and (r['original_slots']==s['original_slots'] or scoped), 'S42_MERGE_PROVENANCE'
          assert r['retained_count']==r['decoded_count']==r['keep_count']>0 and r['keep_start']==0, 'S42_MERGE_NATIVE_FRAMES'
+         if 'authored_visual_delivery_frames' in s and r['retained_count'] != s['authored_visual_delivery_frames']:
+          raise ValueError("authored_visual_frame_mismatch")
          frames+=r['retained_count'];words+=r['text']
         assert (96 if p['mode']=='without_voice' else 1)<=frames<=p['max_seconds']*24 and words==''.join(s['text'] for s in p['segments']), 'S42_MERGE_LENGTH'
         result=dict(ok=True,output_frames=frames,duration_seconds=frames/24,records=state['records'],paths=state['paths'],text=words,native_audio=True)
@@ -208,6 +210,8 @@ def _fixed_414013(input_text, input_json="", raw_group_vad=""):
         n,seconds,sr=json.loads(input_text);s=json.loads(input_json)
         n=int(n);seconds=float(seconds);sr=int(sr)
         assert s.get('native_audio') and 0<=int(s['segment_index']), 'S42_NATIVE_SOURCE'
+        if 'authored_visual_delivery_frames' in s and n != s['authored_visual_delivery_frames']:
+            raise ValueError("authored_visual_frame_mismatch")
         assert n>0 and int(s.get('delivered_frames',s['model_frames']))-8<=n<=int(s.get('delivered_frames',s['model_frames']))+1, 'S42_DECODED_FRAME_COUNT'
         if s.get("exact_group_delivery_clock") and n != s["delivered_frames"]:
             raise ValueError("grouped_delivery_frame_mismatch")

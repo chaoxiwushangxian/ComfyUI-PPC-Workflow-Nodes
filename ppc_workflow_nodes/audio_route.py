@@ -14,10 +14,14 @@ import re
 from .serialize import pack_error, pack_success
 
 
-GROUPED_SPEAKER_LINE = re.compile(
+SPEAKER_PREFIX = (
     r"^[ \t]*<Subject (?P<subject>[1-9]\d*)>[ \t]*\(S(?P<alias>[1-9]\d*)\)"
-    r"[ \t]*(?:speaks?|says?)\b[^\r\n<>]*?:[ \t]*(?=<d>)",
-    re.IGNORECASE | re.MULTILINE,
+)
+SPEAKER_SUFFIX = r"\b[^\r\n<>]*?:[ \t]*(?=<d>)"
+GROUPED_SPEAKER_LINE = re.compile(SPEAKER_PREFIX + r"[ \t]*(?:speaks?|says?)" + SPEAKER_SUFFIX, re.I | re.M)
+AUTHORED_SPEAKER_LINE = re.compile(
+    SPEAKER_PREFIX + r"[ \t]*(?:speaks?|says?|murmurs? to (?:herself|himself|themselves))" + SPEAKER_SUFFIX,
+    re.I | re.M,
 )
 GROUPED_VOICE_CUE = "Use the vocal timbre of <Audio {voice}> only for this line by <Subject {subject}>."
 
@@ -87,7 +91,7 @@ def authored_single_voice(payload, segment, uploaded):
     prompt = payload["prompt"]
     if type(voice) is not int or voice not in uploaded or prompt.count("<d>") != 1 or prompt.count("</d>") != 1:
         return None
-    matches = list(GROUPED_SPEAKER_LINE.finditer(prompt))
+    matches = list(AUTHORED_SPEAKER_LINE.finditer(prompt))
     if len(matches) != 1 or matches[0]["subject"] != owner or matches[0]["alias"] != owner:
         return None
     tag = f"<Audio {voice}>"
@@ -97,9 +101,16 @@ def authored_single_voice(payload, segment, uploaded):
     if refs != [tag]:
         return None
     definitions, sep, _ = prompt.partition("summary:")
-    if not sep or not re.search(r"^<Subject " + re.escape(owner) +
-            r">[^\r\n]*\bstable voice identity is referenced by " + re.escape(tag) +
-            r"\.[ \t]*$", definitions, re.M):
+    owner_lines = [line for line in definitions.splitlines() if line.startswith(f"<Subject {owner}>")]
+    if not sep:
+        return None
+    # Some authored definitions end with a separate picture-ownership sentence.
+    # Match the complete affirmative voice sentence before that visual clause.
+    assignment = (r"(?:\bstable voice identity is referenced by " + re.escape(tag) + r"\.[ \t]*$"
+                  r"|\.[ \t]+(?:Her|His|Their) voice identity is referenced by " + re.escape(tag)
+                  + r"\.(?:[ \t]*$|[ \t]+<Picture \d+> is (?:her|his|their) identity and "
+                    r"(?:wardrobe|costume) reference\.[ \t]*$))")
+    if not any(re.search(assignment, line) for line in owner_lines):
         return None
     return dict(prompt=prompt.replace(tag, "<Audio 1>", 1), voice=voice, speaker=owner)
 

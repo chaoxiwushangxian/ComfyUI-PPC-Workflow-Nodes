@@ -73,7 +73,38 @@ def grouped_voice_route(payload, segment, uploaded):
     return payload
 
 
-def route_single_speaker(input_text, input_json=""):
+def authored_single_voice(payload, segment, uploaded):
+    """Compact an unambiguous single-line native shot, including offscreen speech."""
+    if not segment.get("native_audio") or any(segment.get(key) for key in (
+            "raw_passthrough", "visual_only", "guide_enabled", "continuation", "internal_split_origin")):
+        return None
+    units = segment.get("speaker_units", [])
+    if len(units) != 1 or units[0].get("participants") or len(uploaded) < 2:
+        return None
+    unit = units[0]
+    voice = unit.get("voice")
+    owner = str(unit.get("subject"))
+    prompt = payload["prompt"]
+    if type(voice) is not int or voice not in uploaded or prompt.count("<d>") != 1 or prompt.count("</d>") != 1:
+        return None
+    matches = list(GROUPED_SPEAKER_LINE.finditer(prompt))
+    if len(matches) != 1 or matches[0]["subject"] != owner or matches[0]["alias"] != owner:
+        return None
+    tag = f"<Audio {voice}>"
+    # Every audio tag must belong to the one explicit voice definition.
+    # Any other use (including audio inside dialogue) keeps the existing route.
+    refs = re.findall(r"<Audio\s+\d+>", prompt, re.I)
+    if refs != [tag]:
+        return None
+    definitions, sep, _ = prompt.partition("summary:")
+    if not sep or not re.search(r"^<Subject " + re.escape(owner) +
+            r">[^\r\n]*\bstable voice identity is referenced by " + re.escape(tag) +
+            r"\.[ \t]*$", definitions, re.M):
+        return None
+    return dict(prompt=prompt.replace(tag, "<Audio 1>", 1), voice=voice, speaker=owner)
+
+
+def route_single_speaker(input_text, input_json="", isolate_authored_voice=False):
     result = ""
     try:
         result=json.loads(input_text)
@@ -154,6 +185,10 @@ def route_single_speaker(input_text, input_json=""):
             routed,reason=route_single_speaker_audio(result,route_context)
         except Exception:
             routed,reason=None,'fail_closed_original_route'
+        if routed is None and isolate_authored_voice:
+            routed = authored_single_voice(result, segment, uploaded_audio_slots)
+            if routed is not None:
+                reason = "single_authored_voice_definition"
         if routed is not None:
             result['prompt']=routed['prompt']
             result['route_audio_slot_1']=routed['voice']
@@ -174,7 +209,8 @@ class PPCFixed7801602:
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True}),
-            }
+            },
+            "optional": {"isolate_authored_voice": ("BOOLEAN", {"default": False})},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
@@ -183,5 +219,5 @@ class PPCFixed7801602:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Route one dense reference voice onto Audio 1 without rewriting <d> lines."
 
-    def run(self, input_text, input_json):
-        return route_single_speaker(input_text, input_json)
+    def run(self, input_text, input_json, isolate_authored_voice=False):
+        return route_single_speaker(input_text, input_json, isolate_authored_voice)

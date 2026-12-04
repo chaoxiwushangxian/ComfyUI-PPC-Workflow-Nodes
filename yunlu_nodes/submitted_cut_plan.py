@@ -43,7 +43,7 @@ def natural_blocks(bounds):
     result=best(0)
     return result[2] if result else ()
 
-def verified_reference_voice_slots(env, segments, sound):
+def verified_reference_voice_owners(env, segments, sound):
     """Prove that grouping retains the parser's exact utterance and upload ownership."""
     if __package__ and "." in __package__:
         from ..ppc_workflow_nodes.parser import build_parser_result
@@ -52,11 +52,11 @@ def verified_reference_voice_slots(env, segments, sound):
 
     audio_slots = env["inventory"]["audios"]
     if audio_slots != list(range(1, len(audio_slots) + 1)):
-        return []
+        return {}
     parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
     if (parsed["mode"] != "with_voice" or len(parsed["shots"]) != len(segments)
             or AUDIO.search(sound)):
-        return []
+        return {}
     owners = {}
     for subject, definitions in parsed["subject_defs"].items():
         for definition in definitions:
@@ -66,19 +66,19 @@ def verified_reference_voice_slots(env, segments, sound):
             if (len(refs) != 1 or not VOICE_ROLE.search(definition)
                     or NEGATED_VOICE.search(definition)
                     or not refs <= set(audio_slots)):
-                return []
+                return {}
             slot, = refs
             if owners.setdefault(subject, slot) != slot:
-                return []
+                return {}
     if sorted(owners.values()) != audio_slots:
-        return []
+        return {}
     used = set()
     for shot, segment in zip(parsed["shots"], segments):
         if not segment.get("native_audio") or segment.get("audio_context"):
-            return []
+            return {}
         units = segment.get("speaker_units", [])
         if len(units) != len(shot["parts"]):
-            return []
+            return {}
         for row, unit in zip(shot["parts"], units):
             label = SPOKEN_BY.search(row["action"])
             subject, voice = str(row["subject"]), row["voice"]
@@ -87,9 +87,9 @@ def verified_reference_voice_slots(env, segments, sound):
                     or set(map(int, AUDIO.findall(row["action"]))) - {voice}
                     or [unit.get(k) for k in ("source_block", "subject", "voice")]
                     != [row["source_block"], subject, voice]):
-                return []
+                return {}
             used.add(voice)
-    return audio_slots if used == set(audio_slots) else []
+    return {slot: subject for subject, slot in owners.items()} if used == set(audio_slots) else {}
 
 
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
@@ -138,7 +138,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     if bounds[0]!=0 or any(a>=b for a,b in zip(bounds,bounds[1:])):
         return None
     ends=natural_blocks(bounds)
-    if not ends or len(ends)>=len(seg):
+    if not ends or (not has_reference_voices and len(ends) >= len(seg)):
         return None
     footer=SOUND.search(source,marks[-1].end())
     if not footer:
@@ -151,21 +151,17 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     dialogue=re.compile(r"(<d>.*?</d>)",re.I|re.S)
     if any(len(dialogue.findall(b)) != len(s.get("source_blocks", [])) for b, s in zip(bodies, seg)):
         return None
-    voice_slots = []
+    voice_owners = {}
     if has_reference_voices:
-        # This branch keeps all assigned references in one H3 call. Mixed groups
-        # also need verified audio-slot narrowing before they can use it.
-        if len(ends) != 1:
-            return None
         if any(not 0 < s["measured_seconds"] <= (right - left) / 24
                or not math.isfinite(s["measured_seconds"])
                for left, right, s in zip(bounds, bounds[1:], seg)):
             return None
         try:
-            voice_slots = verified_reference_voice_slots(env, seg, sound)
+            voice_owners = verified_reference_voice_owners(env, seg, sound)
         except AssertionError:
             return None
-        if not voice_slots:
+        if not voice_owners:
             return None
     elif any(u.get("voice") for u in units) or len({u.get("subject") for u in units}) > 1:
         return None
@@ -231,7 +227,27 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
                          for k,piece in enumerate(dialogue.split(bodies[i])))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")
-        text=header+"\n".join(lines)+"\n"+sound
+        selected_units = [unit for shot in seg[begin:end] for unit in shot.get("speaker_units", [])]
+        take_header = header
+        take_body = "\n".join(lines) + "\n" + sound
+        if voice_owners:
+            voice_slots = sorted({u["voice"] for u in selected_units})
+            by_slot = {slot: local for local, slot in enumerate(voice_slots, 1)}
+            if set(map(int, AUDIO.findall(dialogue.sub("", take_body)))) - set(by_slot):
+                return None
+
+            def local_audio(match):
+                slot = int(match[1])
+                if slot in by_slot:
+                    return f"<Audio {by_slot[slot]}>"
+                return f"the voice of <Subject {voice_owners[slot]}> (no reference supplied for this segment)"
+
+            take_header = AUDIO.sub(local_audio, take_header)
+            chunks = dialogue.split(take_body)
+            for index in range(0, len(chunks), 2):
+                chunks[index] = AUDIO.sub(local_audio, chunks[index])
+            take_body = "".join(chunks)
+        text=take_header+take_body
         used=set(map(int,PIC.findall(text)))
         slots=[x for x in pictures if x in used]
         if not slots: return None
@@ -253,8 +269,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 "selected_slots": list(slots),
             }
         s["source_blocks"]=[v for b in seg[begin:end] for v in b.get("source_blocks",[])]
-        s["speaker_units"]=[v for b in seg[begin:end] for v in b.get("speaker_units",[])]
-        if voice_slots:
+        s["speaker_units"] = selected_units
+        if voice_owners:
             s["confirmed_group_voice_slots"] = voice_slots
         s["text"]="".join(b.get("text","") for b in seg[begin:end])
         s["grouped_source_provenance"]=[{k:seg[i][k] for k in ("shot","source_metadata","action_provenance")

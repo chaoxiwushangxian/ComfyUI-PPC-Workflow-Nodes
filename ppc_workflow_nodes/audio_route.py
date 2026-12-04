@@ -14,6 +14,34 @@ import re
 from .serialize import pack_error, pack_success
 
 
+def grouped_voice_route(payload, segment, uploaded):
+    slots = segment["confirmed_group_voice_slots"]
+    units = segment.get("speaker_units", [])
+    prompt = re.sub(r"<d>.*?</d>", "", payload["prompt"], flags=re.I | re.S)
+    if (not isinstance(slots, list) or any(type(slot) is not int for slot in slots)
+            or slots != sorted({unit["voice"] for unit in units})
+            or not set(slots) <= set(uploaded)
+            or set(map(int, re.findall(r"<Audio\s+(\d+)>", prompt, re.I))) != set(range(1, len(slots) + 1))):
+        raise ValueError("grouped_reference_voice_mismatch")
+    expected_owners = {str(unit["subject"]): slots.index(unit["voice"]) + 1 for unit in units}
+    preamble = prompt.partition("detailed_description:")[0]
+    found = set()
+    for line in preamble.splitlines():
+        refs = set(map(int, re.findall(r"<Audio\s+(\d+)>", line, re.I)))
+        if not refs:
+            continue
+        owner = re.match(r"\s*-?\s*<Subject\s+(\d+)>", line, re.I)
+        if not owner or refs != {expected_owners.get(owner[1])}:
+            raise ValueError("grouped_reference_voice_mismatch")
+        found.add(owner[1])
+    if found != set(expected_owners):
+        raise ValueError("grouped_reference_voice_mismatch")
+    for index in (1, 2, 3):
+        payload[f"route_audio_slot_{index}"] = slots[index - 1] if index <= len(slots) else 0
+    payload["reference_audio_route_v1"] = {"applied": True, "reason": "verified_grouped_voice_slots"}
+    return payload
+
+
 def route_single_speaker(input_text, input_json=""):
     result = ""
     try:
@@ -23,6 +51,9 @@ def route_single_speaker(input_text, input_json=""):
         if (not isinstance(uploaded_audio_slots,list) or
             any(not isinstance(slot,int) or isinstance(slot,bool) or slot not in (1,2,3) for slot in uploaded_audio_slots)):
             raise ValueError('invalid_audio_inventory')
+        segment = route_context.get("segment", {})
+        if "confirmed_group_voice_slots" in segment:
+            return pack_success(grouped_voice_route(result, segment, uploaded_audio_slots))
         for slot in (1,2,3):
             result['route_audio_slot_'+str(slot)]=slot if slot in uploaded_audio_slots else 0
         def route_single_speaker_audio(payload,context):

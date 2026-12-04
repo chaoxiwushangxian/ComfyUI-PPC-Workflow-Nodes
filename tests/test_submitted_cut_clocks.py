@@ -14,6 +14,24 @@ from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 from yunlu_nodes.submitted_cut_plan import CLOCK, authored_cut_plan, natural_blocks
 
 
+def compile_reference_speech(source, seconds, line_seconds):
+    env = build_adapter_result(
+        source, "false,false,true,true,true,true,true,true,true|false,false,true|true,true,true|" + str(seconds))
+    parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
+    temporal, _, failed = _fixed_500043(json.dumps(parsed))
+    assert not failed, temporal
+    parsed = json.loads(temporal)
+    measured = {"measured_windows": [
+        {"shot": i, "source_blocks": [i], "seconds": span} for i, span in enumerate(line_seconds)
+    ]}
+    native = build_duration_plan(json.dumps(parsed), json.dumps(measured))
+    for runner in (_fixed_500042, _fixed_500044):
+        output, _, failed = runner(json.dumps(native), json.dumps(parsed))
+        assert not failed, output
+        native = json.loads(output)
+    return native, env
+
+
 class CutClock(unittest.TestCase):
     def test_reference_voice_group_keeps_physical_audio_slots_and_authored_dialogue(self):
         source = """subject_definitions:
@@ -33,21 +51,7 @@ Retain the ambient sound of the room.
 non_diegetic_music:
 None.
 """
-        env = build_adapter_result(
-            source, "false,false,true,true,true,true,true,true,true|false,false,true|true,true,true|20")
-        parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
-        temporal, _, failed = _fixed_500043(json.dumps(parsed))
-        self.assertFalse(failed, temporal)
-        parsed = json.loads(temporal)
-        measured = {"measured_windows": [
-            {"shot": 0, "source_blocks": [0], "seconds": 4},
-            {"shot": 1, "source_blocks": [1], "seconds": 5},
-        ]}
-        native = build_duration_plan(json.dumps(parsed), json.dumps(measured))
-        for runner in (_fixed_500042, _fixed_500044):
-            output, _, failed = runner(json.dumps(native), json.dumps(parsed))
-            self.assertFalse(failed, output)
-            native = json.loads(output)
+        native, env = compile_reference_speech(source, 20, (4, 5))
 
         node = PPCSubmittedTakePlan()
         opts = dict(enabled=True, group_authored_cuts=True, duration_mode="自定义时长",
@@ -71,6 +75,12 @@ None.
         physical = json.loads(routed)
         self.assertEqual([physical[f"route_audio_slot_{i}"] for i in (1, 2, 3)], [1, 2, 0])
         self.assertEqual(physical["prompt"], group["prompt"])
+        crossed = group["prompt"].replace("<Audio 1>", "<temporary>").replace(
+            "<Audio 2>", "<Audio 1>").replace("<temporary>", "<Audio 2>")
+        crossed_error, _, failed = route_single_speaker(
+            json.dumps({"prompt": crossed}), json.dumps({"segment": group, "env": env}))
+        self.assertTrue(failed)
+        self.assertIn("grouped_reference_voice_mismatch", crossed_error)
         invalid = deepcopy(native)
         invalid["segments"][1]["speaker_units"][0]["voice"] = 1
         wrong_voice = json.dumps(invalid)
@@ -79,6 +89,48 @@ None.
         self.assertEqual(node.apply(payload, json.dumps(compressed), **opts), (payload, False))
         oversized = dict(env, selected_seconds=20.05)
         self.assertEqual(node.apply(payload, json.dumps(oversized), **opts), (payload, False))
+
+    def test_long_group_remaps_reference_two_to_local_one_only_in_its_take(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] At 00:00.000,
+<Subject 2> (S2) says: <d>[English]Would you like tea?</d>
+[Shot 2] At 00:06.000,
+<Subject 2> (S2) says: <d>[English]There's a pot on the table.</d>
+[Shot 3] At 00:12.000,
+<Subject 1> (S1) says: <d>[English]Yes, please.</d>
+[Shot 4] At 00:18.000,
+<Subject 1> (S1) says: <d>[English]Thank you.</d>
+overall_soundscape:
+Retain quiet room ambience.
+"""
+        native, env = compile_reference_speech(source, 24, (4, 4, 4, 4))
+        node = PPCSubmittedTakePlan()
+        packed, active = node.apply(json.dumps(native), json.dumps(env), enabled=True,
+                                    group_authored_cuts=True, duration_mode="自定义时长",
+                                    emit_authored_windows=True, preserve_spoken_output=True,
+                                    group_reference_voices=True)
+        self.assertTrue(active)
+        groups = json.loads(packed)["segments"]
+        self.assertEqual([(s["output_start"], s["delivered_frames"], s["local_cut_frames"]) for s in groups],
+                         [(0, 288, [0, 144]), (288, 288, [0, 144])])
+        for group, original_slot in zip(groups, (2, 1)):
+            self.assertEqual(group["confirmed_group_voice_slots"], [original_slot])
+            self.assertEqual([unit["voice"] for unit in group["speaker_units"]], [original_slot] * 2)
+            self.assertIn("The voice timbre is from <Audio 1>.", group["prompt"])
+            self.assertNotIn("<Audio 2>", group["prompt"])
+            source_context = json.dumps({"segment": group, "env": env})
+            routed, _, failed = route_single_speaker(json.dumps({"prompt": group["prompt"]}), source_context)
+            self.assertFalse(failed, routed)
+            physical = json.loads(routed)
+            self.assertEqual([physical[f"route_audio_slot_{i}"] for i in (1, 2, 3)], [original_slot, 0, 0])
+            broken = group["prompt"].replace("<Audio 1>", "<Audio 2>")
+            error, _, failed = route_single_speaker(json.dumps({"prompt": broken}), source_context)
+            self.assertTrue(failed)
+            with self.assertRaisesRegex(ValueError, "台词与参考音频编号不一致"):
+                PPCRequireRunnerSuccess().run(error, failed, "7801602")
 
     def test_long_original_insert_is_planned_as_a_picture_window_with_voice(self):
         bodies = [

@@ -392,7 +392,33 @@ Retain quiet room ambience.
         self.assertEqual(node.apply(*args, True, False, "自定义时长"),
                          node.apply(*args, True, True, "自定义时长"))
 
+    def test_authored_continuous_dialogue_keeps_both_shots_inside_one_render(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] At 00:00.000,
+<Subject 1> (S1) says: <d>[Chinese]欢迎光临。</d>
+[Shot 2] At 00:10.000,
+<Subject 2> (S2) says: <d>[Chinese]白酒有四种香型，一两、二两都能现打，<scenetrans></d>
+[Shot 3] At 00:12.000,
+<Subject 2> (S2) says: <d>[Chinese]<scenetrans>不用整瓶开，想喝多少打多少。</d>
+overall_soundscape:
+Retain the ambient sound.
+"""
+        native, env = compile_reference_speech(source, 24, (3, 1, 3))
+        cut_plan = authored_cut_plan(native, env, "自定义时长", group_reference_voices=True)
+        self.assertIsNotNone(cut_plan)
+        first, second = cut_plan["segments"]
+        self.assertEqual((first["keep_count"], second["keep_count"]), (240, 336))
+        self.assertEqual(second["local_cut_frames"], [0, 48])
+        self.assertIn("都能现打，<scenetrans></d>", second["prompt"])
+        self.assertIn("<scenetrans>不用整瓶开", second["prompt"])
+
     def test_late_infeasible_cut_and_twenty_second_boundary(self):
         self.assertEqual(natural_blocks([0,100,480]),(2,))
         self.assertFalse(natural_blocks([0,45,481]))
         self.assertEqual(natural_blocks([0,240,481]),(1,2))
+        self.assertEqual(natural_blocks([0,240,288,576]),(2,3))
+        self.assertEqual(natural_blocks([0,240,288,576], {2}),(1,3))
+        self.assertFalse(natural_blocks([0,240,481], {1}))

@@ -18,6 +18,10 @@ SPOKEN_BY = re.compile(
 )
 VOICE_ROLE = re.compile(r"\b(?:voice|vocal|timbre)\b|声音|音色", re.I)
 NEGATED_VOICE = re.compile(r"\b(?:not|never|exclude|unassigned)\b|禁止|不使用", re.I)
+DIALOGUE = re.compile(r"(<d>.*?</d>)", re.I | re.S)
+SCENE_TRANSITION = r"<(?:scenetrans|\|scenetrans\|)>"
+CONTINUED_LINE = re.compile(r"<d>\s*(?:\[[^\]\n<>]+\]\s*)?" + SCENE_TRANSITION, re.I)
+CONTINUING_LINE = re.compile(SCENE_TRANSITION + r"\s*</d>\Z", re.I)
 
 def frames(seconds):
     return int((Decimal(str(seconds))*24).to_integral_value(rounding=ROUND_HALF_UP))
@@ -25,8 +29,8 @@ def frames(seconds):
 def cue_frame(minute,second):
     return frames(Decimal(minute)*60+Decimal(second))
 
-def natural_blocks(bounds):
-    """Minimize renders first, then balance their lengths around the preferred 17 s."""
+def natural_blocks(bounds, blocked_boundaries=()):
+    """Minimize renders using eligible cuts, then balance around the preferred 17 s."""
     last=len(bounds)-1
     @lru_cache(None)
     def best(i):
@@ -35,7 +39,7 @@ def natural_blocks(bounds):
         for j in range(i+1,last+1):
             count=bounds[j]-bounds[i]
             if count>480: break
-            if bounds[-1]>480 and count<240: continue
+            if j in blocked_boundaries or (bounds[-1]>480 and count<240): continue
             tail=best(j)
             if tail:
                 candidates.append((tail[0]+1,tail[1]+(count-408)**2,(j,)+tail[2]))
@@ -168,9 +172,6 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         return None
     if bounds[0]!=0 or any(a>=b for a,b in zip(bounds,bounds[1:])):
         return None
-    ends=natural_blocks(bounds)
-    if not ends or (not has_reference_voices and len(ends) >= len(seg)):
-        return None
     footer=SOUND.search(source,marks[-1].end())
     if not footer:
         return None
@@ -179,8 +180,17 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     bodies=[source[m.end():marks[i+1].start() if i+1<len(marks) else footer.start()].strip()
             for i,m in enumerate(marks)]
     units=[u for s in seg for u in s.get("speaker_units",[])]
-    dialogue=re.compile(r"(<d>.*?</d>)",re.I|re.S)
-    if any(len(dialogue.findall(b)) != len(s.get("source_blocks", [])) for b, s in zip(bodies, seg)):
+    lines = [DIALOGUE.findall(body) for body in bodies]
+    if any(len(turns) != len(s.get("source_blocks", [])) for turns, s in zip(lines, seg)):
+        return None
+    # A scene transition remains a visual cut, but may carry an unfinished line.
+    # Keep both sides in the same model invocation when either side marks the carry.
+    blocked = {
+        index for index, (before, after) in enumerate(zip(lines, lines[1:]), 1)
+        if (before and CONTINUING_LINE.search(before[-1])) or (after and CONTINUED_LINE.match(after[0]))
+    }
+    ends = natural_blocks(bounds, blocked)
+    if not ends or (not has_reference_voices and len(ends) >= len(seg)):
         return None
     voice_owners = {}
     if has_reference_voices:
@@ -240,8 +250,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 ending = SOUND.search(underlay)
                 if ending:
                     underlay = underlay[:ending.start()]
-                tags = dialogue.findall(bodies[index])
-                if dialogue.findall(underlay) != tags:
+                tags = DIALOGUE.findall(bodies[index])
+                if DIALOGUE.findall(underlay) != tags:
                     return None
                 bodies[index] = underlay.strip()
     if protect_native_speech_clock and units and not (voice_owners or inserts or exact_native_speech):
@@ -262,7 +272,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                     raise ValueError("out-of-shot action clock")
                 return stamp(t-start)
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
-                         for k,piece in enumerate(dialogue.split(bodies[i])))
+                         for k,piece in enumerate(DIALOGUE.split(bodies[i])))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")
         selected_units = [unit for shot in seg[begin:end] for unit in shot.get("speaker_units", [])]
         take_header = header
@@ -270,7 +280,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         if voice_owners:
             voice_slots = sorted({u["voice"] for u in selected_units})
             by_slot = {slot: local for local, slot in enumerate(voice_slots, 1)}
-            if set(map(int, AUDIO.findall(dialogue.sub("", take_body)))) - set(by_slot):
+            if set(map(int, AUDIO.findall(DIALOGUE.sub("", take_body)))) - set(by_slot):
                 return None
 
             def local_audio(match):
@@ -280,7 +290,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 return f"the voice of <Subject {voice_owners[slot]}> (no reference supplied for this segment)"
 
             take_header = AUDIO.sub(local_audio, take_header)
-            chunks = dialogue.split(take_body)
+            chunks = DIALOGUE.split(take_body)
             for index in range(0, len(chunks), 2):
                 chunks[index] = AUDIO.sub(local_audio, chunks[index])
             take_body = "".join(chunks)
@@ -289,7 +299,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         slots=[x for x in pictures if x in used]
         if not slots: return None
         text="".join(piece if k%2 else PIC.sub(lambda m:f"<Picture {slots.index(int(m[1]))+1}>",piece)
-                     for k,piece in enumerate(dialogue.split(text)))
+                     for k,piece in enumerate(DIALOGUE.split(text)))
         padded=slots+[0]*(9-len(slots))
         count=stop-start
         s=deepcopy(seg[begin])

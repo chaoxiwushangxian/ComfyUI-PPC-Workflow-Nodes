@@ -47,6 +47,7 @@ def _holds(text: str, *, visual_only: bool = False) -> float:
 
 def build_pause_policy(raw: str):
     plan = json_loads(raw)
+    untimed_shots = []
 
     def apply_policy(parsed):
         if parsed["mode"] != "with_voice":
@@ -65,7 +66,8 @@ def build_pause_policy(raw: str):
                         shot["authored_end"] = inferred_end
                         seconds = inferred_end - start
                 if not math.isfinite(seconds) or not 0 < seconds <= 120:
-                    raise AssertionError(f"silent_hold_without_duration: shot={index + 1}")
+                    untimed_shots.append(str(index + 1))
+                    continue
                 shot["hold_seconds"] = seconds
             else:
                 for row in shot["parts"]:
@@ -79,7 +81,15 @@ def build_pause_policy(raw: str):
                 parsed["rows"][shot["source_blocks"][-1]]["pause_after"] = tail
         return parsed
 
-    return apply_policy(plan)
+    try:
+        apply_policy(plan)
+    except AssertionError:
+        if not untimed_shots:
+            raise
+        # Report the first input error even when a later pause is malformed.
+    if untimed_shots:
+        raise AssertionError("silent_hold_without_duration: shot=" + ",".join(untimed_shots))
+    return plan
 
 
 def json_loads(raw: str):

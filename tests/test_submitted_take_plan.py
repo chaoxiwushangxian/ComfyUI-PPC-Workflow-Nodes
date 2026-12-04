@@ -96,6 +96,28 @@ class RuntimeCases(unittest.TestCase):
         self.assertEqual(grouped["count"], 1)
         self.assertEqual(grouped["segments"][0]["keep_count"], plan["output_frames"])
 
+    def test_automatic_continuous_take_uses_delivery_clock_not_custom_widget(self):
+        plan, envelope = request(7, ["A flower opens.", "A bee lands."], 20, "Garden")
+        # Set the conformed delivery clock independently of the native sample grid.
+        last = plan["segments"][-1]
+        last["keep_count"] = 480 - last["output_start"]
+        plan["output_frames"] = 480
+        native = json.dumps(plan)
+        request_with_old_custom_value = json.dumps(dict(envelope, selected_seconds=30))
+        node = PPCSubmittedTakePlan()
+        grouped, active = node.apply(native, request_with_old_custom_value, True, True, "自动时长")
+        self.assertTrue(active)
+        only_take, = json.loads(grouped)["segments"]
+        self.assertEqual(only_take["keep_count"], 480)
+        self.assertEqual(node.apply(native, request_with_old_custom_value, True, True, "自定义时长"),
+                         (native, False))
+
+        last["keep_count"] += 1
+        plan["output_frames"] += 1
+        native = json.dumps(plan)
+        inherited_widget = json.dumps(dict(envelope, selected_seconds=5))
+        self.assertEqual(node.apply(native, inherited_widget, True, True, "自动时长"), (native, False))
+
     def test_continuous_shot_wording_keeps_one_take_contract(self):
         for wording in ("one continuous shot", "a single uninterrupted shot", "一镜到底"):
             plan,env=request(4,["A leaf falls.","The camera follows it."],26,"Garden",wording)

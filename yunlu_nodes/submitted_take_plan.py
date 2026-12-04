@@ -28,7 +28,7 @@ def stamp(frames):
     return f"{ms//60000:02}:{ms%60000//1000:02}.{ms%1000:03}"
 
 
-def grouped_plan(plan, envelope):
+def grouped_plan(plan, envelope, duration_mode):
     inventory=envelope["inventory"]
     source=envelope["source"]
     if (plan.get("schema")!="rh-native-plan-v1" or plan.get("mode")!="without_voice"
@@ -80,16 +80,19 @@ def grouped_plan(plan, envelope):
         if marks[i][2] and abs((int(marks[i][2])*60+float(marks[i][3]))*24-starts[-1])>1:
             return
         starts.append(starts[-1]+s["keep_count"])
-    requested=envelope.get("selected_seconds")
-    if type(requested) not in (int,float) or requested<=0 or (requested<=20)!=(starts[-1]<=480):
-        return
     if starts[-1]!=plan.get("output_frames"):
         return
     # A continuous take can be consolidated into one render. This graph does
     # not carry a generated frame between groups, so keep the native plan if
     # consolidation would introduce a new independent render boundary.
-    if starts[-1] > 480 or requested > 20:
+    if starts[-1] > 480:
         return
+    # In automatic mode the duration widget may still hold the last custom
+    # value. Only the compiled delivery duration controls the sampling limit.
+    if duration_mode != "自动时长":
+        requested = envelope.get("selected_seconds")
+        if type(requested) not in (int, float) or not 0 < requested <= 20:
+            return
     ends=(len(seg),)
     footer=SOUND.search(source,marks[-1].end())
     boundary=footer.start() if footer else len(source)
@@ -154,7 +157,7 @@ class PPCSubmittedTakePlan:
                         and 0 < unclamped_custom_seconds < 5
                         and request.get("selected_seconds") == 5):
                     request["selected_seconds"] = unclamped_custom_seconds
-                candidate=grouped_plan(plan,request)
+                candidate=grouped_plan(plan,request,duration_mode)
                 if candidate is None and group_authored_cuts:
                     from .submitted_cut_plan import authored_cut_plan
                     candidate=authored_cut_plan(

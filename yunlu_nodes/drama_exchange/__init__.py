@@ -17,3 +17,7 @@ NODE_CLASS_MAPPINGS["PPCNativeTailAllocation"] = PPCNativeTailAllocation
 
 from .asr_dispute_node import PPCSingleCharacterASRReview
 NODE_CLASS_MAPPINGS["PPCSingleCharacterASRReview"] = PPCSingleCharacterASRReview
+
+from .verified_speech_window import PPCSpeechBoundaryProposal, PPCVerifySpeechBoundary
+NODE_CLASS_MAPPINGS["PPCSpeechBoundaryProposal"] = PPCSpeechBoundaryProposal
+NODE_CLASS_MAPPINGS["PPCVerifySpeechBoundary"] = PPCVerifySpeechBoundary

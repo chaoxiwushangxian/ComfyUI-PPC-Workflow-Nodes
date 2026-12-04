@@ -1467,6 +1467,7 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
         present=p['inventory']['images']
         roles={}
         speakers={r['subject'] for r in p['rows']}
+        speakers.update(person['subject'] for row in p['rows'] for person in row.get('participants', []))
         for sid,lines in p['subject_defs'].items():
             description=' '.join(lines)
             person=re.search(r'\b(?:person|woman|man|girl|boy|character|face|identity|speaker|actor)\b|人物|女性|男性|女人|男人|角色|人脸|面部|五官',description,re.I)
@@ -1508,6 +1509,10 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
             s['identity_subjects']=people;s['declared_subjects']=subjects
             s['subject_roles']={sid:roles.get(sid,'reference') for sid in subjects}
             s['speaker_units']=[dict(source_block=i,subject=p['rows'][i]['subject'],voice=p['rows'][i]['voice']) for i in s['source_blocks']]
+            for unit in s['speaker_units']:
+                row = p['rows'][unit['source_block']]
+                if 'participants' in row:
+                    unit['participants'] = row['participants']
         result=plan
         return pack_success(result)
     except UnboundLocalError as exc:

@@ -94,6 +94,7 @@ def route_single_speaker(input_text, input_json=""):
             if not segment.get('native_audio') or any(segment.get(k) for k in ['raw_passthrough','visual_only','guide_enabled','continuation','internal_split_origin','voice_visual_scope']):return None,'different_or_offscreen_route'
             units=segment.get('speaker_units') or []
             if not units:return None,'no_speaker_units'
+            if any(u.get('participants') for u in units):return None,'joint_utterance'
             voices=sorted({int(u['voice']) for u in units})
             speakers=sorted({str(u['subject']) for u in units})
             if len(voices)!=1 or len(speakers)!=1:return None,'multiple_voices_in_segment'

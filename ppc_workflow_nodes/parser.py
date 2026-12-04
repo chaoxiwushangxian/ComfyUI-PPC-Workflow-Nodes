@@ -72,6 +72,26 @@ def _blank_dialogue(match: re.Match) -> str:
     return " " * len(match[0])
 
 
+_JOINT_LABEL = re.compile(
+    r"^[ \t]*(?P<subjects><Subject\s+\d+>(?:\s*(?:,|and|&)\s*<Subject\s+\d+>)+)"
+    r"[ \t]*\((?P<aliases>S\d+(?:\s*[,、&]\s*S\d+)+)\)[ \t]*"
+    r"(?:shout|say|speak|call|sing)(?:\s+(?:together|in unison))\b[^\n<>]*[:：]\s*\Z",
+    re.I | re.M,
+)
+_EXCLUDED_VOICE = re.compile(r"\b(?:not|never)\s+referenced\s+(?:to|by)\s*<Audio\s+(\d+)>", re.I)
+
+
+def joint_participants(action, voices, subject_defs):
+    label = _JOINT_LABEL.search(action)
+    if not label:
+        return []
+    subjects = re.findall(r"<Subject\s+(\d+)>", label["subjects"], re.I)
+    aliases = re.findall(r"S(\d+)", label["aliases"], re.I)
+    if subjects != aliases or len(set(subjects)) != len(subjects) or not set(subjects) <= subject_defs.keys():
+        raise ValueError("ambiguous_voice_ownership")
+    return [{"subject": subject, "voice": voices.get(subject)} for subject in subjects]
+
+
 def build_parser_result(input_text: str, scene_scope_contract=False):
     parsed = json.loads(input_text)
     source = parsed.get("prompt", "")
@@ -99,13 +119,16 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
     subject_defs = {}
     banks = {}
     voices = {}
+    excluded_voices = {}
     background = set()
     for line in header.splitlines():
         subject_ids = set(re.findall(r"<Subject\s+(\d+)>", line))
         pictures = identity_picture_ids(line) if scene_scope_contract else [int(m) for m in re.findall(r"<Picture\s+(\d+)>",line)]
-        audios = [int(x) for x in re.findall(r"<Audio\s+(\d+)>", line)]
+        voice_line = _EXCLUDED_VOICE.sub("", line) if subject_ids else line
+        audios = [int(x) for x in re.findall(r"<Audio\s+(\d+)>", voice_line)]
         if len(subject_ids) == 1:
             sid = list(subject_ids)[0]
+            excluded_voices.setdefault(sid, set()).update(map(int, _EXCLUDED_VOICE.findall(line)))
             subject_defs.setdefault(sid, []).append(line)
             banks[sid] = list(dict.fromkeys(banks.get(sid, []) + pictures))
             if audios:
@@ -150,12 +173,18 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
             )
             if sid is None and not subject_defs:
                 sid = "1"
-            local_audio = re.findall(r"<Audio\s+(\d+)>", action)
+            participants = joint_participants(action, voices, subject_defs)
+            if participants:
+                # The duration queue measures a simultaneous utterance once.
+                measured = [p["subject"] for p in participants if p["voice"] is not None]
+                sid = min(measured or [p["subject"] for p in participants], key=int)
+            local_audio = re.findall(r"<Audio\s+(\d+)>", action) if not participants else []
             voice = voices.get(sid)
             if local_audio:
                 assert len(set(local_audio)) == 1, "ambiguous_voice_ownership"
                 voice = int(local_audio[-1])
-            if voice is None and len(voice_candidates) == 1 and len(subject_defs) <= 1:
+            if (voice is None and len(voice_candidates) == 1 and len(subject_defs) <= 1
+                    and voice_candidates[0] not in excluded_voices.get(sid, ())):
                 voice = voice_candidates[0]
             if voice_candidates:
                 assert sid is not None and voice in voice_candidates, (
@@ -171,6 +200,8 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
                 "action": action,
                 "raw_dialogue": dialogue[0],
             }
+            if participants:
+                row["participants"] = participants
             rows.append(row)
             ids.append(row["source_block"])
             parts.append(row)

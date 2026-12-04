@@ -6,6 +6,8 @@ import re
 
 
 FPS = 24
+SPOKEN_ACTION_PACING = "Perform each described action with its adjacent exact spoken line, preserving authored silent holds and emotional pauses."
+SPOKEN_DEFAULT_PACING = SPOKEN_ACTION_PACING + " The complete natural dialogue determines timing; numeric speaking deadlines are advisory."
 FLOOR_INPUT = ("INT", {"default": 5, "min": 4, "max": 5})
 MODEL_FRAME_STEP = 17
 NATIVE_FRAME_SHORTFALL = 8
@@ -167,6 +169,11 @@ class PPCTerminalMinimumDelivery:
                            "Preserve the existing ambient sound and music.")
         prompt = last["prompt"]
         detail, separator, sound = prompt.partition("\noverall_soundscape:")
+        if ("terminal_voice_content_end_frame" in last and separator
+                and detail.endswith("\n" + SPOKEN_DEFAULT_PACING)):
+            # Only replace the compiler-owned final line. Dialogue and user
+            # directions earlier in the shot retain their exact wording.
+            detail = detail[:-len(SPOKEN_DEFAULT_PACING)] + SPOKEN_ACTION_PACING
         last["prompt"] = detail + "\n" + instruction + separator + sound
         plan["output_frames"] = minimum_frames
         plan["actual_seconds"] = minimum_frames / FPS

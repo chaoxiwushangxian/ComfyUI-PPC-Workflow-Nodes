@@ -5,6 +5,7 @@ from ppc_workflow_nodes import NODE_CLASS_MAPPINGS
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.fixed_text_nodes import _fixed_414013, _fixed_500045, _fixed_762001
 from ppc_workflow_nodes.fixed_text_nodes import _fixed_762009, _fixed_7801685
+from ppc_workflow_nodes.minimum_delivery import SPOKEN_DEFAULT_PACING
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
@@ -31,6 +32,7 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
                        prompt="detailed_description:\n[Shot 1] She says <d>Hello.</d>\noverall_soundscape:\nRoom tone.", original_slots=[1], text="Hello.",
                        speaker_units=[{"subject": "1", "voice": 1}])
         plan = dict(schema="rh-native-plan-v1", mode="with_voice", segments=[segment])
+        segment["prompt"] = segment["prompt"].replace("\noverall_soundscape:", "\n" + SPOKEN_DEFAULT_PACING + "\noverall_soundscape:")
         pad = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
         padded = json.loads(pad(json.dumps(plan), minimum_seconds=4)[0])["segments"][0]
         crop_text, _, failed = _fixed_762001(json.dumps(padded), "{}")
@@ -47,6 +49,8 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         prompt = json.loads(compiled)["prompt"]
         self.assertIn("dialogue ends by 00:02.625", prompt)
         self.assertIn("ending by 00:02.625", prompt)
+        self.assertNotIn("numeric speaking deadlines are advisory", prompt)
+        self.assertIn("preserving authored silent holds and emotional pauses.", prompt)
         self.assertNotIn("She says", json.loads(compiled)["head_trim"]["render_setup"])
         self.assertEqual(prompt.count("She says"), 1)
         self.assertIn("<d>Hello.</d>", prompt)

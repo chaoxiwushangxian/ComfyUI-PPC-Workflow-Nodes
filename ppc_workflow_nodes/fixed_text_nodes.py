@@ -10,6 +10,7 @@ import math
 import re
 
 from .serialize import pack_error, pack_success
+from .minimum_delivery import SPOKEN_DEFAULT_PACING
 
 _UNBOUND_LOCAL = re.compile(
     r"(?:cannot access local variable '([^']+)' where it is not associated with a value"
@@ -1295,7 +1296,7 @@ def _fixed_500044(input_text, input_json=""):
             if shot['global_action'].strip():actions.insert(0,refs(shot['global_action']))
             continuity='Do not insert reference stills or detail cards as shots. Maintain consistent framing and action direction at authored scene boundaries where compatible with the camera instructions.'
             if s['identity_subjects']:continuity+=' Preserve the same person, facial proportions, age, hair, clothing and accessories. Compare all references assigned to each identity together. Scene references supply scenery only. Maintain continuous motion within each authored take.'
-            pacing='Perform each described action with its adjacent exact spoken line, preserving authored silent holds and emotional pauses. The complete natural dialogue determines timing; numeric speaking deadlines are advisory.' if plan['mode']=='with_voice' else 'Follow the chosen total duration, the authored actions, their exact lines and the intentional pauses.'
+            pacing=SPOKEN_DEFAULT_PACING if plan['mode']=='with_voice' else 'Follow the chosen total duration, the authored actions, their exact lines and the intentional pauses.'
             sound='Generate synchronized native voice and mouth motion using the same speaker identity and natural delivery as the uploaded voice reference. The reference supplies vocal identity, never source words to repeat. Treat every supplied dialogue block above as a verbatim script. Speak every word once, in order; preserve short words and particles. After each scripted line ends, continue its described physical action with natural breathing or the requested ambience until the next scripted line. Do not fill a pause with speech. Do not invent a sign-off, greeting, filler, repetition, or extra line. Background music must not introduce unscripted vocals or intelligible words.' if plan['mode']=='with_voice' else 'Generate the requested native audio and only the exact specified dialogue. Treat every supplied dialogue block above as a verbatim script. Speak every word once, in order; preserve short words and particles. After the final scripted word, finish with natural silent breathing or the requested ambience. Do not invent a sign-off, greeting, filler, repetition, or extra line.'
             if plan['mode'] == 'with_voice' and any(unit.get('participants') for unit in s.get('speaker_units', [])):
                 sound = ('Follow the speaker assignments for each line. For a jointly assigned line, '

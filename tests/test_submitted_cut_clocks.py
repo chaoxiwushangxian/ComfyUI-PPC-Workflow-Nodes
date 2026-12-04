@@ -40,7 +40,7 @@ class CutClock(unittest.TestCase):
 
         actions = ["At 00:00.000,\nThis shot covers 00:00.000–00:03.000. Show the table.",
                    "At 00:03.000,\nThis shot covers 00:03.000–00:06.000. Show the window."]
-        _, env = request(1, actions, 30, "Indoor room.", direction="Hard cuts.")
+        native, env = request(1, actions, 30, "Indoor room.", direction="Hard cuts.")
         parsed = build_parser_result(env["parser_input"])
         text, _, failed = _fixed_500050(json.dumps(parsed))
         self.assertFalse(failed, text)
@@ -48,6 +48,11 @@ class CutClock(unittest.TestCase):
         self.assertEqual(hints["prompt_timing_hints"]["authored_total"], 6)
         self.assertEqual(hints["prompt_timing_hints"]["errors"], [])
         self.assertEqual(json.loads(text)["shots"][-1]["body"], parsed["shots"][-1]["body"])
+        grouped = authored_cut_plan(native, env, "自动时长")
+        self.assertEqual(grouped["output_frames"], 144)
+        self.assertEqual(grouped["segments"][0]["local_cut_frames"], [0, 72])
+        self.assertIn("Show the window.", grouped["segments"][0]["prompt"])
+        self.assertIsNone(authored_cut_plan(native, env, "自定义时长"))
         shot = parsed["shots"][-1]
         shot["body"] = shot["body"].replace("covers 00:03.000", "covers 00:04.000")
         message, _, failed = _fixed_500050(json.dumps(parsed))

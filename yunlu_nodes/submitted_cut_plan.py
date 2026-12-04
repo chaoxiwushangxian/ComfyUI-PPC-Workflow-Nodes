@@ -13,6 +13,7 @@ PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuat
            "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
 AUDIO = re.compile(r"<Audio\s+(\d+)>", re.I)
 SHOT_RANGE = re.compile(r"From[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]+to[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，][ \t]*", re.I)
+SHOT_COVER = re.compile(r"\s*This shot covers[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[-–—][ \t]*(\d+):([0-5]\d(?:\.\d+)?)\.(?=\s|$)", re.I)
 SPOKEN_BY = re.compile(
     r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?)\b[^\n:]*|)\s*[:：]\s*$",
     re.I,
@@ -159,10 +160,16 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         return None
     signed=sum(bool(m[2]) for m in marks)
     ranges = [SHOT_RANGE.match(source, mark.end()) for mark in marks]
+    if signed and any(ranges):
+        return None
+    if signed:
+        ranges = [SHOT_COVER.match(source, mark.end()) for mark in marks]
     if any(ranges):
-        if signed or not all(ranges) or any(s.get("source_blocks") or s.get("speaker_units") for s in seg):
+        if not all(ranges) or (signed and signed != len(marks)) or any(s.get("source_blocks") or s.get("speaker_units") for s in seg):
             return None
         spans = [(cue_frame(r[1], r[2]), cue_frame(r[3], r[4])) for r in ranges]
+        if any(mark[2] and cue_frame(mark[2], mark[3]) != start for mark, (start, _) in zip(marks, spans)):
+            return None
         bounds = [left for left, right in spans] + [spans[-1][1]]
         if any(right != bounds[i+1] for i, (_, right) in enumerate(spans)):
             return None

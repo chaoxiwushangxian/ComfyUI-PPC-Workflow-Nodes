@@ -250,13 +250,37 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     )
     if not all(bodies) or not set(map(int,PIC.findall(source)))<=set(pictures):
         return None
-    for body,s in zip(bodies,seg):
+    for index,(body,s) in enumerate(zip(bodies,seg)):
         local_slots=s["original_slots"]
         if not set(map(int,PIC.findall(body)))<=set(local_slots):
             return None
         native_body=PIC.sub(lambda m:f"<Picture {local_slots.index(int(m[1]))+1}>",body)
-        if " ".join(native_body.split()) not in " ".join(s["prompt"].split()):
-            return None
+        compiled = " ".join(s["prompt"].split())
+        if " ".join(native_body.split()) not in compiled:
+            if not exact_native_speech:
+                return None
+            # The native speech compiler consumes edge carry markers. The cut
+            # planner already used them above to keep the utterance together.
+            def native_line(match):
+                line = match[0]
+                if index in blocked:
+                    line = CONTINUED_LINE.sub(lambda m: re.sub(SCENE_TRANSITION, "", m[0], flags=re.I), line)
+                if index + 1 in blocked:
+                    line = CONTINUING_LINE.sub("</d>", line)
+                return line
+
+            projected = DIALOGUE.sub(native_line, native_body)
+            if projected == native_body or " ".join(projected.split()) not in compiled:
+                return None
+            bodies[index] = DIALOGUE.sub(native_line, body)
+        if s.get("visual_only") and s.get("authored_visual_delivery_frames") and not lines[index]:
+            # Duration is already on the frame clock. Keep the physical action
+            # and ambience in the prompt without presenting the timing hint as speech.
+            bodies[index] = re.sub(
+                r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
+                r"[ \t]*\d+(?:\.\d+)?[ \t]*秒[。.]?[ \t]*(?=\r?$)",
+                "Hold the described action without speech.", bodies[index], count=1, flags=re.M,
+            )
     inserts = {}
     if group_authored_inserts:
         from .shot_scene_conditions import insert_source, protected

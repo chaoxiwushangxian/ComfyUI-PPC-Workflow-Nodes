@@ -480,6 +480,29 @@ Retain quiet room ambience.
         raw=json.dumps(plan)
         self.assertEqual(PPCSubmittedTakePlan().apply(raw,json.dumps(env),True,True,"自定义时长"),(raw,False))
 
+    def test_consumed_native_carry_marker_still_requires_exact_spoken_text(self):
+        actions = [
+            "The host opens a box. <Subject 1> (S1) says: <d>[Chinese]先看，<scenetrans></d>",
+            "She points inside. <Subject 1> (S1) says: <d>[Chinese]<scenetrans>这里。</d>",
+        ]
+        native, env = request(1, actions, 12, "Store", "A film.")
+        native["duration_estimate"] = {"budget_sufficient": True, "windows": [
+            {"shot": s["shot"], "source_blocks": s["source_blocks"],
+             "rows": [{"source_block": b, "start": 0, "speech_seconds": 1} for b in s["source_blocks"]]}
+            for s in native["segments"]
+        ]}
+        for s in native["segments"]:
+            s["prompt"] = s["prompt"].replace("<scenetrans>", "")
+        options = {"protect_native_speech_clock": True}
+        grouped = authored_cut_plan(native, env, "自定义时长", **options)
+        self.assertIsNotNone(grouped)
+        prompt = grouped["segments"][0]["prompt"]
+        self.assertNotIn("<scenetrans>", prompt)
+        self.assertIn("<d>[Chinese]先看，</d>", prompt)
+        self.assertIn("<d>[Chinese]这里。</d>", prompt)
+        native["segments"][1]["prompt"] = native["segments"][1]["prompt"].replace("这里。", "那里。")
+        self.assertIsNone(authored_cut_plan(native, env, "自定义时长", **options))
+
     def test_explicit_one_take_unchanged(self):
         p,e=request(4,["A kite lifts.","It passes the tree."],10,"Park")
         args=json.dumps(p),json.dumps(e); node=PPCSubmittedTakePlan()

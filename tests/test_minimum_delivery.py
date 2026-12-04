@@ -47,6 +47,8 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         prompt = json.loads(compiled)["prompt"]
         self.assertIn("dialogue ends by 00:02.625", prompt)
         self.assertIn("ending by 00:02.625", prompt)
+        self.assertNotIn("She says", json.loads(compiled)["head_trim"]["render_setup"])
+        self.assertEqual(prompt.count("She says"), 1)
         self.assertIn("<d>Hello.</d>", prompt)
 
     def test_four_second_silent_custom_removes_only_model_grid_surplus(self):

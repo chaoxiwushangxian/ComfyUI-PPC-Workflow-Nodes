@@ -8580,13 +8580,19 @@ def _fixed_7801685(input_text, input_json=""):
                 ends = [m.end() for m in re.finditer(r'[。！？]|[.!?](?=\s|$)', op) if m.end() <= 420]
                 op = op[:ends[-1]] if ends else ''
             op = op or 'the current authored shot.'
+            content_end = s.get("terminal_voice_content_end_frame")
+            padded_spoken_preroll = (s.get("terminal_padded_voice_frames") == 96
+                                     and type(content_end) is int and 0 < content_end < 96
+                                     and ht.get("prefix_frames") == 24)
+            if padded_spoken_preroll:
+                # The first authored sentence can describe the entire line and
+                # its reaction. Keep those events only in the shot body.
+                op = "the opening composition of the shot below."
             if op[-1] not in '.!?。！？':
                 op += '.'
             setup='Opening beat 00:00.000\u201300:01.000 belongs to this same continuous shot and may be shown: from the very first frame the image already shows this shot\'s own framing, subjects and location as described here: '+op+' No other view, establishing view, empty scene, reference still, earlier shot or camera cut appears before, at or after 00:01.000 unless the authored text below explicitly asks for it. During the opening beat keep a quiet natural settle in that same framing with the scene ambience; the authored action and dialogue continue in the same take from about 00:01.000 to '+fmt(end)+'. After '+fmt(end)+' until '+fmt(rend)+', hold the final physical state without adding words or events.\n'
             sound='Opening-beat sound: the scene\'s natural ambience is present from 00:00.000. Begin the exact assigned dialogue at or after about 00:01.000 and speak every assigned word once inside this clip, ending by '+fmt(end)+'; never repeat words in the final hold.\n'
-            content_end = s.get("terminal_voice_content_end_frame")
-            if (s.get("terminal_padded_voice_frames") == 96 and type(content_end) is int
-                    and 0 < content_end < 96 and ht.get("prefix_frames") == 24):
+            if padded_spoken_preroll:
                 deadline = fmt((ht["prefix_frames"] + content_end) / 24)
                 setup = setup.replace("the authored action and dialogue continue in the same take from about 00:01.000 to " + fmt(end),
                                       "the authored action continues in the same take; the dialogue ends by " + deadline)

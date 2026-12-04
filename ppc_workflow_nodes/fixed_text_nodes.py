@@ -8583,7 +8583,7 @@ def _fixed_7801685(input_text, input_json=""):
             op = op or 'the current authored shot.'
             content_end = s.get("terminal_voice_content_end_frame")
             padded_spoken_preroll = (s.get("terminal_padded_voice_frames") == 96
-                                     and type(content_end) is int and 0 < content_end < 96
+                                     and type(content_end) is int and 0 < content_end <= 96
                                      and ht.get("prefix_frames") == 24)
             if padded_spoken_preroll:
                 # The first authored sentence can describe the entire line and

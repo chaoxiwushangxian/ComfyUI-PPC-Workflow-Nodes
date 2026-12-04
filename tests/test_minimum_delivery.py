@@ -55,6 +55,25 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         self.assertEqual(prompt.count("She says"), 1)
         self.assertIn("<d>Hello.</d>", prompt)
 
+    def test_full_four_seconds_of_speech_keeps_actions_out_of_the_preroll(self):
+        action = "She looks up, speaks, then closes her lips."
+        segment = dict(segment_index=0, model_frames=107, keep_count=96, keep_start=0,
+                       original_slots=[1], text="Hello.", speaker_units=[{"subject": "1", "voice": 1}],
+                       terminal_padded_voice_frames=96, terminal_voice_content_end_frame=96,
+                       prompt=f"detailed_description:\n[Shot 1] {action} <d>Hello.</d>\noverall_soundscape:\nRoom tone.")
+        encoded = json.dumps(segment)
+        crop, _, failed = _fixed_762001(encoded, "{}")
+        self.assertFalse(failed, crop)
+        setup, _, failed = _fixed_762009(encoded, crop)
+        self.assertFalse(failed, setup)
+        compiled, _, failed = _fixed_7801685(setup)
+        self.assertFalse(failed, compiled)
+        result = json.loads(compiled)
+        self.assertEqual(result["prompt"].count(action), 1)
+        self.assertEqual(result["prompt"].count("<d>Hello.</d>"), 1)
+        self.assertNotIn(action, result["head_trim"]["render_setup"])
+        self.assertIn("dialogue ends by 00:05.000", result["head_trim"]["render_setup"])
+
     def test_padded_voice_ends_after_measured_window_before_grid_surplus(self):
         shot = dict(segment_index=0, model_frames=56, keep_count=56, keep_start=0,
                     prompt="[Shot 1] <d>Hello.</d>\noverall_soundscape:\nRoom tone.",

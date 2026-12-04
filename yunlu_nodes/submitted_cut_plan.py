@@ -169,7 +169,11 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     if signed:
         ranges = [SHOT_COVER.match(source, mark.end()) for mark in marks]
     if any(ranges):
-        if not all(ranges) or (signed and signed != len(marks)) or any(s.get("source_blocks") or s.get("speaker_units") for s in seg):
+        if not all(ranges) or (signed and signed != len(marks)):
+            return None
+        # Reference speech is checked against every authored span and its
+        # physical voice owner below. Other spoken routes keep their native clock.
+        if not has_reference_voices and any(s.get("source_blocks") or s.get("speaker_units") for s in seg):
             return None
         spans = [(cue_frame(r[1], r[2]), cue_frame(r[3], r[4])) for r in ranges]
         if any(mark[2] and cue_frame(mark[2], mark[3]) != start for mark, (start, _) in zip(marks, spans)):

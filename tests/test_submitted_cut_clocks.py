@@ -35,6 +35,41 @@ def compile_reference_speech(source, seconds, line_seconds):
 
 
 class CutClock(unittest.TestCase):
+    def test_authored_ranges_with_reference_voices_at_twenty_second_boundary(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] From 00:00.000 to 00:10.000, show the host.
+<Subject 2> (S2) says: <d>[English]Would you like tea?</d>
+[Shot 2] From 00:10.000 to 00:END, show the guest.
+<Subject 1> (S1) says: <d>[English]Yes, please.</d>
+overall_soundscape:
+Retain quiet room ambience."""
+        for end, lengths, routes in (("20.000", [480], [[1, 2, 0]]),
+                                    ("20.042", [240, 241], [[2, 0, 0], [1, 0, 0]])):
+            native, env = compile_reference_speech(source.replace("END", end), float(end), (3, 3))
+            for mode in ("自动时长", "自定义时长"):
+                with self.subTest(end=end, mode=mode):
+                    def compile_plan(plan):
+                        return PPCSubmittedTakePlan().apply(json.dumps(plan), json.dumps(env),
+                            enabled=True, group_authored_cuts=True, duration_mode=mode,
+                            emit_authored_windows=True, preserve_spoken_output=True, group_reference_voices=True)
+                    result, active = compile_plan(native)
+                    self.assertTrue(active)
+                    takes = json.loads(result)["segments"]
+                    self.assertEqual([take["keep_count"] for take in takes], lengths)
+                    self.assertEqual([u["voice"] for take in takes for u in take["speaker_units"]], [2, 1])
+                    for take, expected in zip(takes, routes):
+                        self.assertEqual(take["original_slots"], [1, 2])
+                        physical, _, failed = route_single_speaker(json.dumps({"prompt": take["prompt"]}),
+                            json.dumps({"segment": take, "env": env}))
+                        self.assertFalse(failed, physical)
+                        self.assertEqual([json.loads(physical)[f"route_audio_slot_{i}"] for i in (1, 2, 3)], expected)
+                    too_long = deepcopy(native)
+                    too_long["segments"][0]["measured_seconds"] = 10.1
+                    self.assertEqual(compile_plan(too_long), (json.dumps(too_long), False))
+
     def test_long_take_rebases_an_action_interval_inside_a_shot(self):
         actions = [
             f"At 00:{start:02}.000,\nThis shot covers 00:{start:02}.000–00:{start+6:02}.000. Show the table."

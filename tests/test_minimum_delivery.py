@@ -2,6 +2,9 @@ import json
 import unittest
 
 from ppc_workflow_nodes import NODE_CLASS_MAPPINGS
+from ppc_workflow_nodes.adapter import build_adapter_result
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_500045
+from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 
 
 class TerminalMinimumDeliveryTest(unittest.TestCase):
@@ -39,6 +42,39 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "未达到 5 秒"):
             run(119)
         self.assertEqual(run(120), (120,))
+
+    def test_raw_single_shot_padding_uses_proven_content_clock(self):
+        clamp = NODE_CLASS_MAPPINGS["PPCTerminalCustomMinimumDuration"]().run
+        pad = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        body = "She opens a parcel. Use <Audio 1> only as background music."
+        cases = (
+            ("总时长：4秒。\n" + body, "4.000"),
+            ("Total duration: 4 seconds.\n" + body, "4.000"),
+            ("She opens a parcel during the first four seconds. She remains silent and holds the parcel "
+             "after the action. Use <Audio 1> only as background music.", "4.000"),
+            ("Total duration: 5 seconds.\n" + body, "5.000"),
+            ("Total duration: 4 seconds.\n总时长：5秒。\n" + body, "4.458"),
+            (body, "4.458"),
+        )
+        for mode in ("自动时长", "自定义时长"):
+            selected, = clamp(4.0, mode)
+            flags = f"false,true,true,true,true,true,true,true,true|false,true,true|true,true,true|{selected}"
+            for prompt, start in cases:
+                with self.subTest(mode=mode, prompt=prompt):
+                    env = build_adapter_result(prompt, flags)
+                    self.assertTrue(env["raw_route"])
+                    native, _, failed = _fixed_500045(json.dumps(env))
+                    self.assertFalse(failed, native)
+                    prepared, grouped = PPCSubmittedTakePlan().apply(
+                        native, json.dumps(env), enabled=True, group_authored_cuts=True,
+                        duration_mode=mode, unclamped_custom_seconds=4.0)
+                    self.assertFalse(grouped)
+                    padded, = pad(prepared, compact_silent_sample=True)
+                    segment, = json.loads(padded)["segments"]
+                    self.assertEqual((segment["keep_count"], segment["model_frames"]), (120, 141))
+                    self.assertIn(f"From {start}s through 5.875s", segment["prompt"])
+                    self.assertTrue(segment["prompt"].startswith(prompt))
+                    self.assertEqual(segment["prompt"].count("<Audio 1>"), 1)
 
     def test_compact_opt_in_keeps_five_seconds_for_an_authored_silent_group(self):
         run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run

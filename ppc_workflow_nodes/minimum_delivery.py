@@ -10,6 +10,32 @@ MINIMUM_FRAMES = 5 * FPS
 MODEL_FRAME_STEP = 17
 NATIVE_FRAME_SHORTFALL = 8
 COMPACT_SILENT_SHORTFALL = 4
+EXPLICIT_TOTAL = re.compile(
+    r"^(?:总时长|成片时长|total (?:film |video )?duration)[ \t]*[:：][ \t]*"
+    r"(\d+(?:\.\d+)?)[ \t]*(?:秒|seconds?|s)[ \t]*[.。]?[ \t]*$", re.I | re.M)
+FIRST_FOUR_SECONDS = re.compile(r"\b(?:during|in|for) the first (?:4|four) seconds\b", re.I)
+SILENT_END = re.compile(r"\b(?:remains silent|stays silent|keeps (?:her|his|their) mouth closed)\b", re.I)
+AFTER_ACTION = re.compile(r"\b(?:after the action|afterwards?|then holds?)\b", re.I)
+
+
+def padding_start_frame(plan, last):
+    """Use an explicit content clock for raw single shots padded before delivery."""
+    if (len(plan["segments"]) != 1 or last.get("raw_passthrough") is not True
+            or last.get("submitted_authored_cut_group") or last["keep_start"] != 0
+            or any(last.get(key) for key in ("source_blocks", "speaker_units", "text"))):
+        return last["keep_count"]
+    prompt = last["prompt"]
+    if re.search(r"<(?:d\b|video\s)", prompt, re.I):
+        return last["keep_count"]
+    declared = {float(value) for value in EXPLICIT_TOTAL.findall(prompt)}
+    if (not declared and FIRST_FOUR_SECONDS.search(prompt)
+            and SILENT_END.search(prompt) and AFTER_ACTION.search(prompt)):
+        declared = {4.0}
+    if len(declared) == 1:
+        seconds, = declared
+        if 0 < seconds <= MINIMUM_FRAMES / FPS:
+            return max(1, round(seconds * FPS))
+    return last["keep_count"]
 
 
 def can_use_compact_silent_sample(plan, segment, windows):
@@ -77,7 +103,7 @@ class PPCTerminalMinimumDelivery:
         authored_windows = last.get("authored_shot_windows")
         if authored_windows and authored_windows[-1]["end"] != last["keep_count"]:
             raise ValueError("末镜补足时长与原镜头时窗不一致。请保留任务号以便核查。")
-        tail_start = (last["keep_start"] + last["keep_count"]) / FPS
+        tail_start = (last["keep_start"] + padding_start_frame(plan, last)) / FPS
         last["keep_count"] += extra
         reserve = NATIVE_FRAME_SHORTFALL
         if compact_silent_sample and can_use_compact_silent_sample(plan, last, authored_windows):

@@ -185,7 +185,12 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             return None
         # These are content frames. The delivery floor extends the final shot
         # after grouping, so a short authored clock must survive this stage.
-        if not 0 < bounds[-1] <= 1440:
+        # Automatic measured speech can already have a native budget above
+        # 60 seconds. Regroup that approved time without extending its budget.
+        limit = 1440
+        if duration_mode == "自动时长" and has_reference_voices and plan.get("max_seconds") == 120:
+            limit = max(limit, min(total, 2880))
+        if not 0 < bounds[-1] <= limit:
             return None
         total = bounds[-1]
     elif signed==len(marks):

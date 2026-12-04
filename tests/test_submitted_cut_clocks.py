@@ -35,6 +35,32 @@ def compile_reference_speech(source, seconds, line_seconds):
 
 
 class CutClock(unittest.TestCase):
+    def test_long_automatic_speech_regroups_only_within_native_budget(self):
+        from yunlu_nodes.submitted_take_plan import stamp
+
+        sections = ["subject_definitions:",
+                    "<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.",
+                    "<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.",
+                    "detailed_description:"]
+        for i in range(8):
+            speaker = i % 2 + 1
+            sections.extend([f"[Shot {i+1}] From {stamp(216*i)} to {stamp(216*(i+1))}, show the speaker.",
+                             f"<Subject {speaker}> (S{speaker}) says: <d>[English]Line {i+1}.</d>"])
+        source = "\n".join(sections + ["overall_soundscape:", "Retain quiet room ambience."])
+        for measured, expected in ((8.9, True), (1.0, False)):
+            with self.subTest(measured=measured):
+                native, env = compile_reference_speech(source, 30, [measured] * 8)
+                raw = json.dumps(native)
+                result, active = PPCSubmittedTakePlan().apply(raw, json.dumps(env), True, True,
+                    "自动时长", True, True, group_reference_voices=True)
+                self.assertEqual(active, expected)
+                if active:
+                    takes = json.loads(result)["segments"]
+                    self.assertEqual([s["keep_count"] for s in takes], [432] * 4)
+                    self.assertEqual([u["voice"] for s in takes for u in s["speaker_units"]], [1, 2] * 4)
+                else:
+                    self.assertEqual(result, raw)
+
     def test_authored_ranges_with_reference_voices_at_twenty_second_boundary(self):
         source = """subject_definitions:
 <Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.

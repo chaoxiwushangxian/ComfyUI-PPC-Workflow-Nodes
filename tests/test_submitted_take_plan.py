@@ -40,11 +40,19 @@ class RuntimeCases(unittest.TestCase):
                 self.assertEqual(fallback, native)
                 self.assertEqual(diagnostic["fps"], 24)
                 self.assertEqual(diagnostic["reason"], "no_safe_duration_cut")
+                self.assertEqual(diagnostic["suggested_cut"], {
+                    "before_shot": 4, "from_frame": 216, "to_frame": 240, "take_frames": [240, 264]})
+                self.assertIn("第4镜", diagnostic["message"])
                 self.assertEqual(diagnostic["fallback_cut_shifts"], [
                     {"shot": 2, "authored_frame": 72, "fallback_frame": 124, "delta_frames": 52},
                     {"shot": 3, "authored_frame": 144, "fallback_frame": 248, "delta_frames": 104},
                     {"shot": 4, "authored_frame": 216, "fallback_frame": 372, "delta_frames": 156},
                 ])
+
+    def test_silent_cut_edit_avoids_shortening_the_briefest_shot(self):
+        from yunlu_nodes.submitted_cut_plan import silent_two_take_edit
+        self.assertIsNone(silent_two_take_edit([0, 230, 250, 481]))
+        self.assertIsNone(silent_two_take_edit([0, 40, 90, 980]))
 
     def test_authored_hold_checks_decoded_and_merged_frame_counts(self):
         segment = dict(segment_index=0, native_audio=True, model_frames=56, delivered_frames=48,

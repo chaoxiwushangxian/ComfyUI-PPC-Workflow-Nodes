@@ -644,6 +644,18 @@ Retain the ambient sound.
         self.assertIn("都能现打，<scenetrans></d>", second["prompt"])
         self.assertIn("<scenetrans>不用整瓶开", second["prompt"])
 
+        short = (source.replace("At 00:00.000,", "From 00:00.000 to 00:08.000,")
+                 .replace("At 00:10.000,", "From 00:08.000 to 00:10.000,")
+                 .replace("At 00:12.000,", "From 00:10.000 to 00:20.042,"))
+        native, env = compile_reference_speech(short, 20.042, (7, 1, 9))
+        for mode in ("自动时长", "自定义时长"):
+            diagnostic = {}
+            self.assertIsNone(authored_cut_plan(native, env, mode, group_reference_voices=True,
+                                                diagnostics=diagnostic))
+            self.assertEqual(diagnostic["reason"], "dialogue_crosses_cut")
+            self.assertIn("第2镜到第3镜", diagnostic["message"])
+            self.assertNotIn("suggested_cut", diagnostic)
+
     def test_late_infeasible_cut_and_twenty_second_boundary(self):
         self.assertEqual(natural_blocks([0,239,481], authored_clock=True), (1,2))
         self.assertFalse(natural_blocks([0,239,481], {1}, authored_clock=True))

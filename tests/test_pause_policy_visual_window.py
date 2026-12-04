@@ -41,6 +41,15 @@ class FinalVisualWindowTest(unittest.TestCase):
                 self.assertTrue(failed)
                 self.assertEqual(result, "AssertionError: silent_hold_without_duration: shot=2")
 
+    def test_chinese_visual_hold_accepts_a_direct_instruction_only(self):
+        for text in ("停留 2 秒。", "展示灯箱，画面停留 2 秒。"):
+            result, _, failed = run_policy(text, "")
+            self.assertFalse(failed, result)
+            self.assertEqual(json.loads(result)["shots"][-1]["hold_seconds"], 2)
+        for text in ("不要停留 2 秒。", "<d>停留 2 秒。</d>"):
+            result, _, failed = run_policy(text, "")
+            self.assertTrue(failed, result)
+
     def test_explicit_end_and_hold_take_precedence_and_non_voice_is_unchanged(self):
         header = "summary:\nA 30-second video."
         result, _, failed = run_policy("本镜无对白，停留 2 秒", header)

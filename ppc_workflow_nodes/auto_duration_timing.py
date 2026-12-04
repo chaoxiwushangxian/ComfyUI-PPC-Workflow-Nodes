@@ -135,7 +135,7 @@ def build_timing_hints(plan_text: str, options_text: str):
             if shot["visual_only"] and duration <= 0:
                 if require_silent_hold:
                     # Use the same quiet-hold syntax advertised by the first-error hint.
-                    duration = _holds(shot["body"]) if end_authored is None else duration
+                    duration = _holds(shot["body"], visual_only=True) if end_authored is None else duration
                     if duration <= 0:
                         untimed_shots.append(str(index + 1))
                 else:

@@ -20,11 +20,16 @@ _SPAN = re.compile(
 _VALUE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(?:seconds?\b|s\b|秒)", re.I)
 
 
-def _holds(text: str) -> float:
+_VISUAL_STAY = re.compile(r"(?:^|[，,：:！？!?]|[.]\s+)\s*(?:镜头|画面|本镜)?停留\s*(\d+(?:\.\d+)?)\s*秒(?=\s*$|[，,。；;！？!?])")
+
+
+def _holds(text: str, *, visual_only: bool = False) -> float:
     clean = re.sub(r"<d>.*?</d>", "", text, flags=re.S)
     total = 0.0
     for line in re.split(r"[\n。;；]", clean):
         if not _HOLD.search(line):
+            if visual_only:
+                total += sum(float(value) for value in _VISUAL_STAY.findall(line))
             continue
         if " by " in line.lower() or " within " in line.lower() or "前说完" in line or "前讲完" in line:
             line = _DEADLINE.sub("", line)
@@ -51,7 +56,7 @@ def build_pause_policy(raw: str):
             if shot["visual_only"]:
                 start = shot.get("authored_start")
                 end = shot.get("authored_end")
-                seconds = end - start if start is not None and end is not None else _holds(shot["body"])
+                seconds = end - start if start is not None and end is not None else _holds(shot["body"], visual_only=True)
                 if not seconds and index + 1 < len(starts) and starts[index] is not None and starts[index + 1] is not None:
                     seconds = starts[index + 1] - starts[index]
                 if not seconds and index == len(starts) - 1 and start is not None and end is None:

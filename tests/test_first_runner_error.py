@@ -74,7 +74,7 @@ class FirstRunnerErrorTest(unittest.TestCase):
         self.assertTrue(has_error)
         with self.assertRaisesRegex(ValueError, "第 2、3 镜缺少可用的时长"):
             PPCRequireRunnerSuccess().run(result, has_error, "720003")
-        for hold in ("Hold for 2 seconds.", "本镜无对白，停留 2 秒。"):
+        for hold in ("Hold for 2 seconds.", "本镜无对白，停留 2 秒。", "停留 2 秒。"):
             repaired = script.replace("No person is visible.", "No person is visible. " + hold)
             result, _, has_error = prepare(repaired)
             self.assertFalse(has_error, result)

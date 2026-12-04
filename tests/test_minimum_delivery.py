@@ -55,6 +55,22 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         self.assertEqual(prompt.count("She says"), 1)
         self.assertIn("<d>Hello.</d>", prompt)
 
+    def test_padded_voice_ends_after_measured_window_before_grid_surplus(self):
+        shot = dict(segment_index=0, model_frames=56, keep_count=56, keep_start=0,
+                    prompt="[Shot 1] <d>Hello.</d>\noverall_soundscape:\nRoom tone.",
+                    original_slots=[1], text="Hello.", source_blocks=[0],
+                    speaker_units=[{"subject": "1", "voice": 1}])
+        pad = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        for seconds, expected in ((2.0, 48), (2.005, 49), (1.0, 56), (None, 56)):
+            with self.subTest(seconds=seconds):
+                plan = {"schema": "rh-native-plan-v1", "mode": "with_voice",
+                        "segments": [dict(shot, measured_seconds=seconds)]}
+                result = json.loads(pad(json.dumps(plan), minimum_seconds=4)[0])
+                padded, = result["segments"]
+                self.assertEqual(padded["terminal_voice_content_end_frame"], expected)
+                self.assertEqual(padded["keep_count"], 96)
+                self.assertIn("<d>Hello.</d>", padded["prompt"])
+
     def test_four_second_silent_custom_removes_only_model_grid_surplus(self):
         flags = "false,true,true,true,true,true,true,true,true|false,true,true|true,true,true|4"
         env = build_adapter_result("No speech.\nUse <Audio 1> as background music.", flags)

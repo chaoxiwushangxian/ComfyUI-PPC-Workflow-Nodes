@@ -131,7 +131,17 @@ class PPCTerminalMinimumDelivery:
                 and not last.get("submitted_authored_cut_group")
                 and not last.get("preserve_native_spoken_output")):
             last["terminal_padded_voice_frames"] = minimum_frames
-            last["terminal_voice_content_end_frame"] = last["keep_count"] - extra
+            content_frames = last["keep_count"] - extra
+            seconds = last.get("measured_seconds")
+            if (type(seconds) in (int, float) and 0 < seconds <= content_frames / FPS
+                    and last.get("source_blocks") and last["model_frames"] == content_frames):
+                # Recover the end of the measured window only when it agrees
+                # with the native sampler grid. Keep older/cropped plans intact.
+                measured = math.ceil(seconds * FPS)
+                grid = max(5, measured)
+                if grid + (5 - grid) % MODEL_FRAME_STEP == content_frames:
+                    content_frames = measured
+            last["terminal_voice_content_end_frame"] = content_frames
         if silent_crop and (content_start < minimum_frames or trim_grid):
             last["terminal_silent_tail_crop"] = True
             last["delivered_frames"] = minimum_frames

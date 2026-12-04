@@ -12,7 +12,7 @@ BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match
 PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuation","carry_image",
            "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
 AUDIO = re.compile(r"<Audio\s+(\d+)>", re.I)
-SHOT_RANGE = re.compile(r"From[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]+to[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，][ \t]*", re.I)
+SHOT_RANGE = re.compile(r"\s*From[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]+to[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，][ \t]*", re.I)
 SHOT_COVER = re.compile(r"\s*This shot covers[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[-–—][ \t]*(\d+):([0-5]\d(?:\.\d+)?)\.(?=\s|$)", re.I)
 SPOKEN_BY = re.compile(
     r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?)\b[^\n:]*|)\s*[:：]\s*$",
@@ -294,7 +294,11 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 if not bounds[i]<=t<=bounds[i+1]:
                     raise ValueError("out-of-shot action clock")
                 return stamp(t-start)
-            action = SHOT_RANGE.sub("", bodies[i], count=1) if ranges[i] else bodies[i]
+            action = bodies[i]
+            if ranges[i] and not signed:
+                heading = SHOT_RANGE.match(action)
+                if heading and heading.groups() == ranges[i].groups():
+                    action = action[heading.end():]
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
                          for k,piece in enumerate(DIALOGUE.split(action)))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")

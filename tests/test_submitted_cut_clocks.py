@@ -35,6 +35,21 @@ def compile_reference_speech(source, seconds, line_seconds):
 
 
 class CutClock(unittest.TestCase):
+    def test_long_take_rebases_an_action_interval_inside_a_shot(self):
+        actions = [
+            f"At 00:{start:02}.000,\nThis shot covers 00:{start:02}.000–00:{start+6:02}.000. Show the table."
+            for start in (0, 6, 12, 18)
+        ]
+        actions[2] += " From 00:13.000 to 00:14.000, lift the cup."
+        native, env = request(1, actions, 24, "Restaurant.", direction="Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            packed, active = PPCSubmittedTakePlan().apply(
+                json.dumps(native), json.dumps(env), True, True, mode, emit_authored_windows=True)
+            self.assertTrue(active)
+            first, second = json.loads(packed)["segments"]
+            self.assertEqual([first["keep_count"], second["keep_count"]], [288, 288])
+            self.assertIn("From 00:01.000 to 00:02.000, lift the cup.", second["prompt"])
+
     def test_cover_sentence_keeps_final_shot_end_under_automatic_duration(self):
         from ppc_workflow_nodes.auto_duration_timing import build_timing_hints
 
@@ -69,6 +84,9 @@ class CutClock(unittest.TestCase):
         result = plan_for(actions)
         self.assertEqual(result["segments"][0]["local_cut_frames"], [0, 72, 144])
         self.assertEqual(result["output_frames"], 216)
+        multiline = plan_for(["\n" + action for action in actions])
+        self.assertEqual(multiline["output_frames"], 216)
+        self.assertEqual(multiline["segments"][0]["local_cut_frames"], [0, 72, 144])
         self.assertIsNone(plan_for(actions, 10, "自定义时长"))
         self.assertIsNone(plan_for([actions[0], actions[1].replace("03.000", "03.250"), actions[2]]))
         self.assertIsNone(plan_for([actions[0], "Show the window.", actions[2]]))

@@ -475,6 +475,11 @@ Retain the ambient sound.
         self.assertIn("<scenetrans>不用整瓶开", second["prompt"])
 
     def test_late_infeasible_cut_and_twenty_second_boundary(self):
+        self.assertEqual(natural_blocks([0,239,481], authored_clock=True), (1,2))
+        self.assertFalse(natural_blocks([0,239,481], {1}, authored_clock=True))
+        self.assertFalse(natural_blocks([0,239,481]))
+        self.assertFalse(natural_blocks([0,238,481], authored_clock=True))
+        self.assertEqual(natural_blocks([0,239,240,481], authored_clock=True), (2,3))
         self.assertEqual(natural_blocks([0,100,480]),(2,))
         self.assertFalse(natural_blocks([0,45,481]))
         self.assertEqual(natural_blocks([0,240,481]),(1,2))

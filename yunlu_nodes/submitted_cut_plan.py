@@ -31,22 +31,26 @@ def frames(seconds):
 def cue_frame(minute,second):
     return frames(Decimal(minute)*60+Decimal(second))
 
-def natural_blocks(bounds, blocked_boundaries=()):
+def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False):
     """Minimize renders using eligible cuts, then balance around the preferred 17 s."""
     last=len(bounds)-1
     @lru_cache(None)
-    def best(i):
+    def best(i, minimum):
         if i==last: return (0,0,())
         candidates=[]
         for j in range(i+1,last+1):
             count=bounds[j]-bounds[i]
             if count>480: break
-            if j in blocked_boundaries or (bounds[-1]>480 and count<240): continue
-            tail=best(j)
+            if j in blocked_boundaries or (bounds[-1]>480 and count<minimum): continue
+            tail=best(j, minimum)
             if tail:
                 candidates.append((tail[0]+1,tail[1]+(count-408)**2,(j,)+tail[2]))
         return min(candidates) if candidates else None
-    result=best(0)
+    result=best(0, 240)
+    if not result and authored_clock:
+        # Keep the exact authored cut. A 239-frame delivery still samples
+        # 243 frames on H3's grid before trimming.
+        result=best(0, 239)
     return result[2] if result else ()
 
 def verified_reference_voice_owners(env, segments, sound):
@@ -212,7 +216,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         index for index, (before, after) in enumerate(zip(lines, lines[1:]), 1)
         if (before and CONTINUING_LINE.search(before[-1])) or (after and CONTINUED_LINE.match(after[0]))
     }
-    ends = natural_blocks(bounds, blocked)
+    ends = natural_blocks(bounds, blocked, authored_clock=bool(signed or any(ranges)))
     if not ends:
         return None
     # Even with one render per shot, explicit silent ranges can correct a

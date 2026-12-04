@@ -1,0 +1,66 @@
+import json
+import unittest
+from unittest.mock import patch
+
+import torch
+
+from yunlu_nodes.authored_av_cut_align import PPCAuthoredAVCutAlign, verified_intervals
+
+
+class AuthoredAVCutAlignTest(unittest.TestCase):
+    def setUp(self):
+        shot = {
+            "visual_only": True, "speaker_units": [], "source_blocks": [], "text": "",
+            "guide_enabled": False, "continuation": False, "original_slots": [1],
+            "prompt": "detailed_description:\n[Shot 1] A stationary product display.\n"
+                      "overall_soundscape:\nQuiet room tone.",
+        }
+        self.metadata = {
+            "submitted_authored_cut_group": True, "keep_count": 120, "local_cut_frames": [0, 39, 78],
+            "prompt": "detailed_description:\n[Shot 1] A stationary product display.",
+            "authored_shot_windows": [
+                {"start": start, "end": end, "metadata": dict(shot)}
+                for start, end in ((0, 39), (39, 78), (78, 120))
+            ],
+        }
+        self.video = torch.arange(120, dtype=torch.float32).reshape(120, 1, 1, 1).expand(-1, 2, 2, 3)
+        self.audio = {"sample_rate": 32000, "waveform": torch.ones(1, 2, 159744) * 0.05}
+        self.node = PPCAuthoredAVCutAlign()
+
+    @staticmethod
+    def tempo(samples, rate, speed):
+        count = round(samples.shape[-1] / float(speed)) - 100
+        return samples[:, :count].clone() if count < samples.shape[-1] else samples[:, :1].expand(-1, count)
+
+    def test_aligns_the_three_views_and_their_audio_to_the_exact_same_clock(self):
+        with patch("yunlu_nodes.authored_av_cut_align.detected_cuts", return_value=[44, 82]), patch(
+            "yunlu_nodes.authored_av_cut_align.tempo", side_effect=self.tempo,
+        ):
+            images, sound, report = self.node.apply(self.video, self.audio, json.dumps(self.metadata), True)
+        self.assertEqual(images[:, 0, 0, 0][[0, 38, 39, 77, 78, 119]].tolist(), [0, 43, 44, 81, 82, 119])
+        self.assertEqual(sound["waveform"].shape, (1, 2, 160000))
+        self.assertTrue(torch.allclose(sound["waveform"], torch.full((1, 2, 160000), 0.05)))
+        self.assertTrue(json.loads(report)["applied"])
+
+    def test_protected_shots_pass_through_before_running_a_detector(self):
+        for flag, value in (("speaker_units", [{"voice": 2}]), ("authored_insert_windows", [{"start": 39}]),
+                            ("first_frame_enabled", True), ("continuation", True)):
+            with self.subTest(flag=flag), patch("yunlu_nodes.authored_av_cut_align.detected_cuts") as detector:
+                metadata = {**self.metadata, flag: value}
+                images, sound, report = self.node.apply(self.video, self.audio, json.dumps(metadata), True)
+                detector.assert_not_called()
+                self.assertIs(images, self.video)
+                self.assertIs(sound, self.audio)
+                self.assertFalse(json.loads(report)["applied"])
+
+    def test_rejects_competing_cuts_and_excessive_segment_speed(self):
+        for detected, planned in (([44, 53, 82], [0, 39, 78, 120]), ([46, 82], [0, 39, 78, 120]),
+                                  ([19, 37, 58, 74, 90, 104], [0, 19, 38, 58, 77, 96, 110, 120])):
+            self.assertFalse(verified_intervals(detected, planned))
+
+    def test_missing_encoder_does_not_retime_just_the_video(self):
+        with patch("yunlu_nodes.authored_av_cut_align.detected_cuts", side_effect=FileNotFoundError):
+            images, sound, audit = self.node.apply(self.video, self.audio, json.dumps(self.metadata), True)
+        self.assertIs(images, self.video)
+        self.assertIs(sound, self.audio)
+        self.assertEqual(json.loads(audit)["reason"], "alignment_unavailable")

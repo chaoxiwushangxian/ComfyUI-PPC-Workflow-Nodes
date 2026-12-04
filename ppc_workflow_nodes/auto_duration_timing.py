@@ -6,6 +6,7 @@ import json
 import math
 import re
 
+from .pause_policy import _holds
 from .serialize import pack_error, pack_success
 
 
@@ -80,6 +81,11 @@ def build_timing_hints(plan_text: str, options_text: str):
             errors.append("short_s_clock_unsupported")
         if re.search(r"\d+:\d+:\d+", outside):
             errors.append("hh_mm_ss_clock_unsupported")
+        require_silent_hold = (
+            options.get("require_authored_silent_hold") is True
+            and options.get("duration_mode") == "自动时长"
+            and any(not shot["visual_only"] for shot in plan["shots"])
+        )
         for index, shot in enumerate(plan["shots"]):
             start_authored = shot.get("authored_start")
             end_authored = shot.get("authored_end")
@@ -120,7 +126,13 @@ def build_timing_hints(plan_text: str, options_text: str):
             if not local and start_authored is not None and index and start_authored != global_end:
                 errors.append("noncontiguous_authored_shots")
             if shot["visual_only"] and duration <= 0:
-                errors.append("visual_only_duration_unknown")
+                if require_silent_hold:
+                    # Use the same quiet-hold syntax advertised by the first-error hint.
+                    duration = _holds(shot["body"]) if end_authored is None else duration
+                    if duration <= 0:
+                        raise AssertionError(f"silent_hold_without_duration: shot={index + 1}")
+                else:
+                    errors.append("visual_only_duration_unknown")
             hints.append(
                 {
                     "start": start,
@@ -283,6 +295,11 @@ def build_duration_estimate(plan_text: str, options_text: str):
                 speech += estimate
                 silence += before
             tail = hint["tail"]
+            if (options.get("require_authored_silent_hold") is True and duration_mode == "自动时长"
+                    and shot is plan["shots"][-1] and not tail
+                    and re.search(r"\bbrief (?:stable )?final frame holds?\b", shot["tail"], re.I)):
+                # A brief final hold already defaults to approximately half a second.
+                tail = 0.5
             if not shot["visual_only"] and not tail and re.search(
                 r"\b(?:holds?|pauses?|fades?|dissolves?|ending|outro)\b", shot["tail"], re.I
             ):
@@ -334,6 +351,12 @@ def build_duration_estimate(plan_text: str, options_text: str):
                 for item in unknown
             )
         )
+        if fallback and options.get("require_authored_silent_hold") is True:
+            # Several explicit cutaway lengths are not the film's authored duration.
+            authored = hints["summary_seconds"] or (
+                authored if all(hint["end"] is not None for hint in hints["shots"]) else 0
+            )
+            fallback = 4 <= authored <= cap
         if fallback:
             options["selected_seconds"] = authored
         cursor = 0

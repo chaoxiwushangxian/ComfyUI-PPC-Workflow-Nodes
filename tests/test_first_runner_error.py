@@ -1,4 +1,9 @@
+import json
 import unittest
+
+from ppc_workflow_nodes.adapter import build_adapter_result
+from ppc_workflow_nodes.auto_duration_timing import run_duration_estimate, run_timing_hints
+from ppc_workflow_nodes.parser import build_parser_result
 
 from ppc_workflow_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess, STAGES
@@ -13,10 +18,63 @@ class FirstRunnerErrorTest(unittest.TestCase):
         required = node.INPUT_TYPES()["required"]
         self.assertEqual(tuple(required), ("result_text", "has_error", "source_node"))
         self.assertEqual(required["source_node"], (list(STAGES),))
-        self.assertEqual(len(STAGES), 16)
+        self.assertEqual(len(STAGES), 17)
+        self.assertIn("720003", STAGES)
         self.assertIn("414013", STAGES)
         self.assertIn("7801602", STAGES)
         self.assertEqual(node().run(' {"value": 1} ', False, "500024"), (' {"value": 1} ',))
+
+    def test_mixed_native_auto_reports_only_an_unresolved_silent_shot(self):
+        flags = "false,true,true,true,true,true,true,true,true|true,true,true|true,true,true|30"
+        script = (
+            "subject_definitions:\n<Subject 1> is the host from <Picture 1>.\n"
+            "detailed_description:\n[Shot 1]\n<Subject 1> speaks: <d>[Chinese]大家好。</d>\n"
+            "[Shot 2]\nThe camera shows the sign from <Picture 1>. No person is visible.\n"
+            "overall_soundscape:\nOnly quiet room tone."
+        )
+
+        def prepare(source, mode="自动时长", strict=True):
+            env = build_adapter_result(source, flags)
+            plan = build_parser_result(env["parser_input"], scene_scope_contract=True)
+            self.assertEqual(plan["mode"], "without_voice")
+            options = {"duration_mode": mode, "selected_seconds": 30, "require_authored_silent_hold": strict}
+            return run_timing_hints(json.dumps(plan), json.dumps(options))
+
+        result, _, has_error = prepare(script)
+        self.assertTrue(has_error)
+        with self.assertRaisesRegex(ValueError, "第 2 镜缺少可用的时长"):
+            PPCRequireRunnerSuccess().run(result, has_error, "720003")
+        for hold in ("Hold for 2 seconds.", "本镜无对白，停留 2 秒。"):
+            repaired = script.replace("No person is visible.", "No person is visible. " + hold)
+            result, _, has_error = prepare(repaired)
+            self.assertFalse(has_error, result)
+            self.assertEqual(json.loads(result)["prompt_timing_hints"]["shots"][1]["visual_seconds"], 2)
+        quantified = script.replace("No person is visible.", "No person is visible. 本镜无对白，停留 4 秒。")
+        speaking_end = quantified.replace(
+            "overall_soundscape:", "[Shot 3]\n<Subject 1> speaks: <d>[Chinese]下次再见。</d>\n"
+            "His lips then close naturally as the brief final frame holds.\noverall_soundscape:")
+        hints, _, failed = prepare(speaking_end)
+        self.assertFalse(failed, hints)
+        envelope = build_adapter_result(speaking_end, flags)
+        native = build_parser_result(envelope["parser_input"], scene_scope_contract=True)
+        estimate, _, failed = run_duration_estimate(json.dumps(native), hints)
+        self.assertFalse(failed, estimate)
+        parsed = json.loads(estimate)
+        self.assertEqual(parsed["duration_estimate"]["shots"][-1]["tail_seconds"], 0.5)
+        self.assertEqual(parsed["duration_estimate"]["shots"][1]["silence_seconds"], 4)
+        self.assertEqual(parsed["duration_estimate"]["decision"], "estimate_applied")
+        longer_hold = speaking_end.replace("the brief final frame holds", "the final frame holds for a while")
+        hints, _, failed = prepare(longer_hold)
+        self.assertFalse(failed, hints)
+        envelope = build_adapter_result(longer_hold, flags)
+        native = build_parser_result(envelope["parser_input"], scene_scope_contract=True)
+        estimate, _, failed = run_duration_estimate(json.dumps(native), hints)
+        self.assertFalse(failed, estimate)
+        self.assertEqual(json.loads(estimate)["selected_seconds"], 30)
+        for args in (("自定义时长", True), ("自动时长", False)):
+            result, _, has_error = prepare(script, *args)
+            self.assertFalse(has_error, result)
+            self.assertIn("visual_only_duration_unknown", json.loads(result)["prompt_timing_hints"]["errors"])
 
     def test_failure_keeps_first_node_and_known_code(self):
         node = PPCRequireRunnerSuccess()

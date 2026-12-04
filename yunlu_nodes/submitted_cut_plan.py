@@ -134,7 +134,7 @@ def native_speech_fits_clock(plan, bounds):
 
 
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
-                      group_reference_voices=False, protect_native_speech_clock=False):
+                      group_reference_voices=False, protect_native_speech_clock=False, diagnostics=None):
     source=json.loads(env["parser_input"])["prompt"]
     if SAME.search(env["source"]): return None
     pictures=env["inventory"]["images"]
@@ -222,6 +222,16 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     }
     ends = natural_blocks(bounds, blocked, authored_clock=bool(signed or any(ranges)))
     if not ends:
+        if diagnostics is not None and bounds[-1] > 480 and (signed or any(ranges)):
+            # Distinguish a timing conflict from a cut that would split an utterance.
+            possible = natural_blocks(bounds, authored_clock=True) if blocked else ()
+            conflicting = sorted(set(possible) & blocked)
+            diagnostics.update(
+                reason="dialogue_crosses_cut" if conflicting else "no_safe_duration_cut",
+                authored_frames=bounds[-1], cut_frames=bounds[1:-1],
+                conflicting_cuts=[{"after_shot": i, "before_shot": i + 1, "frame": bounds[i]}
+                                  for i in conflicting],
+            )
         return None
     # Even with one render per shot, explicit silent ranges can correct a
     # delivery clock rounded to the native sampling grid.

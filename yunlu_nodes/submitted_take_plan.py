@@ -174,13 +174,15 @@ class PPCSubmittedTakePlan:
                 if short_custom:
                     request["selected_seconds"] = unclamped_custom_seconds
                 candidate=grouped_plan(plan,request,duration_mode)
+                diagnostics = {}
                 if candidate is None and group_authored_cuts:
                     from .submitted_cut_plan import authored_cut_plan
                     candidate=authored_cut_plan(
                         plan,request,duration_mode,
                         group_authored_inserts=group_authored_inserts and emit_authored_windows,
                         group_reference_voices=group_reference_voices and emit_authored_windows,
-                        protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows)
+                        protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows,
+                        diagnostics=diagnostics)
                 if candidate and emit_authored_windows:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)
@@ -211,6 +213,9 @@ class PPCSubmittedTakePlan:
                             segment["preserve_native_spoken_output"]=True
                             segment["delivered_frames"]=segment["model_frames"]
                     return json.dumps(candidate,ensure_ascii=False),True
+                if diagnostics:
+                    plan["submitted_cut_diagnostic"] = diagnostics
+                    return json.dumps(plan, ensure_ascii=False), False
                 exact_four = (duration_mode == "自定义时长" and unclamped_custom_seconds == 4
                               and request.get("selected_seconds") == 4)
                 if ((short_custom or exact_four) and request.get("raw_route") is True

@@ -15,8 +15,13 @@ EXISTING_TIMING = re.compile(
     re.I,
 )
 PAUSE = re.compile(
-    r"(?:停顿\s*|pause(?:\s+for)?\s+)(\d+(?:\.\d+)?)\s*(?:秒|seconds?|s)[.。]?", re.I,
+    r"(?:(?:(?:两人|双方|[AB])\s*)?(?:停顿|静默|沉默)\s*(?:约莫|大约|约|大概|至少)?\s*"
+    r"(?P<zh>\d+(?:\.\d+)?|半|一|两|二)\s*秒(?:钟)?"
+    r"|pause(?:\s+for)?\s+(?P<en>\d+(?:\.\d+)?)\s*(?:seconds?|s))[.。]?", re.I,
 )
+ACTION = re.compile(r"^(?:动作|导演指令)\s*:\s*(.*)$")
+QUOTED = re.compile(r'“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"')
+PAUSE_SECONDS = {"半": Fraction(1, 2), "一": Fraction(1), "两": Fraction(2), "二": Fraction(2)}
 HAN = re.compile(r"[\u3400-\u9fff]")
 WORDS = re.compile(r"[A-Za-z0-9]+")
 LABEL_PUNCTUATION = str.maketrans("：（）", ":()")
@@ -30,6 +35,22 @@ def minimum_speech_ms(speech):
     if not glyphs and not words:
         return None
     return max(400, glyphs * 250 + words * 420 + 140)
+
+
+def authored_pause_ms(direction):
+    direction = direction.strip()
+    action = ACTION.fullmatch(direction)
+    if action:
+        unquoted = QUOTED.sub("…", action[1])
+        clauses = re.split(r"[，,。；;]", unquoted)
+    else:
+        clauses = [direction]
+    matches = [match for clause in clauses if (match := PAUSE.fullmatch(clause.strip()))]
+    if len(matches) != 1:
+        return None if matches else 0
+    value = matches[0]["zh"] or matches[0]["en"]
+    seconds = PAUSE_SECONDS[value] if value in PAUSE_SECONDS else Fraction(value)
+    return math.ceil(seconds * 1000)
 
 
 def prepare_timed_prompt(prompt, duration, is_final, tail_seconds, voice_bindings):
@@ -71,8 +92,10 @@ def prepare_timed_prompt(prompt, duration, is_final, tail_seconds, voice_binding
         if utterance is None:
             if has_unparsed_speech(stripped):
                 return prompt
-            if timed_pause := PAUSE.fullmatch(stripped.strip()):
-                pause += math.ceil(Fraction(timed_pause[1]) * 1000)
+            stated_pause = authored_pause_ms(stripped)
+            if stated_pause is None:
+                return prompt
+            pause += stated_pause
             continue
 
         name, (lo, hi) = utterance
@@ -118,6 +141,69 @@ def prepare_timed_prompt(prompt, duration, is_final, tail_seconds, voice_binding
     return candidate if parse_named_turns(candidate) is not None else prompt
 
 
+
+SINGLE_SPEECH = re.compile(r"^[ \t]*(?:角色[ \t]*)?([AB])\s*:\s*(\S.*)$", re.I)
+
+
+def prepare_single_reference_prompt(prompt, duration, is_final, tail_seconds, owner):
+    """Schedule closed A/B handoffs without expanding or replacing dialogue."""
+    if owner not in ("A", "B"):
+        return prompt
+    try:
+        budget_ms = Fraction(str(duration)) * 1000
+        hold_ms = Fraction(str(tail_seconds)) * 1000 if is_final else 0
+    except (ValueError, ZeroDivisionError):
+        return prompt
+    if budget_ms <= 0 or hold_ms < 0:
+        return prompt
+
+    lines = prompt.splitlines(keepends=True)
+    cursor = 100
+    pause = 0
+    changes = {}
+    roles = set()
+    for index, original in enumerate(lines):
+        line = original.rstrip("\r\n")
+        normalized = line.translate(LABEL_PUNCTUATION)
+        if EXISTING_TIMING.search(normalized) or RANGE.match(normalized):
+            return prompt
+        read = SINGLE_SPEECH.fullmatch(normalized)
+        if read is None:
+            if has_unparsed_speech(normalized.strip()):
+                return prompt
+            stated_pause = authored_pause_ms(normalized)
+            if stated_pause is None:
+                return prompt
+            if changes:
+                pause += stated_pause
+            continue
+
+        role = read[1].upper()
+        source = line[slice(*read.span(2))]
+        if TAG.fullmatch(source):
+            spoken = source[3:-4]
+        elif "<" not in source and ">" not in source and not re.search(r"[。！？;；][ \t]*[AB][：:]", source):
+            spoken = source
+            source = f"<d>{source}</d>"
+        else:
+            return prompt
+        length = minimum_speech_ms(spoken)
+        if length is None:
+            return prompt
+        start = cursor + (max(120, pause) if changes else 0)
+        stop = start + length
+        binding = "with <Audio 1>" if role == owner else "without a voice reference"
+        clock = lambda value: f"{value // 60000}:{value // 1000 % 60:02d}.{value % 1000:03d}"
+        changes[index] = (f"{role} alone speaks {binding} from {clock(start)}, "
+                          f"finishes by {clock(stop)}: {source}{original[len(line):]}")
+        roles.add(role)
+        cursor, pause = stop, 0
+
+    if roles != {"A", "B"} or cursor + max(pause, hold_ms) > budget_ms:
+        return prompt
+    return "".join(changes.get(index, line) for index, line in enumerate(lines))
+
+
 class PPCH3TimedSpeakerPlan:
     CATEGORY = "PPC/H3"
     FUNCTION = "prepare"
@@ -132,7 +218,14 @@ class PPCH3TimedSpeakerPlan:
             "is_final": ("BOOLEAN", {"default": False}),
             "tail_seconds": ("FLOAT", {"default": 0.5, "min": 0.0}),
             "voice_bindings": ("STRING", {"multiline": True, "default": ""}),
+        }, "optional": {
+            "single_reference_role": (["disabled", "A", "B"], {"default": "disabled"}),
         }}
 
-    def prepare(self, prompt, duration, is_final, tail_seconds, voice_bindings):
+    def prepare(self, prompt, duration, is_final, tail_seconds, voice_bindings,
+                single_reference_role="disabled"):
+        if single_reference_role != "disabled":
+            if voice_bindings.strip():
+                return (prompt,)
+            return (prepare_single_reference_prompt(prompt, duration, is_final, tail_seconds, single_reference_role),)
         return (prepare_timed_prompt(prompt, duration, is_final, tail_seconds, voice_bindings),)

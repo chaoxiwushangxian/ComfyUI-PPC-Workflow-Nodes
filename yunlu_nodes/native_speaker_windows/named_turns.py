@@ -26,8 +26,12 @@ NAMED = re.compile(
 )
 PLAIN = re.compile(rf"({NAME})\s*:\s*(.+)")
 TAG = re.compile(r"<d>[^<>]+</d>", re.I)
+ROLE_NOTE = re.compile(r"^(?:角色|人物)\s*:\s*(.*)$")
+ROLE_NOTE_OWNER = re.compile(r"^([AB])(?=\s|外观|音色|在|用|[:(])")
+ROLE_NOTE_AUDIO = re.compile(r"音色\s*(?:使用|用|绑定|[:=])\s*@(?:音频|音色)\s*([12])(?!\d)")
 NON_SPEECH = {
     "画面", "动作", "场景", "音效", "环境声", "声音", "音乐", "镜头", "导演", "导演指令",
+    "角色", "人物", "参考用途", "收尾",
     "summary", "detailed_description", "overall_soundscape", "non_diegetic_music", "subject_definitions",
     "audio 1", "audio 2", "action", "setting", "camera", "sound", "music", "ambience", "performance",
 }
@@ -42,6 +46,21 @@ def split_bindings(lines):
     owners = {}
     content = []
     for index, line in enumerate(lines):
+        note = ROLE_NOTE.fullmatch(line.strip())
+        if note and re.search(r"@(?:音频|音色)", note[1]):
+            name = ROLE_NOTE_OWNER.match(note[1])
+            refs = ROLE_NOTE_AUDIO.findall(note[1])
+            roles = {match[1] for clause in re.split(r"[；;]", note[1])
+                     if (match := ROLE_NOTE_OWNER.match(clause.strip()))}
+            if (not name or roles != {name[1]} or len(refs) != 1
+                    or len(re.findall(r"@(?:音频|音色)", note[1])) != 1):
+                return None, []
+            owner, slot = name[1].casefold(), refs[0]
+            if owner in owners and owners[owner] != slot:
+                return None, []
+            owners[owner] = slot
+            content.append((index, line))
+            continue
         parts = [part.strip().rstrip("。") for part in line.split(";") if part.strip()]
         matches = [next((match for pattern in BINDINGS
                          if (match := pattern.fullmatch(part))), None) for part in parts]
@@ -72,7 +91,10 @@ def named_utterance(line):
 
 
 def has_unparsed_speech(line):
-    return bool(re.search(r"</?d>|^(?:台词|旁白|内心独白|Within this shot)", line, re.I))
+    return bool(re.search(
+        r"</?d>|^(?:台词|旁白|内心独白|Within this shot|[AB]\s*的\s*(?:台词|旁白|内心独白)\s*:)",
+        line, re.I,
+    ))
 
 
 def parse_named_turns(prompt):

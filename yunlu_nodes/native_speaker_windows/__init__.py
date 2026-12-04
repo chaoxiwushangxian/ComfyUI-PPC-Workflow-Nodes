@@ -38,6 +38,30 @@ def parse_turns(prompt):
     return turns
 
 
+
+SINGLE_LINE = re.compile(
+    r"^([AB]) alone speaks (with <Audio 1>|without a voice reference) "
+    r"from ([0-9]+:[0-5][0-9](?:[.][0-9]+)?), finishes by "
+    r"([0-9]+:[0-5][0-9](?:[.][0-9]+)?): <d>[^<>]+</d>[ \t]*\r?$",
+    re.MULTILINE,
+)
+
+
+def parse_single_reference_turns(prompt, owner):
+    matches = list(SINGLE_LINE.finditer(prompt))
+    if len(matches) != prompt.count("<d>") or {m[1] for m in matches} != {"A", "B"}:
+        return None
+    turns = []
+    for role, binding, start, stop in (m.groups() for m in matches):
+        lo, hi = seconds(start), seconds(stop)
+        if (binding == "with <Audio 1>") != (role == owner):
+            return None
+        if hi <= lo or (turns and lo < turns[-1][1]):
+            return None
+        turns.append((lo, hi, role))
+    return turns
+
+
 def windows_for(turns, audio_times):
     # Native H3 audio tokens span 0.6 frames at 24 fps.
     centres = [Fraction(2 * i + 1, 80) for i in range(audio_times)]
@@ -61,19 +85,27 @@ class PPCNativeSpeakerWindows:
     def INPUT_TYPES(cls):
         return {
             "required": {"model": ("MODEL",), "prompt": ("STRING", {"forceInput": True})},
-            "optional": {"diagnose_sampling": ("BOOLEAN", {"default": False})},
+            "optional": {
+                "diagnose_sampling": ("BOOLEAN", {"default": False}),
+                "single_reference_role": (["disabled", "A", "B"], {"default": "disabled"}),
+            },
         }
 
     RETURN_TYPES = ("MODEL",)
     FUNCTION = "apply"
     CATEGORY = "PPC/H3"
 
-    def apply(self, model, prompt, diagnose_sampling=False):
-        return self._apply(model, prompt, diagnose_sampling)
+    def apply(self, model, prompt, diagnose_sampling=False, single_reference_role="disabled"):
+        return self._apply(model, prompt, diagnose_sampling, single_reference_role=single_reference_role)
 
-    def _apply(self, model, prompt, diagnose_sampling=False, report=None, head_tile=4):
+    def _apply(self, model, prompt, diagnose_sampling=False, report=None, head_tile=4,
+               single_reference_role="disabled"):
+        if single_reference_role not in ("disabled", "A", "B"):
+            raise ValueError("Invalid single reference role")
+        reference_roles = ("A", "B") if single_reference_role == "disabled" else (single_reference_role,)
         try:
-            turns = parse_turns(prompt)
+            turns = (parse_turns(prompt) if len(reference_roles) == 2
+                     else parse_single_reference_turns(prompt, single_reference_role))
         except ValueError:
             turns = None
         if turns is None:
@@ -105,8 +137,9 @@ class PPCNativeSpeakerWindows:
                 reason = "negative_condition"
             elif 1 in flags:
                 reason = "mixed_conditions"
-            elif ref_count != 2:
-                reason = "positive_without_two_audio_references"
+            elif ref_count != len(reference_roles):
+                reason = ("positive_without_two_audio_references" if len(reference_roles) == 2
+                          else "positive_without_one_audio_reference")
             if reason is not None:
                 if diagnostics is not None:
                     diagnostics.bypass(reason)
@@ -116,11 +149,12 @@ class PPCNativeSpeakerWindows:
             key = layout.signature, tuple(layout.segments)
             if key not in routes:
                 windows = windows_for(turns, layout.signature[-1])
-                routes[key] = build_speaker_attention(layout, windows, ("A", "B"), head_tile=head_tile), windows
+                routes[key] = build_speaker_attention(layout, windows, reference_roles, head_tile=head_tile), windows
             route, windows = routes[key]
             on_routed = None
             if diagnostics is not None:
-                on_routed = diagnostics.block(layout, windows, index, "sage" if sage is not None else "native", route.head_tile)
+                on_routed = diagnostics.block(layout, windows, index, "sage" if sage is not None else "native",
+                                              route.head_tile, reference_roles)
             if sage is not None:
                 return route.run_sage_block(args, callbacks, sage, on_routed=on_routed)
             return route.run_block(args, callbacks, on_routed=on_routed)
@@ -152,13 +186,15 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
         # A cached capture would carry observations from an earlier execution.
         return float("nan")
 
-    def capture(self, model, prompt, diagnose_sampling=False, head_tile=4):
+    def capture(self, model, prompt, diagnose_sampling=False, head_tile=4,
+                single_reference_role="disabled"):
         from .speaker_diagnostics import SamplingReport
 
         if type(head_tile) is not int or head_tile not in (4, 8):
             raise ValueError("Speaker attention head tile must be 4 or 8")
         report = SamplingReport()
-        routed, = self._apply(model, prompt, diagnose_sampling, report, head_tile=head_tile)
+        routed, = self._apply(model, prompt, diagnose_sampling, report, head_tile=head_tile,
+                              single_reference_role=single_reference_role)
         return routed, report
 
 

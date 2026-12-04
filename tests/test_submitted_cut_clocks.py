@@ -5,7 +5,7 @@ from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.audio_route import GROUPED_VOICE_CUE, route_single_speaker
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
 from ppc_workflow_nodes.fixed_text_nodes import (
-    _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500116,
+    _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500050, _fixed_500116,
 )
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
 from ppc_workflow_nodes.measured_clock import build_duration_plan
@@ -35,6 +35,25 @@ def compile_reference_speech(source, seconds, line_seconds):
 
 
 class CutClock(unittest.TestCase):
+    def test_cover_sentence_keeps_final_shot_end_under_automatic_duration(self):
+        from ppc_workflow_nodes.auto_duration_timing import build_timing_hints
+
+        actions = ["At 00:00.000,\nThis shot covers 00:00.000–00:03.000. Show the table.",
+                   "At 00:03.000,\nThis shot covers 00:03.000–00:06.000. Show the window."]
+        _, env = request(1, actions, 30, "Indoor room.", direction="Hard cuts.")
+        parsed = build_parser_result(env["parser_input"])
+        text, _, failed = _fixed_500050(json.dumps(parsed))
+        self.assertFalse(failed, text)
+        hints = build_timing_hints(text, json.dumps({"selected_seconds": 30, "duration_mode": "自动时长"}))
+        self.assertEqual(hints["prompt_timing_hints"]["authored_total"], 6)
+        self.assertEqual(hints["prompt_timing_hints"]["errors"], [])
+        self.assertEqual(json.loads(text)["shots"][-1]["body"], parsed["shots"][-1]["body"])
+        shot = parsed["shots"][-1]
+        shot["body"] = shot["body"].replace("covers 00:03.000", "covers 00:04.000")
+        message, _, failed = _fixed_500050(json.dumps(parsed))
+        self.assertTrue(failed)
+        self.assertIn("conflicting_beat_start", message)
+
     def test_explicit_silent_ranges_override_native_frame_rounding(self):
         actions = ["From 00:00.000 to 00:03.000, Show the table.",
                    "From 00:03.000 to 00:06.000, Show the window.",

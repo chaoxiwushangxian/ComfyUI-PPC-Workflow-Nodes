@@ -1113,6 +1113,14 @@ def _fixed_500050(input_text, input_json=""):
             return [m[0],m[1],m[2],m.end()] if m else None
         for shot in p['shots']:
             body=staged('view',shot['body'],parser_view)
+            # Some submitted headers repeat their start and state the full shot
+            # interval in the next sentence. Keep the original shot text intact.
+            covered = re.match(
+                r'^At\s+('+number+r')\s*[,，]\s*This shot covers\s+'
+                r'('+number+r')\s*[-–—]\s*('+number+r')\.(?=\s|$)', body, re.I)
+            if covered:
+                assert clock(covered[1]) == clock(covered[2]), 'conflicting_beat_start'
+                body = covered[2] + ' to ' + covered[3] + ', ' + body[covered.end():]
             found=staged('span',body,span_view)
             start=None;end=None
             if temporal(found,body):

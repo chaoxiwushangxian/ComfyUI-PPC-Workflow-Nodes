@@ -165,10 +165,13 @@ class PPCSubmittedTakePlan:
                 request=json.loads(current_request)
                 # Group the authored content clock before the delivery floor adds a quiet tail.
                 # The scalar floor still applies to the original route if grouping falls back.
-                if (duration_mode == "自定义时长"
-                        and type(unclamped_custom_seconds) in (int, float)
-                        and 0 < unclamped_custom_seconds < 5
-                        and request.get("selected_seconds") == 5):
+                short_custom = (
+                    duration_mode == "自定义时长"
+                    and type(unclamped_custom_seconds) in (int, float)
+                    and 0 < unclamped_custom_seconds < 5
+                    and request.get("selected_seconds") == 5
+                )
+                if short_custom:
                     request["selected_seconds"] = unclamped_custom_seconds
                 candidate=grouped_plan(plan,request,duration_mode)
                 if candidate is None and group_authored_cuts:
@@ -208,6 +211,12 @@ class PPCSubmittedTakePlan:
                             segment["preserve_native_spoken_output"]=True
                             segment["delivered_frames"]=segment["model_frames"]
                     return json.dumps(candidate,ensure_ascii=False),True
+                if (short_custom and request.get("raw_route") is True
+                        and len(plan["segments"]) == 1 and plan["segments"][0].get("raw_passthrough")):
+                    # The delivery floor sees the compiler's clamped seconds.
+                    # Preserve the selected content time for its closing cue.
+                    plan["requested_content_seconds"] = unclamped_custom_seconds
+                    return json.dumps(plan, ensure_ascii=False), False
             except (KeyError,TypeError,ValueError,IndexError,OverflowError):
                 pass
         return native_plan,False

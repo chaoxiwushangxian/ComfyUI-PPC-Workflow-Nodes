@@ -31,6 +31,10 @@ def padding_start_frame(plan, last):
     if (not declared and FIRST_FOUR_SECONDS.search(prompt)
             and SILENT_END.search(prompt) and AFTER_ACTION.search(prompt)):
         declared = {4.0}
+    if not declared:
+        selected = plan.get("requested_content_seconds")
+        if type(selected) in (int, float) and 0 < selected < 5:
+            declared = {selected}
     if len(declared) == 1:
         seconds, = declared
         if 0 < seconds <= MINIMUM_FRAMES / FPS:

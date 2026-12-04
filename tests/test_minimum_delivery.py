@@ -72,7 +72,8 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
                     padded, = pad(prepared, compact_silent_sample=True)
                     segment, = json.loads(padded)["segments"]
                     self.assertEqual((segment["keep_count"], segment["model_frames"]), (120, 141))
-                    self.assertIn(f"From {start}s through 5.875s", segment["prompt"])
+                    expected_start = "4.000" if mode == "自定义时长" and prompt == body else start
+                    self.assertIn(f"From {expected_start}s through 5.875s", segment["prompt"])
                     self.assertTrue(segment["prompt"].startswith(prompt))
                     self.assertEqual(segment["prompt"].count("<Audio 1>"), 1)
 

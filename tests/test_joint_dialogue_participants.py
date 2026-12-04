@@ -46,3 +46,31 @@ class JointDialogueTest(unittest.TestCase):
         self.assertNotIn("same speaker identity", joint["prompt"])
         self.assertIn("speak it together once", joint["prompt"])
         self.assertEqual(joint["prompt"].count("<d>[Chinese]干杯！</d>"), 1)
+
+    def test_only_authored_joint_cut_overrides_generic_pacing(self):
+        shared = "<Subject 1>, <Subject 2> (S1,S2) shout together: "
+        solo = "<Subject 1> (S1) speaks: "
+        ending = "The shot ends exactly on the final syllable of that joint toast."
+        for line, action, trailing, enforced in (
+            (shared, ending, "", True),
+            (shared, "Hold the final pose.", "", False),
+            (shared, "The shot ends exactly on the final syllable of the earlier solo line.", "", False),
+            (solo, ending, "", False),
+            (shared, ending, "\n" + solo + "<d>[Chinese]再见。</d>", False),
+        ):
+            with self.subTest(line=line, action=action, trailing=trailing):
+                body = (solo + "<d>[Chinese]来。</d>\n" + action + "\n" + line + "<d>[Chinese]干杯！</d>" + trailing)
+                prompt = ("<Subject 1> uses <Audio 1>.\n<Subject 2> has natural voices.\n"
+                          "detailed_description:\n[Shot 1]\n" + body + "\noverall_soundscape:\nRoom tone.")
+                source = build_parser_result(json.dumps({"prompt": prompt, "audios": [1]}))
+                temporal, _, error = _fixed_500043(json.dumps(source))
+                self.assertFalse(error, temporal)
+                blocks = list(range(len(source["rows"])))
+                windows = {"measured_windows": [{"shot": 0, "source_blocks": blocks, "seconds": 5}]}
+                plan = json.dumps(build_duration_plan(temporal, json.dumps(windows)))
+                for runner in (_fixed_500042, _fixed_500044):
+                    plan, _, error = runner(plan, temporal)
+                    self.assertFalse(error, plan)
+                output = json.loads(plan)["segments"][0]["prompt"]
+                self.assertEqual("End the shot on its final syllable." in output, enforced)
+                self.assertEqual("numeric speaking deadlines are advisory" in output, not enforced)

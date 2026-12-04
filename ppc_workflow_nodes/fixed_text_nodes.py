@@ -10,7 +10,7 @@ import math
 import re
 
 from .serialize import pack_error, pack_success
-from .minimum_delivery import SPOKEN_DEFAULT_PACING
+from .minimum_delivery import SPOKEN_ACTION_PACING, SPOKEN_DEFAULT_PACING
 
 _UNBOUND_LOCAL = re.compile(
     r"(?:cannot access local variable '([^']+)' where it is not associated with a value"
@@ -1299,6 +1299,16 @@ def _fixed_500044(input_text, input_json=""):
             pacing=SPOKEN_DEFAULT_PACING if plan['mode']=='with_voice' else 'Follow the chosen total duration, the authored actions, their exact lines and the intentional pauses.'
             sound='Generate synchronized native voice and mouth motion using the same speaker identity and natural delivery as the uploaded voice reference. The reference supplies vocal identity, never source words to repeat. Treat every supplied dialogue block above as a verbatim script. Speak every word once, in order; preserve short words and particles. After each scripted line ends, continue its described physical action with natural breathing or the requested ambience until the next scripted line. Do not fill a pause with speech. Do not invent a sign-off, greeting, filler, repetition, or extra line. Background music must not introduce unscripted vocals or intelligible words.' if plan['mode']=='with_voice' else 'Generate the requested native audio and only the exact specified dialogue. Treat every supplied dialogue block above as a verbatim script. Speak every word once, in order; preserve short words and particles. After the final scripted word, finish with natural silent breathing or the requested ambience. Do not invent a sign-off, greeting, filler, repetition, or extra line.'
             if plan['mode'] == 'with_voice' and any(unit.get('participants') for unit in s.get('speaker_units', [])):
+                # Only a shot-final joint line can carry an authored end-on-speech cut.
+                final_unit = s['speaker_units'][-1]
+                if (final_unit.get('participants') and provenance
+                        and final_unit.get('source_block') == shot['source_blocks'][-1]
+                        and re.search(r'(?:^|[.!?]\s+)the shot ends exactly on the final syllable'
+                                      r'(?: of (?:that|the) (?:joint toast|joint line|shared line))?[.;!](?=\s|$)',
+                                      provenance[-1]['original_action'], re.I | re.M)):
+                    pacing = (SPOKEN_ACTION_PACING + ' Keep preceding lines at their natural pace. '
+                              'Complete the authored lead-in before the final joint line. '
+                              'End the shot on its final syllable.')
                 sound = ('Follow the speaker assignments for each line. For a jointly assigned line, '
                          'the named participants speak it together once, each with their own voice. '
                          'Apply each uploaded voice reference only to its declared speaker. '

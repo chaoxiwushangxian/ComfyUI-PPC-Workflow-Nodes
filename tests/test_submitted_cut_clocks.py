@@ -1,14 +1,85 @@
 import json,unittest
 from copy import deepcopy
+from ppc_workflow_nodes.adapter import build_adapter_result
+from ppc_workflow_nodes.audio_route import route_single_speaker
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
-from ppc_workflow_nodes.fixed_text_nodes import _fixed_414013, _fixed_500116
+from ppc_workflow_nodes.fixed_text_nodes import (
+    _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500116,
+)
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
+from ppc_workflow_nodes.measured_clock import build_duration_plan
+from ppc_workflow_nodes.parser import build_parser_result
 from test_submitted_take_plan import request
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 from yunlu_nodes.submitted_cut_plan import CLOCK, authored_cut_plan, natural_blocks
 
 
 class CutClock(unittest.TestCase):
+    def test_reference_voice_group_keeps_physical_audio_slots_and_authored_dialogue(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+summary:
+The host greets a guest.
+retention_analysis:
+Keep each identity.
+detailed_description:
+[Shot 1]
+<Subject 1> (S1) says: <d>[English]Good morning.</d>
+[Shot 2]
+<Subject 2> (S2) says: <d>[English]Please come in.</d>
+overall_soundscape:
+Retain the ambient sound of the room.
+non_diegetic_music:
+None.
+"""
+        env = build_adapter_result(
+            source, "false,false,true,true,true,true,true,true,true|false,false,true|true,true,true|20")
+        parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
+        temporal, _, failed = _fixed_500043(json.dumps(parsed))
+        self.assertFalse(failed, temporal)
+        parsed = json.loads(temporal)
+        measured = {"measured_windows": [
+            {"shot": 0, "source_blocks": [0], "seconds": 4},
+            {"shot": 1, "source_blocks": [1], "seconds": 5},
+        ]}
+        native = build_duration_plan(json.dumps(parsed), json.dumps(measured))
+        for runner in (_fixed_500042, _fixed_500044):
+            output, _, failed = runner(json.dumps(native), json.dumps(parsed))
+            self.assertFalse(failed, output)
+            native = json.loads(output)
+
+        node = PPCSubmittedTakePlan()
+        opts = dict(enabled=True, group_authored_cuts=True, duration_mode="自定义时长",
+                    emit_authored_windows=True, preserve_spoken_output=True)
+        payload = json.dumps(native)
+        self.assertEqual(node.apply(payload, json.dumps(env), **opts), (payload, False))
+        opts["group_reference_voices"] = True
+        packed, active = node.apply(payload, json.dumps(env), **opts)
+        self.assertTrue(active)
+        group, = json.loads(packed)["segments"]
+        self.assertEqual(group["confirmed_group_voice_slots"], [1, 2])
+        self.assertEqual([(u["subject"], u["voice"]) for u in group["speaker_units"]], [("1", 1), ("2", 2)])
+        self.assertEqual(group["delivered_frames"], 480)
+        self.assertEqual(group["original_slots"], [1, 2])
+        self.assertIn("<d>[English]Good morning.</d>", group["prompt"])
+        self.assertIn("<d>[English]Please come in.</d>", group["prompt"])
+        self.assertIn("Retain the ambient sound of the room.", group["prompt"])
+        routed, _, failed = route_single_speaker(
+            json.dumps({"prompt": group["prompt"]}), json.dumps({"segment": group, "env": env}))
+        self.assertFalse(failed, routed)
+        physical = json.loads(routed)
+        self.assertEqual([physical[f"route_audio_slot_{i}"] for i in (1, 2, 3)], [1, 2, 0])
+        self.assertEqual(physical["prompt"], group["prompt"])
+        invalid = deepcopy(native)
+        invalid["segments"][1]["speaker_units"][0]["voice"] = 1
+        wrong_voice = json.dumps(invalid)
+        self.assertEqual(node.apply(wrong_voice, json.dumps(env), **opts), (wrong_voice, False))
+        compressed = dict(env, selected_seconds=8)
+        self.assertEqual(node.apply(payload, json.dumps(compressed), **opts), (payload, False))
+        oversized = dict(env, selected_seconds=20.05)
+        self.assertEqual(node.apply(payload, json.dumps(oversized), **opts), (payload, False))
+
     def test_long_original_insert_is_planned_as_a_picture_window_with_voice(self):
         bodies = [
             "The host appears in <Picture 4>.",

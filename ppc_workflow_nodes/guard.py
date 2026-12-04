@@ -75,7 +75,7 @@ def public_input_hint(detail: str) -> str:
     if code == "grouped_speech_boundary_unverified":
         return "无法确认本段末句人声已结束，片段未交付。请保留任务号以便核查。"
     if code == "grouped_delivery_frame_mismatch":
-        return "实际帧数与原图插镜时窗不一致，片段未交付。请保留任务号以便核查。"
+        return "实际帧数与原定逐镜时窗不一致，片段未交付。请保留任务号以便核查。"
     return _INVENTORY_REASONS.get(code, "") if not separator else ""
 
 

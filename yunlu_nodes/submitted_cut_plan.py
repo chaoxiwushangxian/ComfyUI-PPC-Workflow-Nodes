@@ -1,5 +1,6 @@
 """Compile an eligible submission into sampled blocks with authored local cuts."""
 import json
+import math
 import re
 from copy import deepcopy
 from decimal import Decimal, ROUND_HALF_UP
@@ -10,6 +11,13 @@ from .submitted_take_plan import CLOCK, PIC, SAME, SHOT, SOUND, stamp
 BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match|uses?)\s*<Picture|(?:show|display|insert)\s+(?:the\s+)?original\s+(?:image|photo|page)|\b(?:is|as)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}insert source\b|\b(?:shown|used)\s+(?:only\s+)?as\s+(?:the\s+)?(?:original|complete)\s+(?:page|image|photo)\b|首帧图|尾帧图|原图插镜|原样展示|明确插图",re.I)
 PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuation","carry_image",
            "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
+AUDIO = re.compile(r"<Audio\s+(\d+)>", re.I)
+SPOKEN_BY = re.compile(
+    r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?)\b[^\n:]*|)\s*[:：]\s*$",
+    re.I,
+)
+VOICE_ROLE = re.compile(r"\b(?:voice|vocal|timbre)\b|声音|音色", re.I)
+NEGATED_VOICE = re.compile(r"\b(?:not|never|exclude|unassigned)\b|禁止|不使用", re.I)
 
 def frames(seconds):
     return int((Decimal(str(seconds))*24).to_integral_value(rounding=ROUND_HALF_UP))
@@ -35,19 +43,73 @@ def natural_blocks(bounds):
     result=best(0)
     return result[2] if result else ()
 
-def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False):
+def verified_reference_voice_slots(env, segments, sound):
+    """Prove that grouping retains the parser's exact utterance and upload ownership."""
+    if __package__ and "." in __package__:
+        from ..ppc_workflow_nodes.parser import build_parser_result
+    else:
+        from ppc_workflow_nodes.parser import build_parser_result
+
+    audio_slots = env["inventory"]["audios"]
+    if audio_slots != list(range(1, len(audio_slots) + 1)):
+        return []
+    parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
+    if (parsed["mode"] != "with_voice" or len(parsed["shots"]) != len(segments)
+            or AUDIO.search(sound)):
+        return []
+    owners = {}
+    for subject, definitions in parsed["subject_defs"].items():
+        for definition in definitions:
+            refs = set(map(int, AUDIO.findall(definition)))
+            if not refs:
+                continue
+            if (len(refs) != 1 or not VOICE_ROLE.search(definition)
+                    or NEGATED_VOICE.search(definition)
+                    or not refs <= set(audio_slots)):
+                return []
+            slot, = refs
+            if owners.setdefault(subject, slot) != slot:
+                return []
+    if sorted(owners.values()) != audio_slots:
+        return []
+    used = set()
+    for shot, segment in zip(parsed["shots"], segments):
+        if not segment.get("native_audio") or segment.get("audio_context"):
+            return []
+        units = segment.get("speaker_units", [])
+        if len(units) != len(shot["parts"]):
+            return []
+        for row, unit in zip(shot["parts"], units):
+            label = SPOKEN_BY.search(row["action"])
+            subject, voice = str(row["subject"]), row["voice"]
+            if (not label or label[1] != subject or label[2] != subject
+                    or owners.get(subject) != voice
+                    or set(map(int, AUDIO.findall(row["action"]))) - {voice}
+                    or [unit.get(k) for k in ("source_block", "subject", "voice")]
+                    != [row["source_block"], subject, voice]):
+                return []
+            used.add(voice)
+    return audio_slots if used == set(audio_slots) else []
+
+
+def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
+                      group_reference_voices=False):
     source=json.loads(env["parser_input"])["prompt"]
     if SAME.search(env["source"]): return None
     pictures=env["inventory"]["images"]
+    has_reference_voices = bool(env["inventory"]["audios"])
     seg=plan["segments"]
     marks=list(SHOT.finditer(source))
     if duration_mode not in ("自动时长","自定义时长"):
         return None
     if (plan.get("schema")!="rh-native-plan-v1" or not 2<=len(marks)==len(seg)<=120
             or [int(m[1]) for m in marks]!=list(range(1,len(seg)+1))
-            or plan.get("count")!=len(seg) or plan.get("mode")!="without_voice"
-            or env["inventory"]["audios"] or env["inventory"]["videos"] or not pictures
-            or SAME.search(source) or re.search(r"<(?:Audio\s|Video\s)",source,re.I)):
+            or plan.get("count")!=len(seg)
+            or plan.get("mode") != ("with_voice" if has_reference_voices else "without_voice")
+            or (has_reference_voices and not group_reference_voices)
+            or env["inventory"]["videos"] or not pictures
+            or SAME.search(source) or (not has_reference_voices and AUDIO.search(source))
+            or re.search(r"<Video\s",source,re.I)):
         return None
     if not group_authored_inserts and BOUNDARY.search(source):
         return None
@@ -87,8 +149,25 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False):
             for i,m in enumerate(marks)]
     units=[u for s in seg for u in s.get("speaker_units",[])]
     dialogue=re.compile(r"(<d>.*?</d>)",re.I|re.S)
-    if (any(u.get("voice") for u in units) or len({u.get("subject") for u in units})>1
-            or any(len(dialogue.findall(b))!=len(s.get("source_blocks",[])) for b,s in zip(bodies,seg))):
+    if any(len(dialogue.findall(b)) != len(s.get("source_blocks", [])) for b, s in zip(bodies, seg)):
+        return None
+    voice_slots = []
+    if has_reference_voices:
+        # This branch keeps all assigned references in one H3 call. Mixed groups
+        # also need verified audio-slot narrowing before they can use it.
+        if len(ends) != 1:
+            return None
+        if any(not 0 < s["measured_seconds"] <= (right - left) / 24
+               or not math.isfinite(s["measured_seconds"])
+               for left, right, s in zip(bounds, bounds[1:], seg)):
+            return None
+        try:
+            voice_slots = verified_reference_voice_slots(env, seg, sound)
+        except AssertionError:
+            return None
+        if not voice_slots:
+            return None
+    elif any(u.get("voice") for u in units) or len({u.get("subject") for u in units}) > 1:
         return None
     if not all(bodies) or not set(map(int,PIC.findall(source)))<=set(pictures):
         return None
@@ -175,6 +254,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False):
             }
         s["source_blocks"]=[v for b in seg[begin:end] for v in b.get("source_blocks",[])]
         s["speaker_units"]=[v for b in seg[begin:end] for v in b.get("speaker_units",[])]
+        if voice_slots:
+            s["confirmed_group_voice_slots"] = voice_slots
         s["text"]="".join(b.get("text","") for b in seg[begin:end])
         s["grouped_source_provenance"]=[{k:seg[i][k] for k in ("shot","source_metadata","action_provenance")
                                          if k in seg[i]} for i in range(begin,end)]

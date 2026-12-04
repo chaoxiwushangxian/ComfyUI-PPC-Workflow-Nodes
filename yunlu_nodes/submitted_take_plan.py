@@ -134,13 +134,14 @@ class PPCSubmittedTakePlan:
         return {"required":{"native_plan":("STRING",{"forceInput":True}),
                             "current_request":("STRING",{"forceInput":True})},
                 "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False}),"preserve_spoken_output":("BOOLEAN",{"default":False}),"unclamped_custom_seconds":("FLOAT",{"forceInput":True}),
-                            "group_authored_inserts":("BOOLEAN",{"default":False})}}
+                            "group_authored_inserts":("BOOLEAN",{"default":False}),
+                            "group_reference_voices":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
@@ -157,15 +158,16 @@ class PPCSubmittedTakePlan:
                     from .submitted_cut_plan import authored_cut_plan
                     candidate=authored_cut_plan(
                         plan,request,duration_mode,
-                        group_authored_inserts=group_authored_inserts and emit_authored_windows)
+                        group_authored_inserts=group_authored_inserts and emit_authored_windows,
+                        group_reference_voices=group_reference_voices and emit_authored_windows)
                 if candidate and emit_authored_windows:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)
                 if candidate:
-                    # The explicit inserts use a shared delivery clock. Sampler padding
-                    # must not advance later fragments or extend the final insert.
-                    fixed_insert_clock = any(s.get("authored_insert_windows") for s in candidate["segments"])
-                    if (preserve_spoken_output and not fixed_insert_clock and duration_mode != "自动时长"
+                    # Insert windows and verified reference voices keep the authored clock.
+                    exact_clock = any(s.get("authored_insert_windows") or s.get("confirmed_group_voice_slots")
+                                      for s in candidate["segments"])
+                    if (preserve_spoken_output and not exact_clock and duration_mode != "自动时长"
                             and any(s.get("speaker_units") or s.get("text", "").strip()
                                     for s in candidate["segments"])):
                         # The group-to-length shortcut cannot know which words occupy its tail.
@@ -175,12 +177,12 @@ class PPCSubmittedTakePlan:
                     # H3 still needs the padded 5+17k length at its sampling input.
                     for segment in candidate["segments"]:
                         segment["delivered_frames"]=segment["keep_count"]
-                        if fixed_insert_clock:
+                        if exact_clock:
                             segment["exact_group_delivery_clock"] = True
                             if (segment["model_frames"] > segment["keep_count"]
                                     and (segment.get("speaker_units") or segment.get("text", "").strip())):
                                 segment["protect_group_audio_crop"] = True
-                        if (preserve_spoken_output and not fixed_insert_clock and duration_mode=="自动时长"
+                        if (preserve_spoken_output and not exact_clock and duration_mode=="自动时长"
                                 and segment.get("submitted_authored_cut_group")
                                 and (segment.get("speaker_units") or segment.get("text","").strip())):
                             segment["preserve_native_spoken_output"]=True

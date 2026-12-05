@@ -378,6 +378,12 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                         "10至20秒的生成段安排原稿，总时长不变。")
             if "message" not in diagnostics:
                 diagnostics["message"] = "现有切点无法安全分段。请在完整动作或整句对白结束处安排切点，使每个生成段为10至20秒。"
+            if shifted_cuts:
+                largest = max(shifted_cuts, key=lambda cut: abs(cut["delta_frames"]))
+                diagnostics["message"] = (
+                    f"当前回退方案中，第{largest['shot']}镜计划在第{largest['fallback_frame'] / 24:g}秒开始，"
+                    f"原稿是第{largest['authored_frame'] / 24:g}秒。"
+                    + diagnostics["message"])
         return None
     # Even with one render per shot, explicit silent ranges can correct a
     # delivery clock rounded to the native sampling grid.

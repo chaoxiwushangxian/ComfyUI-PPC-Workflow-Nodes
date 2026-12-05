@@ -59,6 +59,7 @@ class RuntimeCases(unittest.TestCase):
                 self.assertEqual(diagnostic["suggested_cut"], {
                     "before_shot": 4, "from_frame": 216, "to_frame": 240, "take_frames": [240, 264]})
                 self.assertIn("第4镜", diagnostic["message"])
+                self.assertIn("第4镜计划在第15.5秒开始，原稿是第9秒", diagnostic["message"])
                 self.assertEqual(diagnostic["fallback_cut_shifts"], [
                     {"shot": 2, "authored_frame": 72, "fallback_frame": 124, "delta_frames": 52},
                     {"shot": 3, "authored_frame": 144, "fallback_frame": 248, "delta_frames": 104},

@@ -1081,7 +1081,39 @@ class PPCFixed500049:
     def run(self, input_text, input_json):
         return _fixed_500049(input_text, input_json)
 
-def _fixed_500050(input_text, input_json=""):
+def _local_single_shot_beats(body):
+    """Project continuous numbered action beats onto a standalone clip clock."""
+    from decimal import Decimal
+
+    marker = re.compile(r"^[ \t]*Beat[ \t]+\d+\b", re.I | re.M)
+    header = re.compile(
+        r"^(?P<label>[ \t]*Beat[ \t]+(?P<index>\d+)[ \t]*[—–:-][ \t]*)"
+        r"(?P<start>\d+(?:\.\d+)?)(?P<sep>[ \t]*[–—-][ \t]*)"
+        r"(?P<end>\d+(?:\.\d+)?)(?P<unit>[ \t]+seconds?[ \t]*:)", re.I | re.M)
+    spans = list(header.finditer(body))
+    if len(spans) < 2 or len(spans) != len(marker.findall(body)):
+        return None
+    for speech in re.finditer(r"<d>.*?</d>", body, re.I | re.S):
+        if marker.search(speech.group()):
+            return None
+    origin = Decimal(spans[0]["start"])
+    if origin <= 0:
+        return None
+    previous = origin
+    pieces = []
+    cursor = 0
+    for index, match in enumerate(spans, 1):
+        start, end = Decimal(match["start"]), Decimal(match["end"])
+        if int(match["index"]) != index or start != previous or end <= start or end - origin > 120:
+            return None
+        pieces.extend((body[cursor:match.start()], match["label"], format(start-origin, "f"),
+                       match["sep"], format(end-origin, "f"), match["unit"]))
+        cursor, previous = match.end(), end
+    pieces.append(body[cursor:])
+    return "".join(pieces), float(previous-origin)
+
+
+def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
     result = ""
     try:
         p=json.loads(input_text)
@@ -1136,6 +1168,11 @@ def _fixed_500050(input_text, input_json=""):
                 found=[found[0],found[1],None,found.end()] if found else None
                 if temporal(found,body):start=clock(found[1])
             if start is not None:assert 0<=start<=120, 'invalid_authored_clock'
+            if local_single_shot_beats and len(p['shots']) == 1 and start is None:
+                projected = _local_single_shot_beats(shot['body'])
+                if projected is not None:
+                    shot['body'], end = projected
+                    start = 0.0
             shot['authored_start']=start;shot['authored_end']=end
         # These clips are generated separately, one authored shot per call. An edge
         # <scenetrans> belongs to the cross-shot protocol, never to spoken timing text.
@@ -1182,15 +1219,16 @@ class PPCFixed500050:
         return {
             "required": {
                 "input_text": ("STRING", {"forceInput": True})
-            }
+            },
+            "optional": {"local_single_shot_beats": ("BOOLEAN", {"default": False})},
         }
     RETURN_TYPES = RUNNER_RETURN
     RETURN_NAMES = RUNNER_NAMES
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 500050."
-    def run(self, input_text):
-        return _fixed_500050(input_text, "")
+    def run(self, input_text, local_single_shot_beats=False):
+        return _fixed_500050(input_text, "", local_single_shot_beats)
 
 def _fixed_762018(input_text, input_json=""):
     result = ""

@@ -6,8 +6,8 @@ LETTERING = re.compile(
     r"caption|lettering|print|wrapper|packag|label|logo|signage|specification|ingredient panel|"
     r"\b(?:text|words?|brand name)\b|文字|字样|品名|品牌名|字幕|印字|包装|配料表|标签|招牌", re.I)
 ALL_SHOTS = re.compile(
-    r"\b(?:each|every|all) (?:shots?|frames?)\b|"
-    r"全片|全程|所有镜头|每(?:一个|个|一)?(?:镜头|镜|帧)|各镜", re.I)
+    r"\b(?:each|every|all) (?:shots?|frames?|(?:product )?close[- ]?ups?)\b|"
+    r"全片|全程|(?:所有|各)(?:镜头|镜|特写)|每(?:一个|个|一)?(?:镜头|镜|帧|特写)", re.I)
 
 
 def scope_texture_labels(plan_text, source, metadata):

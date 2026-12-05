@@ -33,6 +33,8 @@ class TextureLabelTests(unittest.TestCase):
             {"header": "Keep the label readable in every shot."},
             {"header": "每个镜头都要保留品名字样。"},
             {"header": "The text stays readable throughout."},
+            {"header": "Keep the label readable in every product close-up."},
+            {"header": "每个特写都要保留品名。"},
             {"body": self.body + " Keep the word Tea visible."},
             {"body": self.body + " 切面上保留品牌名。"},
             {"body": self.body + " <d>Tea</d>"},

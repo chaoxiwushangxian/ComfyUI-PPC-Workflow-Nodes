@@ -74,6 +74,50 @@ def silent_two_take_edit(bounds):
                 "take_frames": [target, total - target]}
 
 
+PICTURE_LIST = r"<Picture \d+>(?:(?:, (?:and )?| and )<Picture \d+>)*"
+SHOT_PROP_LIST = re.compile(
+    rf"(?<![^\s])({PICTURE_LIST}) are (?:product|prop|product or prop) references as assigned in the shots:"
+    rf"(?: {PICTURE_LIST} (?:also )?references? [^.;:\n<>]+[;.])+", re.I)
+UPLOAD_LIST = re.compile(rf"^Declared uploaded references, with their original user roles: ({PICTURE_LIST})\.$", re.M)
+
+
+def scoped_prop_lists(header, actions, sound):
+    """Narrow explicit per-shot prop lists while retaining global and unnumbered dependencies."""
+    used = set()
+    for action in actions:
+        prose = DIALOGUE.sub("", action).strip()
+        # A passing picture mention does not constitute a shot's allocation list.
+        if not re.match(r"Use <Picture \d+> for\b", prose, re.I):
+            return header
+        used.update(PIC.findall(prose))
+    inventory_free = UPLOAD_LIST.sub("", header)
+    declarations = list(SHOT_PROP_LIST.finditer(inventory_free))
+    if len(declarations) != 1 or not declarations[0][0].endswith("."):
+        return header
+    block = declarations[0]
+    external = "\n".join((inventory_free[:block.start()], inventory_free[block.end():], sound))
+    if re.search(r"\b(?:all|every|each) (?:uploaded |reference )?(?:images?|pictures?|references?)\b"
+                 r"|\b(?:throughout|in every shot|in all shots)\b|全片共用|贯穿全片", header, re.I):
+        return header
+    unused = set(PIC.findall(block[1])) - used - set(PIC.findall(external))
+    if not unused:
+        return header
+    series = re.compile(PICTURE_LIST, re.I)
+    def remaining(match):
+        return ", ".join(tag[0] for tag in PIC.finditer(match[0]) if tag[1] not in unused)
+    # An empty role clause may describe an implicitly required prop. Preserve it intact.
+    if any(not remaining(match) for match in series.finditer(block[0])):
+        return header
+    narrowed = series.sub(remaining, block[0])
+    narrowed = re.sub(r"^(<Picture \d+>) are (.*?) references as assigned", r"\1 is a \2 reference as assigned", narrowed)
+    narrowed = re.sub(r"([:;] <Picture \d+> (?:also )?)reference ", r"\1references ", narrowed)
+    header = header.replace(block[0], narrowed, 1)
+    def scope_inventory(match):
+        kept = series.sub(remaining, match[1])
+        return match[0].replace(match[1], kept) if kept else ""
+    return UPLOAD_LIST.sub(scope_inventory, header)
+
+
 def scoped_cast_header(header, shots, actions, sound):
     """Drop an unused standalone cast declaration only for explicitly pictured shots."""
     active = set()
@@ -490,9 +534,11 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         selected_units = [unit for shot in seg[begin:end] for unit in shot.get("speaker_units", [])]
         take_header = header
         take_body = "\n".join(lines) + "\n" + sound
+        if len(ends) > 1 and not inserts:
+            take_header = scoped_prop_lists(take_header, bodies[begin:end], sound)
         if voice_owners:
             if len(ends) > 1:
-                take_header = scoped_cast_header(header, seg[begin:end], bodies[begin:end], sound)
+                take_header = scoped_cast_header(take_header, seg[begin:end], bodies[begin:end], sound)
             voice_slots = sorted({u["voice"] for u in selected_units})
             by_slot = {slot: local for local, slot in enumerate(voice_slots, 1)}
             if set(map(int, AUDIO.findall(DIALOGUE.sub("", take_body)))) - set(by_slot):

@@ -35,6 +35,25 @@ def compile_reference_speech(source, seconds, line_seconds, audio_flags="false,f
 
 
 class CutClock(unittest.TestCase):
+    def test_scoped_prop_lists_keep_roles_global_references_and_ambiguous_inputs(self):
+        from yunlu_nodes.submitted_cut_plan import scoped_prop_lists
+        header = ("<Picture 2>, <Picture 4>, and <Picture 9> are prop references as assigned in the shots: "
+                  "<Picture 2> references the case; <Picture 4> and <Picture 9> reference the finish.\n"
+                  "Declared uploaded references, with their original user roles: <Picture 2>, <Picture 4>, <Picture 9>.\n")
+        actions = ["Use <Picture 2> for the case and <Picture 9> for the finish."]
+        scoped = scoped_prop_lists(header, actions, "")
+        self.assertNotIn("<Picture 4>", scoped)
+        self.assertIn("<Picture 2> references the case", scoped)
+        self.assertIn("<Picture 9> references the finish", scoped)
+        for protected, shots in (
+            (header + "Keep <Picture 4> as the lighting reference.", actions),
+            (header + "Use all reference images.", actions),
+            (header, actions + ["The child enters."]),
+            (header, ["Use <Picture 9> for the finish."]),
+        ):
+            with self.subTest(protected=protected, shots=shots):
+                self.assertEqual(scoped_prop_lists(protected, shots, ""), protected)
+
     def test_split_takes_keep_silent_listener_only_when_in_frame(self):
         for listener in ("", " and the silent guest from <Picture 1>"):
             source = f"""subject_definitions:

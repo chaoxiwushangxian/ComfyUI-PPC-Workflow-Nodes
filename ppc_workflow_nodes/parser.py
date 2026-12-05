@@ -107,7 +107,15 @@ def joint_participants(action, voices, subject_defs):
     return [{"subject": subject, "voice": voices.get(subject)} for subject in subjects]
 
 
-def build_parser_result(input_text: str, scene_scope_contract=False):
+_NARRATOR_ROLE = r"(?:off[- ]screen[ \t]+)(?:(?:female|male)[ \t]+)?narrator"
+_NARRATOR_DECL = re.compile(
+    rf"(?:The[ \t]+)?{_NARRATOR_ROLE}[ \t]+\(S([1-9]\d*)\),[ \t]+voice identity "
+    r"referenced by <Audio ([1-9]\d*)>(?:, never appears on screen)?\.?", re.I)
+_NARRATOR_RECAP = re.compile(
+    rf"\b{_NARRATOR_ROLE}(?:'s)? voice identity from <Audio ([1-9]\d*)>(?=[.,;]|$)", re.I)
+
+
+def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscreen_narrator=False):
     parsed = json.loads(input_text)
     source = parsed.get("prompt", "")
     assert source.strip() and len(source) <= 24000, "prompt_invalid"
@@ -136,8 +144,14 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
     voices = {}
     excluded_voices = {}
     background = set()
+    narrator_slots = set()
     for line in header.splitlines():
         subject_ids = set(re.findall(r"<Subject\s+(\d+)>", line))
+        if bind_offscreen_narrator and not subject_ids:
+            narrator = _NARRATOR_DECL.fullmatch(line.strip())
+            if narrator:
+                subject_ids.add(narrator[1])
+                narrator_slots.add(int(narrator[2]))
         if scene_scope_contract and not subject_ids:
             declared = plain_voice_declaration(line)
             if declared:
@@ -159,7 +173,12 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
             and audios
             and _BACKGROUND.search(line)
         ):
-            background.update(audios)
+            # A retention paragraph can mention a visual background and recap the
+            # narrator separately. Keep all independent audio references visible.
+            remaining = _NARRATOR_RECAP.sub(
+                lambda m: "" if int(m[1]) in narrator_slots else m[0], line
+            ) if narrator_slots else line
+            background.update(int(slot) for slot in re.findall(r"<Audio\s+(\d+)>", remaining))
     voice_candidates = [x for x in inventory["audios"] if x not in background]
     masked = re.sub(r"<d>.*?</d>", _blank_dialogue, body, flags=re.S)
     marks = list(_SHOT.finditer(masked))
@@ -255,10 +274,10 @@ def build_parser_result(input_text: str, scene_scope_contract=False):
     }
 
 
-def run_parser(input_text, scene_scope_contract=False):
+def run_parser(input_text, scene_scope_contract=False, bind_offscreen_narrator=False):
     text = "" if input_text is None else input_text
     try:
-        return pack_success(build_parser_result(text, scene_scope_contract))
+        return pack_success(build_parser_result(text, scene_scope_contract, bind_offscreen_narrator))
     except Exception as exc:
         return pack_error(exc)
 
@@ -266,7 +285,9 @@ def run_parser(input_text, scene_scope_contract=False):
 class PPCStoryboardParser:
     @classmethod
     def INPUT_TYPES(cls):
-        return {"required": {"input_text": ("STRING", {"forceInput": True})}, "optional":{"scene_scope_contract":("BOOLEAN",{"default":False})}}
+        return {"required": {"input_text": ("STRING", {"forceInput": True})},
+                "optional": {"scene_scope_contract": ("BOOLEAN", {"default": False}),
+                             "bind_offscreen_narrator": ("BOOLEAN", {"default": False})}}
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
     RETURN_NAMES = ("result_text", "result_json", "has_error")
@@ -274,5 +295,5 @@ class PPCStoryboardParser:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Parse a prepared storyboard JSON object. Does not accept code."
 
-    def run(self, input_text, scene_scope_contract=False):
-        return run_parser(input_text, scene_scope_contract)
+    def run(self, input_text, scene_scope_contract=False, bind_offscreen_narrator=False):
+        return run_parser(input_text, scene_scope_contract, bind_offscreen_narrator)

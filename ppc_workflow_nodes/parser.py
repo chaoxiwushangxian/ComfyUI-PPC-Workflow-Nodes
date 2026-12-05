@@ -145,6 +145,7 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
     excluded_voices = {}
     background = set()
     narrator_slots = set()
+    permanently_offscreen = set()
     for line in header.splitlines():
         subject_ids = set(re.findall(r"<Subject\s+(\d+)>", line))
         if bind_offscreen_narrator and not subject_ids:
@@ -152,6 +153,8 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
             if narrator:
                 subject_ids.add(narrator[1])
                 narrator_slots.add(int(narrator[2]))
+                if re.search(r", never appears on screen\.?$", line.strip(), re.I):
+                    permanently_offscreen.add(narrator[1])
         if scene_scope_contract and not subject_ids:
             declared = plain_voice_declaration(line)
             if declared:
@@ -240,6 +243,8 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
             }
             if participants:
                 row["participants"] = participants
+            elif sid in permanently_offscreen:
+                row["offscreen_voiceover"] = True
             rows.append(row)
             ids.append(row["source_block"])
             parts.append(row)

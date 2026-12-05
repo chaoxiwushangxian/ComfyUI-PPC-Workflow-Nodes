@@ -1360,6 +1360,18 @@ def _fixed_500044(input_text, input_json=""):
                          'the named participants speak it together once, each with their own voice. '
                          'Apply each uploaded voice reference only to its declared speaker. '
                          + sound.partition('. ')[2])
+            offscreen_lines = [n for n, i in enumerate(s['source_blocks'], 1)
+                               if p['rows'][i].get('offscreen_voiceover')]
+            if offscreen_lines and plan['mode'] == 'with_voice':
+                if len(offscreen_lines) == len(s['source_blocks']):
+                    sound = ('Generate the specified off-screen voiceover using the same speaker identity '
+                             'and natural delivery as the uploaded voice reference. ' + sound.partition('. ')[2])
+                elif not any(unit.get('participants') for unit in s.get('speaker_units', [])):
+                    sound = ('Match each assigned voice reference. Synchronize mouth motion only for '
+                             'dialogue spoken on screen. ' + sound.partition('. ')[2])
+                positions = ', '.join(map(str, offscreen_lines))
+                sound += (f' Dialogue block(s) {positions} are heard off screen. '
+                          'No visible person mouths those words.')
             if s['visual_only']:sound='This authored visual interval has no dialogue. Preserve requested ambience without inventing speech.'
             summary=p['header'].split('summary:',1)[1].split('retention_analysis:',1)[0] if 'summary:' in p['header'] else ''
             retention=p['header'].split('retention_analysis:',1)[1] if 'retention_analysis:' in p['header'] else ''

@@ -85,6 +85,8 @@ def public_input_hint(detail: str) -> str:
         return "实际帧数与原定逐镜时窗不一致，片段未交付。请保留任务号以便核查。"
     if code == "grouped_reference_voice_mismatch":
         return "本段的台词与参考音频编号不一致。请核对每个说话人是否对应正确的上传音频。"
+    if code == "unwritten_final_line_repeat":
+        return "本次生成在原稿结束后又读了一遍末句。请重试。如果再次出现，请提供任务号。"
     return _INVENTORY_REASONS.get(code, "") if not separator else ""
 
 

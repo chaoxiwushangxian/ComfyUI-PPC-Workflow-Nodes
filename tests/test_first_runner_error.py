@@ -64,7 +64,7 @@ class FirstRunnerErrorTest(unittest.TestCase):
         required = node.INPUT_TYPES()["required"]
         self.assertEqual(tuple(required), ("result_text", "has_error", "source_node"))
         self.assertEqual(required["source_node"], (list(STAGES),))
-        self.assertEqual(len(STAGES), 17)
+        self.assertEqual(len(STAGES), 18)
         self.assertIn("720003", STAGES)
         self.assertIn("414013", STAGES)
         self.assertIn("7801602", STAGES)
@@ -177,6 +177,17 @@ class FirstRunnerErrorTest(unittest.TestCase):
             self.assertEqual(diagnostic, "PPC_FIRST_ERROR node=500050 type=AssertionError invalid_authored_clock")
             self.assertIn("结束时间晚于开始时间", hint)
             self.assertNotIn(body, hint)
+
+    def test_post_generation_repeat_stops_delivery_with_a_retry_hint(self):
+        node = PPCRequireRunnerSuccess()
+        original = '{"delivered_frames":200}'
+        self.assertEqual(node.run(original, False, "982064522"), (original,))
+        with self.assertRaises(ValueError) as raised:
+            node.run("ValueError: unwritten_final_line_repeat: private dialogue", True, "982064522")
+        diagnostic, hint = str(raised.exception).splitlines()
+        self.assertEqual(diagnostic, "PPC_FIRST_ERROR node=982064522 type=ValueError unwritten_final_line_repeat")
+        self.assertIn("请重试", hint)
+        self.assertNotIn("private dialogue", hint)
 
     def test_unknown_type_or_detail_cannot_be_echoed(self):
         node = PPCRequireRunnerSuccess()

@@ -3,7 +3,7 @@ from .guard import public_input_hint
 
 STAGES = (
     "760011", "1801", "500000", "760017", "400442", "500007", "500009", "500012",
-    "7801501", "7801502", "500050", "720010", "720003", "500024", "500021", "414013", "7801602",
+    "7801501", "7801502", "500050", "720010", "720003", "500024", "500021", "414013", "7801602", "982064522",
 )
 
 SAFE_REASONS = frozenset({
@@ -18,6 +18,7 @@ SAFE_REASONS = frozenset({
     "grouped_delivery_frame_mismatch", "grouped_speech_boundary_unverified", "grouped_speech_near_cut",
     "authored_visual_frame_mismatch",
     "grouped_reference_voice_mismatch",
+    "unwritten_final_line_repeat",
 })
 SAFE_ERROR_TYPES = frozenset({
     "AssertionError", "AttributeError", "IndexError", "JSONDecodeError", "KeyError",

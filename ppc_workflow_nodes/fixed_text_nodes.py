@@ -1721,6 +1721,21 @@ def _fixed_500047(input_text, input_json="", scene_scope_contract=False):
                     opening = p['rows'][s['source_blocks'][0]]['action']
                 opening = compiled_pattern_9.split(opening.strip(), maxsplit=1)[0]
                 opening = compiled_pattern_10.sub('', boundary(opening))
+                if s['visual_only'] and not shot['parts']:
+                    hold = re.match(
+                        r"^(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
+                        r"[ \t]*(\d+(?:\.\d+)?)[ \t]*秒[。.]?(?=[ \t]*(?:\r?\n|$))",
+                        opening,
+                    )
+                    if hold and s.get('measured_seconds') == float(hold[1]):
+                        cue = hold[0]
+                        direction = 'Hold the described action without speech.'
+                        opening = direction + opening[len(cue):]
+                        fields['detailed_description'] = re.sub(
+                            r"(\[Shot 1\]\s*)" + re.escape(cue),
+                            lambda match: match[1] + direction,
+                            fields['detailed_description'], count=1,
+                        )
                 fields['summary'] = 'One continuous shot, already established from the first frame. ' + refs(opening) + '\n' + refs(context(summary))
                 fields['retention_analysis'] = refs(context(retention)) + '\nDo not insert reference stills or detail cards as shots. The first frame already shows the current described location and physical state.'
                 if s['identity_subjects']:

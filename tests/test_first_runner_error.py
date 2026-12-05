@@ -7,6 +7,7 @@ from ppc_workflow_nodes.parser import build_parser_result
 
 from ppc_workflow_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess, STAGES
+from ppc_workflow_nodes.fixed_text_nodes import PPCFixed500050
 
 
 class FirstRunnerErrorTest(unittest.TestCase):
@@ -163,6 +164,19 @@ class FirstRunnerErrorTest(unittest.TestCase):
             with self.subTest(error=error), self.assertRaises(ValueError) as raised:
                 node.run(error, True, source)
             self.assertIn(hint, str(raised.exception))
+
+    def test_invalid_shot_clock_has_actionable_hint(self):
+        node = PPCRequireRunnerSuccess()
+        for body in ("4 to 2 seconds, show the counter.", "At 0:69, show the counter."):
+            source = json.dumps({"schema": "rh-native-source-v1", "shots": [{"body": body}]})
+            error, _, failed = PPCFixed500050().run(source)
+            self.assertTrue(failed, error)
+            with self.subTest(body=body), self.assertRaises(ValueError) as raised:
+                node.run(error, failed, "500050")
+            diagnostic, hint = str(raised.exception).splitlines()
+            self.assertEqual(diagnostic, "PPC_FIRST_ERROR node=500050 type=AssertionError invalid_authored_clock")
+            self.assertIn("结束时间晚于开始时间", hint)
+            self.assertNotIn(body, hint)
 
     def test_unknown_type_or_detail_cannot_be_echoed(self):
         node = PPCRequireRunnerSuccess()

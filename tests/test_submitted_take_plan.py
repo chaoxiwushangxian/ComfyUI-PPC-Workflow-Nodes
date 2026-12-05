@@ -25,6 +25,22 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_inline_silent_hold_before_action_in_grouped_prompt(self):
+        for timing in ("At 00:02.000, ", "From 00:02.000 to 00:04.000, "):
+            for separator in (" ", "\n"):
+                first = "At 00:00.000, " if timing.startswith("At") else "From 00:00.000 to 00:02.000, "
+                actions = [first + "Show the table.",
+                           timing + "本镜无对白，停留 2 秒。" + separator + "Keep the room empty."]
+                native, env = request(3, actions, 4, "Room.", "Hard cuts.")
+                native["segments"][1]["authored_visual_delivery_frames"] = 48
+                raw, active = PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env),
+                    True, True, "自定义时长", True, True, 4)
+                self.assertTrue(active)
+                take, = json.loads(raw)["segments"]
+                self.assertNotIn("本镜无对白", take["prompt"])
+                self.assertIn("Keep the room empty.", take["prompt"])
+                self.assertEqual(take["local_cut_frames"], [0,48])
+
     def test_unsplittable_ranges_report_native_fallback_cut_shifts(self):
         bounds = [0, 3, 6, 9, 21]
         actions = [f"From 00:{a:06.3f} to 00:{b:06.3f}, Show the table."

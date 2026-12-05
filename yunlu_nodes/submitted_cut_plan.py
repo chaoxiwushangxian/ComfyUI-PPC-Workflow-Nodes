@@ -463,14 +463,6 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             if projected == native_body or " ".join(projected.split()) not in compiled:
                 return None
             bodies[index] = DIALOGUE.sub(native_line, body)
-        if s.get("visual_only") and s.get("authored_visual_delivery_frames") and not lines[index]:
-            # Duration is already on the frame clock. Keep the physical action
-            # and ambience in the prompt without presenting the timing hint as speech.
-            bodies[index] = re.sub(
-                r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
-                r"[ \t]*\d+(?:\.\d+)?[ \t]*秒[。.]?[ \t]*(?=\r?$)",
-                "Hold the described action without speech.", bodies[index], count=1, flags=re.M,
-            )
     inserts = {}
     if group_authored_inserts:
         from .shot_scene_conditions import insert_source, protected
@@ -528,6 +520,13 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 heading = SHOT_RANGE.match(action)
                 if heading and heading.groups() == ranges[i].groups():
                     action = action[heading.end():]
+            if seg[i].get("visual_only") and seg[i].get("authored_visual_delivery_frames") and not DIALOGUE.search(action):
+                # The delivery clock already contains the hold. Keep the action that follows it.
+                action = re.sub(
+                    r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
+                    r"[ \t]*\d+(?:\.\d+)?[ \t]*秒(?:[。.]|(?=[ \t]*\r?$))",
+                    "Hold the described action without speech.", action, count=1, flags=re.M,
+                )
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
                          for k,piece in enumerate(DIALOGUE.split(action)))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")

@@ -1100,17 +1100,19 @@ def _local_single_shot_beats(body):
     if origin <= 0:
         return None
     previous = origin
-    pieces = []
-    cursor = 0
+    replacements = {}
     for index, match in enumerate(spans, 1):
         start, end = Decimal(match["start"]), Decimal(match["end"])
         if int(match["index"]) != index or start != previous or end <= start or end - origin > 120:
             return None
-        pieces.extend((body[cursor:match.start()], match["label"], format(start-origin, "f"),
-                       match["sep"], format(end-origin, "f"), match["unit"]))
-        cursor, previous = match.end(), end
-    pieces.append(body[cursor:])
-    return "".join(pieces), float(previous-origin)
+        replacements[match[0]] = (match["label"] + format(start-origin, "f") +
+                                  match["sep"] + format(end-origin, "f") + match["unit"])
+        previous = end
+
+    def project_headers(text):
+        return header.sub(lambda m: replacements.get(m[0], m[0]), text)
+
+    return project_headers, float(previous-origin)
 
 
 def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
@@ -1171,7 +1173,13 @@ def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
             if local_single_shot_beats and len(p['shots']) == 1 and start is None:
                 projected = _local_single_shot_beats(shot['body'])
                 if projected is not None:
-                    shot['body'], end = projected
+                    project_headers, end = projected
+                    for key in ('body', 'tail', 'global_action'):
+                        if key in shot:
+                            shot[key] = project_headers(shot[key])
+                    for row in shot['parts'] + p['rows']:
+                        if 'action' in row:
+                            row['action'] = project_headers(row['action'])
                     start = 0.0
             shot['authored_start']=start;shot['authored_end']=end
         # These clips are generated separately, one authored shot per call. An edge

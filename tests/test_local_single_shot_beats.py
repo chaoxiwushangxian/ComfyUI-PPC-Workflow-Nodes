@@ -9,8 +9,9 @@ class LocalSingleShotBeats(unittest.TestCase):
             "<d>[Chinese]第一句</d>\nBeat 2 — 14.5–16.0 seconds: Stop.")
 
     def project(self, body, enabled=True, count=1):
-        part = dict(text="第一句", raw_dialogue="<d>[Chinese]第一句</d>", language="Chinese")
-        shot = dict(body=body, parts=[part])
+        part = dict(text="第一句", raw_dialogue="<d>[Chinese]第一句</d>", language="Chinese",
+                    action=body.split("<d>")[0])
+        shot = dict(body=body, parts=[part], tail=body.split("</d>")[-1])
         source = dict(schema="rh-native-source-v1", mode="with_voice", header="", rows=[part],
                       shots=[shot] * count)
         data, _, failed = PPCFixed500050().run(json.dumps(source), enabled)
@@ -22,6 +23,8 @@ class LocalSingleShotBeats(unittest.TestCase):
         self.assertEqual((shot["authored_start"], shot["authored_end"]), (0, 2.5))
         self.assertEqual(shot["body"], self.body.replace("13.5–14.5", "0.0–1.0")
                          .replace("14.5–16.0", "1.0–2.5"))
+        self.assertIn("0.0–1.0", shot["parts"][0]["action"])
+        self.assertIn("1.0–2.5", shot["tail"])
 
     def test_skips_ambiguous_and_nonlocal_cases(self):
         for body in (self.body.replace("14.5–16", "14.7–16"),

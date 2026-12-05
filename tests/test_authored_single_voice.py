@@ -14,11 +14,19 @@ class AuthoredSingleVoiceTest(unittest.TestCase):
         routed = authored_single_voice({"prompt": prompt}, segment, [1, 2])
         self.assertEqual(routed["voice"], 2)
         self.assertEqual(routed["prompt"], prompt.replace("<Audio 2>", "<Audio 1>"))
+        for prefix in ("  ", "\t", "- ", "  - "):
+            with self.subTest(prefix=prefix):
+                formatted = prefix + prompt
+                routed = authored_single_voice({"prompt": formatted}, segment, [1, 2])
+                self.assertEqual(routed["voice"], 2)
+                self.assertEqual(routed["prompt"], formatted.replace("<Audio 2>", "<Audio 1>"))
         for revised in (
             prompt.replace("is referenced", "is not referenced"),
             prompt.replace("<Subject 2> is", "<Subject 1> is"),
             prompt.replace("(S2)", "(S1)"),
             prompt + "\nBackground from <Audio 1>.",
+            "- " + prompt.replace("<Subject 2> is", "<Subject 1> is"),
+            "  - " + prompt + "\nBackground from <Audio 1>.",
         ):
             with self.subTest(prompt=revised):
                 self.assertIsNone(authored_single_voice({"prompt": revised}, segment, [1, 2]))

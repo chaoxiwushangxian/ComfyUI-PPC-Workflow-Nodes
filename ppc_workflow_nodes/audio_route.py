@@ -138,7 +138,8 @@ def authored_single_voice(payload, segment, uploaded):
     if refs != [tag]:
         return None
     definitions, sep, _ = prompt.partition("summary:")
-    owner_lines = [line for line in definitions.splitlines() if line.startswith(f"<Subject {owner}>")]
+    owner_heading = re.compile(rf"^[ 	]*(?:-[ 	]+)?<Subject {re.escape(owner)}>")
+    owner_lines = [line for line in definitions.splitlines() if owner_heading.match(line)]
     if not sep:
         return None
     # Some authored definitions end with a separate picture-ownership sentence.

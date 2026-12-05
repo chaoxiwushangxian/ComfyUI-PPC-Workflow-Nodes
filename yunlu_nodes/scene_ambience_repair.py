@@ -6,8 +6,8 @@ import re
 import torch
 
 
-def select_audio_parts(source, plan, vad, duration):
-    """Return (source start, duration) pieces for 20 ms crossfades, or bypass."""
+def _audio_layout(source, plan, vad, duration):
+    """Return (destination start, source start, duration) for overlapping pieces."""
     if plan["mode"] != "without_voice" or not vad.strip():
         return []
     rows = plan["segments"]
@@ -64,6 +64,7 @@ def select_audio_parts(source, plan, vad, duration):
         length=b+(.01 if i+1<len(pieces) else 0)-left
         if length < .04:
             return []
+        destination = left
         if affected:
             donors=[(l+.02,r-.02) for l,r,group,bad in pieces
                     if not bad and group==owner and r-l>=length+.04]
@@ -71,8 +72,12 @@ def select_audio_parts(source, plan, vad, duration):
                 return []
             l,r=max(donors,key=lambda span:span[1]-span[0])
             left=r-length
-        parts.append((left,length))
+        parts.append((destination,left,length))
     return parts
+
+
+def select_audio_parts(source, plan, vad, duration):
+    return [(start, length) for _, start, length in _audio_layout(source, plan, vad, duration)]
 
 
 class PPCSceneAmbienceRepair:
@@ -100,7 +105,7 @@ class PPCSceneAmbienceRepair:
         if not torch.isfinite(wave).all():
             return audio, False
         try:
-            parts = select_audio_parts(source, json.loads(plan), time_segments, wave.shape[-1] / rate)
+            parts = _audio_layout(source, json.loads(plan), time_segments, wave.shape[-1] / rate)
         except (TypeError, ValueError, KeyError, IndexError, StopIteration, OverflowError):
             return audio, False
         if not parts:
@@ -111,10 +116,12 @@ class PPCSceneAmbienceRepair:
         ramp = torch.linspace(0, 1, fade, dtype=wave.dtype, device=wave.device)
         result = torch.empty_like(wave)
         used = 0
-        for index, (start, duration) in enumerate(parts):
+        for index, (destination, start, _) in enumerate(parts):
             offset = round(start * rate)
-            begin = used - fade if index else 0
-            size = wave.shape[-1] - begin if index == len(parts)-1 else round(duration * rate)
+            begin = round(destination * rate)
+            end = (round(parts[index + 1][0] * rate) + fade
+                   if index + 1 < len(parts) else wave.shape[-1])
+            size = end - begin
             if (offset < 0 or size < fade or offset + size > wave.shape[-1]
                     or begin < 0 or begin + size > wave.shape[-1]):
                 return audio, False

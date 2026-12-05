@@ -35,3 +35,20 @@ class SceneAmbienceRepairTests(unittest.TestCase):
             result, used = self.call(self.audio, enabled, source, json.dumps(self.plan), window)
             self.assertFalse(used)
             self.assertIs(result, self.audio)
+
+    def test_fractional_frame_boundaries_at_44100_keep_clean_audio_aligned(self):
+        rate = 44100
+        wave = torch.arange(round(9.12 * rate), dtype=torch.float32).reshape(1, 1, -1)
+        plan = {"mode": "without_voice", "segments": [
+            {"shot": i, "output_start": start, "keep_count": count, "visual_only": True}
+            for i, (start, count) in enumerate([(0, 73), (73, 73), (146, 73)])
+        ]}
+        source = "detailed_description:\n" + "\n".join(
+            f"[Shot {i}] <Picture {i}>" for i in range(1, 4))
+        output, applied = self.call({"waveform": wave, "sample_rate": rate}, True,
+                                    source, json.dumps(plan), "5.35-5.96")
+        self.assertTrue(applied)
+        repaired = output["waveform"]
+        self.assertTrue(torch.equal(wave[..., :5*rate], repaired[..., :5*rate]))
+        self.assertTrue(torch.equal(wave[..., 7*rate:], repaired[..., 7*rate:]))
+        self.assertFalse(torch.equal(wave, repaired))

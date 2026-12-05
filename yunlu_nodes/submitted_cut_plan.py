@@ -416,6 +416,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 details = [
                     f"第{row['shot']}镜现有{row['available_frames']}帧，按实测对白至少需要"
                     f"{row['minimum_frames']}帧，还差{row['extra_frames']}帧。"
+                    f"按0.1秒填写，本镜时长可设为{math.ceil(row['minimum_frames'] * 10 / 24) / 10:g}秒。"
                     for row in conflicts
                 ]
                 message = ("按原切点合段时，以下镜头的对白超时（24帧/秒）。" + "".join(details)

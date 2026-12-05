@@ -181,6 +181,8 @@ Retain quiet room ambience."""
                     self.assertEqual(diagnostic["reason"], "speech_exceeds_authored_window")
                     self.assertEqual([row["shot"] for row in diagnostic["shots"]], [1, 2])
                     self.assertEqual([row["minimum_frames"] for row in diagnostic["shots"]], [243, 264])
+                    self.assertIn("本镜时长可设为10.2秒", diagnostic["message"])
+                    self.assertIn("本镜时长可设为11秒", diagnostic["message"])
 
     def test_authored_pace_and_self_directed_speech_keep_group_voice_ownership(self):
         source = """subject_definitions:

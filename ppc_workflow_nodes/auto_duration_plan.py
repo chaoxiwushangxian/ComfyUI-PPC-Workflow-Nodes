@@ -264,9 +264,19 @@ def build_frame_grid(plan_text: str, options_text: str):
                     keep = max(1, math.floor(window["silence_seconds"] * 24 + 0.5))
                     if keep < window["frames"]:
                         window["authored_visual_delivery_frames"] = keep
-            if sum(w.get("authored_visual_delivery_frames", w["frames"]) for w in windows) < 96:
-                for window in windows:
-                    window.pop("authored_visual_delivery_frames", None)
+            delivered = sum(w.get("authored_visual_delivery_frames", w["frames"]) for w in windows)
+            if 0 < delivered < 96:
+                last = windows[-1]
+                if (plan["shots"][last["shot"]]["visual_only"] and not last["rows"]
+                        and last["silence_seconds"] == last["estimated_seconds"] > 0):
+                    # Keep earlier cuts at their authored times and put the four-second floor in the silent tail.
+                    keep = last.get("authored_visual_delivery_frames", last["frames"]) + 96 - delivered
+                    if keep > last["frames"]:
+                        last["frames"] += 17 * math.ceil((keep - last["frames"]) / 17)
+                    last["authored_visual_delivery_frames"] = keep
+                else:
+                    for window in windows:
+                        window.pop("authored_visual_delivery_frames", None)
         cursor = 0
         for window in windows:
             window["output_start"] = cursor

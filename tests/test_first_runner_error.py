@@ -10,6 +10,29 @@ from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess, STAGES
 
 
 class FirstRunnerErrorTest(unittest.TestCase):
+    def test_four_second_floor_preserves_first_visual_cut(self):
+        from ppc_workflow_nodes.auto_duration_plan import build_frame_grid, build_without_voice_plan
+
+        shots = [{"shot": i, "visual_only": True, "source_blocks": [], "text": ""} for i in range(2)]
+        native = json.dumps({"schema": "rh-native-source-v1", "mode": "without_voice",
+                             "rows": [], "shots": shots})
+        for seconds, expected in [((2, 1.9), [48, 48]), ((1, 1), [24, 72])]:
+            windows = [{"shot": i, "source_blocks": [], "estimated_seconds": duration,
+                        "silence_seconds": duration, "speech_seconds": 0, "tail_seconds": 0,
+                        "rows": [], "frames": 56 if duration > 1 else 39}
+                       for i, duration in enumerate(seconds)]
+            opts = {"duration_mode": "自动时长", "selected_seconds": 4, "require_authored_silent_hold": True,
+                    "duration_estimate": {"_native_windows_pending": windows, "fallback_reasons": [],
+                                          "decision": "estimate_applied"}}
+            grid = build_frame_grid(native, json.dumps(opts))
+            result = build_without_voice_plan(native, json.dumps(grid))
+            self.assertEqual(result["output_frames"], 96)
+            self.assertEqual([s["keep_count"] for s in result["segments"]], expected)
+            self.assertEqual(result["segments"][1]["output_start"], expected[0])
+            for segment in result["segments"]:
+                self.assertGreaterEqual(segment["model_frames"], segment["keep_count"])
+                self.assertEqual((segment["model_frames"] - 5) % 17, 0)
+
     def test_unanchored_visual_hold_does_not_inherit_the_next_absolute_clock(self):
         source = ("subject_definitions:\n<Subject 1> is the host from <Picture 1>.\n"
                   "detailed_description:\n[Shot 1]\n<Subject 1> says: <d>[Chinese]你好。</d>\n"

@@ -520,13 +520,18 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 heading = SHOT_RANGE.match(action)
                 if heading and heading.groups() == ranges[i].groups():
                     action = action[heading.end():]
-            if seg[i].get("visual_only") and seg[i].get("authored_visual_delivery_frames") and not DIALOGUE.search(action):
-                # The delivery clock already contains the hold. Keep the action that follows it.
-                action = re.sub(
+            if seg[i].get("visual_only") and not DIALOGUE.search(action):
+                hold = re.match(
                     r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
-                    r"[ \t]*\d+(?:\.\d+)?[ \t]*秒(?:[。.]|(?=[ \t]*\r?$))",
-                    "Hold the described action without speech.", action, count=1, flags=re.M,
+                    r"[ \t]*(\d+(?:\.\d+)?)[ \t]*秒(?:[。.]|(?=[ \t]*\r?$))", action, re.M,
                 )
+                if hold:
+                    # Reference-voice plans record the hold in seconds before padding the model grid.
+                    confirmed = seg[i].get("authored_visual_delivery_frames") or (
+                        has_reference_voices and seg[i].get("measured_seconds") == float(hold[1])
+                    )
+                    if confirmed:
+                        action = "Hold the described action without speech." + action[hold.end():]
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
                          for k,piece in enumerate(DIALOGUE.split(action)))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")

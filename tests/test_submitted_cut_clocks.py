@@ -35,6 +35,36 @@ def compile_reference_speech(source, seconds, line_seconds, audio_flags="false,f
 
 
 class CutClock(unittest.TestCase):
+    def test_reference_voice_silent_tail_uses_measured_hold(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] At 00:00.000, show the guest.
+<Subject 1> (S1) says: <d>[Chinese]请坐。</d>
+[Shot 2] At 00:04.000, show the host.
+<Subject 2> (S2) says: <d>[Chinese]谢谢。</d>
+[Shot 3] At 00:08.000, 本镜无对白，停留 2 秒。 Keep the room empty.
+overall_soundscape:
+Quiet room tone."""
+        env = build_adapter_result(source, "false,false,true,true,true,true,true,true,true|false,false,true|true,true,true|10")
+        parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
+        text, _, failed = _fixed_500043(json.dumps(parsed))
+        self.assertFalse(failed, text)
+        windows = [{"shot": i, "source_blocks": [i] if i < 2 else [], "seconds": 2} for i in range(3)]
+        native = build_duration_plan(text, json.dumps({"measured_windows": windows}))
+        for fn in (_fixed_500042, _fixed_500044):
+            raw, _, failed = fn(json.dumps(native), text)
+            self.assertFalse(failed, raw)
+            native = json.loads(raw)
+        self.assertNotIn("authored_visual_delivery_frames", native["segments"][-1])
+        raw, active = PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env), True, True,
+            "自定义时长", True, True, 10, group_reference_voices=True)
+        self.assertTrue(active)
+        take, = json.loads(raw)["segments"]
+        self.assertNotIn("本镜无对白", take["prompt"])
+        self.assertIn("Keep the room empty.", take["prompt"])
+
     def test_scoped_prop_lists_keep_roles_global_references_and_ambiguous_inputs(self):
         from yunlu_nodes.submitted_cut_plan import scoped_prop_lists
         header = ("<Picture 2>, <Picture 4>, and <Picture 9> are prop references as assigned in the shots: "

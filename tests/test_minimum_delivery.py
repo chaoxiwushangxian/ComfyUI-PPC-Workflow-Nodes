@@ -73,6 +73,15 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
         self.assertEqual(result["prompt"].count("<d>Hello.</d>"), 1)
         self.assertNotIn(action, result["head_trim"]["render_setup"])
         self.assertIn("dialogue ends by 00:05.000", result["head_trim"]["render_setup"])
+        self.assertNotIn("through the delivered tail", result["head_trim"]["render_setup"])
+        segment["terminal_voice_content_end_frame"] = 26
+        setup, _, failed = _fixed_762009(json.dumps(segment), crop)
+        self.assertFalse(failed, setup)
+        compiled, _, failed = _fixed_7801685(setup)
+        self.assertFalse(failed, compiled)
+        result = json.loads(compiled)
+        self.assertIn("00:02.083 to 00:05.000", result["head_trim"]["render_setup"])
+        self.assertEqual(result["prompt"].count("<d>Hello.</d>"), 1)
 
     def test_padded_voice_ends_after_measured_window_before_grid_surplus(self):
         shot = dict(segment_index=0, model_frames=56, keep_count=56, keep_start=0,

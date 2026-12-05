@@ -8608,6 +8608,10 @@ def _fixed_7801685(input_text, input_json=""):
                 setup = setup.replace("the authored action and dialogue continue in the same take from about 00:01.000 to " + fmt(end),
                                       "the authored action continues in the same take; the dialogue ends by " + deadline)
                 sound = sound.replace("ending by " + fmt(end), "ending by " + deadline)
+                if ht.get("delivered_frames") == 96 and content_end < 96:
+                    setup += (f"After the final syllable, keep the visible lips naturally together "
+                              f"through the delivered tail ({deadline} to {fmt(end)} on this render clock). "
+                              "Continue the authored action and breathing.\n")
             pr=hd+dd[1]+setup+intro+shot+od[1]+sound+od[2]
             assert pr.count('detailed_description:\n')==1 and pr.count('overall_soundscape:\n')==1,'G1_SECTION_ENVELOPE'
             assert DP.split(pr)[1::2]==DP.split(before)[1::2],'G1_SCRIPT_CHANGED'

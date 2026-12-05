@@ -112,7 +112,7 @@ class SamplingDiagnostics:
         if current is not None:
             current[1][reason] += 1
 
-    def block(self, layout, windows, index, backend, head_tile):
+    def block(self, layout, windows, index, backend, head_tile, reference_roles=("A", "B")):
         current = self.current.get()
         if current is None:
             return None
@@ -123,10 +123,11 @@ class SamplingDiagnostics:
             audio_start = next(lo for lo, _, kind in segments if kind == "audio")
             audio_times = layout.signature[-1]
             reference_spans = [(lo, hi) for lo, hi, kind in segments if kind == "ref_audio"]
+            slots = {role: slot for slot, role in enumerate(reference_roles, 1)}
             state[key] = {
                 "references": {
                     role: {"audio_slot": slot, "packed_keys": span}
-                    for slot, (role, span) in enumerate(zip(("A", "B"), reference_spans), 1)
+                    for slot, (role, span) in enumerate(zip(reference_roles, reference_spans), 1)
                 },
                 "blocks_entered": Counter(),
                 "attention_backends": Counter(),
@@ -135,7 +136,7 @@ class SamplingDiagnostics:
                 "windows": [
                     {
                         "role": window.speaker,
-                        "audio_slot": {"A": 1, "B": 2}.get(window.speaker),
+                        "audio_slot": slots.get(window.speaker),
                         "audio_tokens": (window.start, window.stop),
                         "packed_queries": [
                             (offset + window.start, offset + window.stop)

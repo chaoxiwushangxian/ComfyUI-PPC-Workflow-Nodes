@@ -58,3 +58,45 @@ class H3TimedSpeakerPlanTest(unittest.TestCase):
         self.assertIsNotNone(parse_turns(self.prepare(short, 2, False, 1)))
         authored = "B=<Audio 2>\nA=<Audio 1>\n0–1 秒：\nB：<d>好。</d>\n1–2 秒：\nA：<d>嗯。</d>"
         self.assertEqual(self.prepare(authored, 6), authored)
+
+    def test_authored_action_can_set_gap_without_changing_the_direction(self):
+        for direction, gap in (
+            ("动作：B收口，A闭唇，静默约1秒。", Fraction(1)),
+            ("动作：两人停顿大约一秒；听者抬眼。", Fraction(1)),
+            ("动作：闭唇，双方沉默半秒钟。", Fraction(1, 2)),
+            ("动作：默读“静默约1秒”的卡片。", Fraction(12, 100)),
+            ("动作：无需停顿1秒。", Fraction(12, 100)),
+            ("B的台词：静默约1秒。", None),
+            ("动作：静默约1秒，停顿2秒。", None),
+        ):
+            prompt = f"B：先等一下。\n{direction}\nA：我拿好了。"
+            with self.subTest(direction=direction):
+                result = self.prepare(prompt, 6)
+                if gap is None:
+                    self.assertEqual(result, prompt)
+                    continue
+                first, second = parse_turns(result)
+                self.assertEqual(second[0] - first[1], gap)
+                self.assertEqual(result.count(direction), 1)
+                self.assertIn("B：<d>先等一下。</d>", result)
+                self.assertIn("A：<d>我拿好了。</d>", result)
+
+    def test_role_notes_and_tail_remain_directions(self):
+        prompt = (
+            "角色：A外观用@图片1、音色用@音频1；A在画面左侧。\n"
+            "角色：B外观用@图片2、音色用@音频2；B在画面右侧。\n"
+            "参考用途：图片只作人物外观参考。\n"
+            "B：等我一下。\n动作：两人静默约一秒。\nA：好。\n"
+            "收尾：最后半秒无人说话。"
+        )
+        output = self.prepare(prompt, 6)
+        first, second = parse_turns(output)
+        self.assertEqual((first[2], second[2], second[0] - first[1]), ("B", "A", Fraction(1)))
+        for line in prompt.splitlines():
+            if not line.startswith(("A：", "B：")):
+                self.assertIn(line, output)
+        for invalid in (
+            prompt.replace("音色用@音频1", "音色用@音频2"),
+            prompt.replace("音色用@音频1", "音色用@音频1或@音频2"),
+        ):
+            self.assertEqual(self.prepare(invalid, 6), invalid)

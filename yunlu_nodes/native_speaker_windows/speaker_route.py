@@ -26,8 +26,9 @@ def speaker_rows(segments, audio_times, windows, reference_roles):
     segments = tuple(segments)
     refs = [(lo, hi) for lo, hi, kind in segments if kind == "ref_audio"]
     targets = [(lo, hi) for lo, hi, kind in segments if kind == "audio"]
-    if len(refs) != len(reference_roles) or set(reference_roles) != {"A", "B"} or len(refs) != 2:
-        raise ValueError("Expected exactly two identified standalone voice references")
+    if (len(refs) != len(reference_roles) or not 1 <= len(refs) <= 2
+            or len(set(reference_roles)) != len(refs) or set(reference_roles) - {"A", "B"}):
+        raise ValueError("Expected identified standalone voice references in packed order")
     if len(targets) != 1 or targets[0][1] - targets[0][0] != 2 * audio_times:
         raise ValueError("Unexpected native target audio layout")
     windows = tuple(windows)

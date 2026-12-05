@@ -1174,6 +1174,7 @@ def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
                 projected = _local_single_shot_beats(shot['body'])
                 if projected is not None:
                     project_headers, end = projected
+                    shot["local_beat_span_seconds"] = end
                     for key in ('body', 'tail', 'global_action'):
                         if key in shot:
                             shot[key] = project_headers(shot[key])
@@ -1374,7 +1375,10 @@ def _fixed_500044(input_text, input_json=""):
         assert ''.join(all_words)==''.join(r['text'] for r in p['rows']), 'dialogue_changed'
         delivered = 0
         for s in plan['segments']:
-            count = s.get('authored_visual_delivery_frames', s['model_frames'])
+            count = s.get('local_beat_delivery_frames', s.get('authored_visual_delivery_frames', s['model_frames']))
+            if 'local_beat_delivery_frames' in s:
+                assert (s['source_blocks'] and not s['visual_only'] and s['keep_start'] == 0
+                        and 0 < count <= s['model_frames'] and count == s['keep_count'] == s['delivered_frames']), 'invalid_local_beat_frames'
             if 'authored_visual_delivery_frames' in s:
                 assert (s['visual_only'] and not s['source_blocks'] and 0 < count <= s['model_frames']
                         and count == s['keep_count'] == s['delivered_frames']), 'invalid_visual_hold_frames'
@@ -1906,6 +1910,8 @@ def _fixed_762009(input_text, input_json=""):
         if htplan.get('enabled'):
             assert not p['enabled'] and not s.get('audio_context'),'HEAD_TRIM_DOUBLE_PREFIX'
             expected_delivery = s['model_frames']
+            if 'local_beat_delivery_frames' in s:
+                expected_delivery = s['local_beat_delivery_frames']
             if s.get('terminal_padded_voice_frames') == s.get('keep_count') == 96:
                 assert s['model_frames'] >= 96, 'HEAD_TRIM_PLAN_MISMATCH'
                 expected_delivery = 96
@@ -1916,6 +1922,13 @@ def _fixed_762009(input_text, input_json=""):
                 ms=int(round((int(m[1])*60+float(m[2])+1.0)*1000))
                 return '%02d:%06.3f'%(ms//60000,ms%60000/1000)
             prompt=''.join(part if i%2 else re.sub(r'(?<!\d)(\d{2}):(\d{2}\.\d{3})(?!\d)',ht_shift,part) for i,part in enumerate(parts))
+            if 'local_beat_delivery_frames' in s:
+                from decimal import Decimal
+                beat_clock = re.compile(r'^(\s*Beat\s+\d+\s*[—–:-]\s*)(\d+(?:\.\d+)?)(\s*[–—-]\s*)(\d+(?:\.\d+)?)(\s+seconds?\s*:)', re.I | re.M)
+                def shift_beat(m):
+                    return m[1] + str(Decimal(m[2])+1) + m[3] + str(Decimal(m[4])+1) + m[5]
+                prompt = ''.join(part if i%2 else beat_clock.sub(shift_beat, part)
+                                 for i,part in enumerate(re.split(r'(<d>.*?</d>)',prompt,flags=re.S)))
             assert prompt.count('detailed_description:\n')==1 and prompt.count('overall_soundscape:\n')==1,'HEAD_TRIM_SECTION_ENVELOPE'
             end=1.0+htplan['delivered_seconds'];render_end=htplan['render_frames']/24
             def ht_time(x):
@@ -2049,6 +2062,12 @@ def _fixed_762001(input_text, input_json=""):
             result.update(crop_enabled=True, delivered_frames=s["keep_count"],
                           delivered_seconds=s["keep_count"] / 24)
         keep = s.get("authored_visual_delivery_frames")
+        spoken_keep = s.get("local_beat_delivery_frames")
+        if (spoken_keep is not None and s.get("source_blocks") and not s.get("visual_only")
+                and spoken_keep == s.get("keep_count") == s.get("delivered_frames")
+                and 0 < spoken_keep <= frames):
+            result.update(crop_enabled=True, delivered_frames=spoken_keep, delivered_seconds=spoken_keep / 24)
+            result["head_trim"].update(delivered_frames=spoken_keep, delivered_seconds=spoken_keep / 24)
         if (keep is not None and s.get("visual_only") and not s.get("source_blocks")
                 and keep == s.get("keep_count") == s.get("delivered_frames") and 0 < keep <= frames):
             result.update(crop_enabled=True, delivered_frames=keep, delivered_seconds=keep / 24)

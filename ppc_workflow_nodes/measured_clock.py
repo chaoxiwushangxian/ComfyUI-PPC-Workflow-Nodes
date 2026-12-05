@@ -171,10 +171,20 @@ def build_duration_plan(source_text: str, options_text: str):
             frames += (5 - frames % 17) % 17
             assert frames / 24 <= 30, "window_over30"
             item = _segment(plan, segments, shot, blocks, frames, seconds, cursor)
+            # Only the opted-in standalone beat projection supplies this marker.
+            # A short voice track must not shorten the authored visual sequence.
+            span = plan["shots"][shot].get("local_beat_span_seconds")
+            if (span is not None and len(windows) == len(plan["shots"]) == 1 and blocks
+                    and plan["shots"][shot].get("authored_start") == 0
+                    and plan["shots"][shot].get("authored_end") == span and 4 <= span <= 20
+                    and seconds <= span):
+                keep = math.ceil(span * 24)
+                item.update(model_frames=_frames(span), keep_count=keep,
+                            delivered_frames=keep, local_beat_delivery_frames=keep)
             if blocks and all(plan["rows"][index].get("measured_sentence_window") for index in blocks):
                 item["internal_split_origin"] = [shot, plan["rows"][blocks[0]]["original_source_block"]]
             segments.append(item)
-            cursor += frames
+            cursor += item["keep_count"]
         assert covered == list(range(len(plan["rows"]))), "dialogue_changed"
         assert {item["shot"] for item in segments} == set(range(len(plan["shots"]))), (
             "silent_hold_without_duration"

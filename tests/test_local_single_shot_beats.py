@@ -2,6 +2,7 @@ import json
 import unittest
 
 from ppc_workflow_nodes.fixed_text_nodes import PPCFixed500050
+from ppc_workflow_nodes.measured_clock import build_duration_plan
 
 
 class LocalSingleShotBeats(unittest.TestCase):
@@ -36,3 +37,21 @@ class LocalSingleShotBeats(unittest.TestCase):
                 self.assertEqual(self.project(body)["body"], body)
         self.assertEqual(self.project(self.body, enabled=False)["body"], self.body)
         self.assertEqual(self.project(self.body, count=2)["body"], self.body)
+
+    def test_delivery_budget_respects_visual_span_and_voice_measurement(self):
+        shot = {"authored_start": 0, "authored_end": 7, "local_beat_span_seconds": 7,
+                "visual_only": False}
+        plan = {"schema": "rh-native-source-v1", "mode": "with_voice", "shots": [shot],
+                "rows": [{"shot": 0, "text": "one"}, {"shot": 0, "text": "two"}]}
+        window = {"shot": 0, "source_blocks": [0, 1], "seconds": 5.31}
+        def compile_window():
+            return build_duration_plan(json.dumps(plan), json.dumps({"measured_windows": [window]}))
+        result = compile_window()
+        self.assertEqual(result["output_frames"], 168)
+        self.assertEqual(result["segments"][0]["model_frames"], 175)
+        self.assertEqual(result["segments"][0]["measured_seconds"], 5.31)
+        window["seconds"] = 8.2
+        self.assertGreaterEqual(compile_window()["output_frames"], 8.2 * 24)
+        window["seconds"] = 5.31
+        del shot["local_beat_span_seconds"]
+        self.assertEqual(compile_window()["output_frames"], 141)

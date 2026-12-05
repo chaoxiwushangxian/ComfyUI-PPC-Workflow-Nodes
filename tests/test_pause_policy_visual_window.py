@@ -29,6 +29,15 @@ class FinalVisualWindowTest(unittest.TestCase):
         self.assertEqual(error(shots + [invalid]), error(shots))
         self.assertEqual(error([invalid] + shots), "AssertionError: invalid_silent_hold")
 
+    def test_negative_explicit_hold_is_not_a_positive_duration(self):
+        for body in ("本镜无对白，停留 -2 秒。", "停留 −2 秒。", "Hold for -2 seconds."):
+            result, _, failed = run_policy(body)
+            self.assertTrue(failed, body)
+            self.assertEqual(result, "AssertionError: invalid_silent_hold")
+        result, _, failed = run_policy("Hold from 2-4 seconds.")
+        self.assertFalse(failed, result)
+        self.assertEqual(json.loads(result)["shots"][-1]["hold_seconds"], 2)
+
     def test_confirmed_end_from_beats_or_summary(self):
         for body, header, end in (
             ("Beat 1 — 0:24.5–0:26: Wide view\nBeat 2 — 0:26–0:27.5: Fade", "", 27.5),

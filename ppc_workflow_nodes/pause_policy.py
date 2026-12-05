@@ -23,10 +23,16 @@ _VALUE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(?:seconds?\b|s\b|秒)", re.I)
 _VISUAL_STAY = re.compile(r"(?:^|[，,：:！？!?]|[.]\s+)\s*(?:镜头|画面|本镜)?停留\s*(\d+(?:\.\d+)?)\s*秒(?=\s*$|[，,。；;！？!?])")
 
 
+_NEGATIVE_HOLD = re.compile(
+    r"(?:停留|停顿|静默|保持|\bhold(?: for)?|\bpause(?: for)?)\s*[-−]\s*"
+    r"\d+(?:\.\d+)?\s*(?:seconds?\b|s\b|秒)", re.I)
+
+
 def _holds(text: str, *, visual_only: bool = False) -> float:
     clean = re.sub(r"<d>.*?</d>", "", text, flags=re.S)
     total = 0.0
     for line in re.split(r"[\n。;；]", clean):
+        assert not _NEGATIVE_HOLD.search(line), "invalid_silent_hold"
         if not _HOLD.search(line):
             if visual_only:
                 total += sum(float(value) for value in _VISUAL_STAY.findall(line))

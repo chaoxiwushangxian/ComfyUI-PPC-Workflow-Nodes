@@ -11,6 +11,9 @@ from .visual_opening_guard import AUTHORED_SCREEN, silent_shot_body
 
 
 FPS = 24
+MIN_TEMPO = Fraction(17, 20)
+MAX_TEMPO = Fraction(23, 20)
+MAX_ANCHORED_PREFIX_TEMPO = Fraction(7, 6)
 SYNC_TAG = re.compile(r"<(?:d\b|audio\s|video\s)|<\|(?:singing|lyrics)|sing\s+the\s+lyrics|口播|歌词", re.I)
 
 
@@ -44,14 +47,14 @@ def requested_boundaries(segment, count):
     return edges
 
 
-def verified_intervals(observed, target):
+def verified_intervals(observed, target, max_tempo=MAX_TEMPO):
     expected = target[1:-1]
     if (len(observed) != len(expected) or any(type(cut) is not int for cut in observed)
             or any(abs(cut - planned) > FPS // 4 for cut, planned in zip(observed, expected))):
         return []
     frames = [0, *observed, target[-1]]
     result = list(zip(frames, frames[1:], target, target[1:]))
-    if any(not (start < end and Fraction(17, 20) <= Fraction(end - start, after - before) <= Fraction(23, 20))
+    if any(not (start < end and MIN_TEMPO <= Fraction(end - start, after - before) <= max_tempo)
            for start, end, before, after in result):
         return []
     return result
@@ -76,7 +79,15 @@ def verified_prefix_intervals(observed, target):
     stop = min(next_expected, next_observed) - margin
     if stop <= max(observed[matched - 1], target[matched]) + 1:
         return []
-    return verified_intervals(observed[:matched], [*target[:matched + 1], stop])
+    intervals = verified_intervals(observed[:matched], [*target[:matched + 1], stop])
+    if intervals:
+        return intervals
+
+    # An exact hard cut lets us end at the same source and output frame.
+    # Keep the entire unverified suffix untouched when using the wider bound.
+    if observed[matched - 1] == target[matched]:
+        return verified_intervals(observed[:matched - 1], target[:matched + 1], MAX_ANCHORED_PREFIX_TEMPO)
+    return []
 
 
 def detected_cuts(images):
@@ -137,7 +148,7 @@ def align(images, audio, intervals):
             # Correct atempo's block-length error with one pass over the
             # original samples. Keep both the tempo and final residual bounded.
             corrected_speed = speed * Fraction(retimed.shape[-1], count)
-            if Fraction(17, 20) <= corrected_speed <= Fraction(23, 20):
+            if MIN_TEMPO <= corrected_speed <= MAX_TEMPO:
                 retimed = tempo(source, rate, corrected_speed)
                 residual = count - retimed.shape[-1]
         # atempo may pad or omit a short block. Bound the residual

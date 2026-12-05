@@ -91,6 +91,16 @@ class AuthoredAVCutAlignTest(unittest.TestCase):
         self.assertTrue(torch.equal(video[132:], frames[132:]))
         self.assertTrue(torch.equal(wave[:, :, 176000:], sound["waveform"][:, :, 176000:]))
 
+    def test_exact_hard_cut_anchors_the_wider_silent_prefix(self):
+        target = [0, 48, 96, 144, 192, 240]
+        self.assertEqual(
+            verified_prefix_intervals([46, 102, 144], target),
+            [(0, 46, 0, 48), (46, 102, 48, 96), (102, 144, 96, 144)],
+        )
+        for observed in ([46, 102, 143], [45, 102, 144], [46, 102, 104, 144]):
+            with self.subTest(observed=observed):
+                self.assertEqual(verified_prefix_intervals(observed, target), [])
+
     def test_short_audio_block_retries_from_original_with_bounded_tempo(self):
         from yunlu_nodes.authored_av_cut_align import align
         video = self.video[:17]

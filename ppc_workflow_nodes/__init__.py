@@ -18,7 +18,7 @@ from .auto_duration_nodes import (
 )
 from .adapter import PPCReferenceInputAdapter
 from .clock_bridge import PPCClockBridge
-from .caption_box import PPCReferenceCaptionBox
+from .caption_box import PPCClosingReferenceSlot, PPCReferenceCaptionBox
 from .duration_adjust import PPCCustomDuration, PPCSpeechEdgeTrim
 from .guard import PPCResultGuard
 from .first_error import PPCRequireRunnerSuccess
@@ -43,6 +43,7 @@ from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS, FIXED_TEXT_DISPLAY
 from .tranche5 import TRANCHE5_CLASS_MAPPINGS, TRANCHE5_DISPLAY
 
 NODE_CLASS_MAPPINGS = {
+    "PPCClosingReferenceSlot": PPCClosingReferenceSlot,
     "PPCReferenceCaptionBox": PPCReferenceCaptionBox,
     "PPCMediaMissing": PPCMediaMissing,
     "PPCVideoInventory": PPCVideoInventory,
@@ -82,6 +83,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCClosingReferenceSlot": "PPC Closing Reference Slot",
     "PPCReferenceCaptionBox": "PPC Reference Caption Box",
     "PPCMediaMissing": "PPC Media Missing",
     "PPCVideoInventory": "PPC Video Inventory",

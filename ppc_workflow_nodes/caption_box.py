@@ -1,11 +1,48 @@
 """Select a unique, isolated footer matching an explicitly supplied caption."""
 
 import json
+import re
 import unicodedata
 
 
 def _words(text):
     return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+class PPCClosingReferenceSlot:
+    """Return an exclusive physical slot from the final, already remapped prompt."""
+
+    CATEGORY = "PPC/Workflow"
+    FUNCTION = "select"
+    RETURN_TYPES = ("INT",)
+    RETURN_NAMES = ("slot_or_zero",)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"enabled": ("BOOLEAN", {"default": False}),
+                             "prompt": ("STRING", {"forceInput": True})}}
+
+    def select(self, enabled, prompt):
+        if not enabled:
+            return (0,)
+        text = re.sub(r"<d>.*?</d>", "", prompt, flags=re.S)
+        parts = re.split(r"(?m)^detailed_description:[ \t]*\r?$", text)
+        if len(parts) != 2:
+            return (0,)
+        sections = re.split(r"(?m)^overall_soundscape:[ \t]*\r?$", parts[1])
+        if len(sections) != 2:
+            return (0,)
+        shots = re.split(r"(?m)^\[Shot (\d+)\]", sections[0])
+        numbers = [int(i) for i in shots[1::2]]
+        if not numbers or numbers != list(range(1, len(numbers) + 1)):
+            return (0,)
+        refs = [set(re.findall(r"<Picture (\d+)>", s)) for s in shots[2::2]]
+        if not all(refs) or len(refs[-1]) != 1:
+            return (0,)
+        slot = next(iter(refs[-1]))
+        if not re.fullmatch(r"[1-9]", slot) or any(slot in row for row in refs[:-1]):
+            return (0,)
+        return (int(slot),)
 
 
 class PPCReferenceCaptionBox:

@@ -1,7 +1,24 @@
 import json
 import unittest
 
-from ppc_workflow_nodes.caption_box import PPCReferenceCaptionBox
+from ppc_workflow_nodes.caption_box import PPCClosingReferenceSlot, PPCReferenceCaptionBox
+
+
+class ClosingSlotTest(unittest.TestCase):
+    def pick(self, first, last, enabled=True):
+        prompt = (f"summary: <Picture 7>\ndetailed_description:\n[Shot 1] {first}\n"
+                  f"[Shot 2] {last}\noverall_soundscape:\nMusic only.")
+        return PPCClosingReferenceSlot().select(enabled, prompt)[0]
+
+    def test_final_only_and_quoted_text(self):
+        self.assertEqual(self.pick("<Picture 1> <d>say <Picture 7></d>", "<Picture 7>"), 7)
+        self.assertEqual(self.pick("<Picture 1>", "<Picture 8>", False), 0)
+
+    def test_reuse_or_ambiguous_assignment(self):
+        for first, last in [("<Picture 7>", "<Picture 7>"), ("no reference", "<Picture 7>"),
+                            ("<Picture 1>", "<Picture 7> <Picture 2>"),
+                            ("<Picture 1>", "<Picture 10>")]:
+            self.assertEqual(self.pick(first, last), 0)
 
 
 class CaptionBoxTest(unittest.TestCase):

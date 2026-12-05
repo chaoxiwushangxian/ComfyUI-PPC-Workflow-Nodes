@@ -166,6 +166,10 @@ class PPCTerminalMinimumDelivery:
             last["terminal_padded_voice_frames"] = minimum_frames
             content_frames = measured if measured is not None else frames
             last["terminal_voice_content_end_frame"] = content_frames
+            if last.get("raw_passthrough") and last.get("confirmed_group_voice_slots"):
+                # Reuse the paired video/audio trim and check measured speech before delivery.
+                last["terminal_silent_tail_crop"] = True
+                last["protect_group_audio_crop"] = True
         if silent_crop and (content_start < minimum_frames or trim_grid):
             last["terminal_silent_tail_crop"] = True
             last["delivered_frames"] = minimum_frames

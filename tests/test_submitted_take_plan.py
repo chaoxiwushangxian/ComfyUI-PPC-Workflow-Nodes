@@ -4,7 +4,7 @@ from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_duration_plan
 from ppc_workflow_nodes.minimum_delivery import PPCTerminalMinimumDelivery
-from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_414017, _fixed_500042, _fixed_500044
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_414017, _fixed_500042, _fixed_500044, _fixed_762001
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan, stamp
 
 
@@ -331,6 +331,7 @@ None."""
         self.assertEqual(group["keep_count"], 96)
         self.assertEqual(group["source_blocks"], [0, 1])
         self.assertEqual(group["confirmed_group_voice_slots"], [1, 2])
+        self.assertTrue(group["terminal_silent_tail_crop"])
         self.assertIn("The guest nods.", group["prompt"])
         self.assertNotIn("local_cut_frames", group)
         def custom(seconds):
@@ -345,6 +346,17 @@ None."""
         self.assertEqual(turn["terminal_voice_content_end_frame"], 72)
         self.assertEqual(turn["confirmed_group_voice_slots"], [1, 2])
         self.assertTrue(turn["protect_group_audio_crop"])
+        self.assertTrue(turn["terminal_silent_tail_crop"])
+        crop_text, _, crop_failed = _fixed_762001(json.dumps(turn), "{}")
+        self.assertFalse(crop_failed, crop_text)
+        crop = json.loads(crop_text)
+        self.assertTrue(crop["crop_enabled"])
+        self.assertEqual((crop["crop_start_frames"], crop["delivered_frames"], crop["delivered_seconds"]),
+                         (0, 96, 4.0))
+        self.assertFalse(_fixed_414013("[96,4.0,32000]", json.dumps(turn), "0.2-1.0,2.5-3.8")[2])
+        rejected, _, failed = _fixed_414013("[96,4.0,32000]", json.dumps(turn), "0.2-1.0,2.5-4.1")
+        self.assertTrue(failed)
+        self.assertIn("grouped_speech_near_cut", rejected)
         self.assertIn("After the final assigned syllable", turn["prompt"])
         self.assertEqual(PPCTerminalMinimumDelivery().run(fixed, minimum_seconds=4)[0], fixed)
         self.assertFalse(custom(5)[1])

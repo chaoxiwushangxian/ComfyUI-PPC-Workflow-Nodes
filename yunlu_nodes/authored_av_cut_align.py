@@ -57,6 +57,28 @@ def verified_intervals(observed, target):
     return result
 
 
+def verified_prefix_intervals(observed, target):
+    matched = 0
+    for actual, planned in zip(observed, target[1:-1]):
+        if abs(actual - planned) > FPS // 4:
+            break
+        matched += 1
+    if matched < 2 or matched >= len(target) - 2 or observed[:matched] == target[1:matched + 1]:
+        return []
+    # An extra candidate in the last matched window makes that cut ambiguous.
+    next_expected = target[matched + 1]
+    next_observed = observed[matched] if matched < len(observed) else next_expected
+    if next_observed < next_expected - FPS // 4 or any(
+        right - left <= FPS // 2 for left, right in zip(target[:matched + 1], target[1:matched + 2])
+    ):
+        return []
+    margin = max(FPS // 4 + 1, (next_expected - target[matched] + 3) // 4)
+    stop = min(next_expected, next_observed) - margin
+    if stop <= max(observed[matched - 1], target[matched]) + 1:
+        return []
+    return verified_intervals(observed[:matched], [*target[:matched + 1], stop])
+
+
 def detected_cuts(images):
     width = 160
     height = max(2, round(width * images.shape[1] / images.shape[2] / 2) * 2)
@@ -129,9 +151,14 @@ def align(images, audio, intervals):
         length = after - before
         span = end - start - 1
         indices.extend(start + round(Fraction(span * i, length - 1)) for i in range(length))
+    stop = intervals[-1][1]
+    updated_pcm = torch.cat(chunks, dim=1).unsqueeze(0).to(waveform)
+    if stop < len(images):
+        indices.extend(range(stop, len(images)))
+        updated_pcm = torch.cat((updated_pcm, waveform[:, :, at(stop):]), dim=-1)
     return (
         images.index_select(0, torch.tensor(indices, device=images.device)),
-        {**audio, "waveform": torch.cat(chunks, dim=1).unsqueeze(0).to(waveform)},
+        {**audio, "waveform": updated_pcm},
         errors,
     )
 
@@ -146,9 +173,10 @@ class PPCAuthoredAVCutAlign:
     def INPUT_TYPES(cls):
         return {"required": {"images": ("IMAGE",), "audio": ("AUDIO",),
                              "segment_json": ("STRING", {"forceInput": True})},
-                "optional": {"enabled": ("BOOLEAN", {"default": False})}}
+                "optional": {"enabled": ("BOOLEAN", {"default": False}),
+                             "align_verified_prefix": ("BOOLEAN", {"default": False})}}
 
-    def apply(self, images, audio, segment_json, enabled=False):
+    def apply(self, images, audio, segment_json, enabled=False, align_verified_prefix=False):
         def skipped(reason, **extra):
             return images, audio, json.dumps({"applied": False, "reason": reason, **extra})
 
@@ -162,6 +190,8 @@ class PPCAuthoredAVCutAlign:
             if observed == target[1:-1]:
                 return skipped("already_aligned", observed=observed)
             intervals = verified_intervals(observed, target)
+            if not intervals and align_verified_prefix:
+                intervals = verified_prefix_intervals(observed, target)
             if not intervals:
                 return skipped("ambiguous_or_excessive_cut_shift", observed=observed, planned=target[1:-1])
             output = align(images, audio, intervals)
@@ -172,6 +202,7 @@ class PPCAuthoredAVCutAlign:
         updated_images, updated_audio, residuals = output
         return updated_images, updated_audio, json.dumps({
             "applied": True, "observed": observed, "planned": target[1:-1],
+            "aligned_until_frame": intervals[-1][1],
             "audio_residual_samples": residuals, "frames": len(updated_images),
         })
 

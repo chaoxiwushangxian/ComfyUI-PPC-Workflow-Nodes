@@ -4,7 +4,9 @@ from unittest.mock import patch
 
 import torch
 
-from yunlu_nodes.authored_av_cut_align import PPCAuthoredAVCutAlign, requested_boundaries, verified_intervals
+from yunlu_nodes.authored_av_cut_align import (
+    PPCAuthoredAVCutAlign, requested_boundaries, verified_intervals, verified_prefix_intervals,
+)
 
 
 class AuthoredAVCutAlignTest(unittest.TestCase):
@@ -73,6 +75,21 @@ class AuthoredAVCutAlignTest(unittest.TestCase):
         for detected, planned in (([44, 53, 82], [0, 39, 78, 120]), ([46, 82], [0, 39, 78, 120]),
                                   ([19, 37, 58, 74, 90, 104], [0, 19, 38, 58, 77, 96, 110, 120])):
             self.assertFalse(verified_intervals(detected, planned))
+
+    def test_prefix_preserves_fade_and_exact_audio_suffix(self):
+        from yunlu_nodes.authored_av_cut_align import align
+        target = [0, 48, 96, 144, 192, 240]
+        intervals = verified_prefix_intervals([46, 91, 155], target)
+        self.assertEqual(intervals[-1], (91, 132, 96, 132))
+        for observed in ([46], [46, 91, 94], [48, 96, 155], [46, 91, 125]):
+            self.assertEqual(verified_prefix_intervals(observed, target), [])
+        video = torch.arange(240).reshape(-1, 1, 1, 1)
+        wave = torch.linspace(-0.4, 0.4, 319500, dtype=torch.float64).reshape(1, 1, -1)
+        with patch("yunlu_nodes.authored_av_cut_align.tempo", side_effect=self.tempo):
+            frames, sound, _ = align(video, {"sample_rate": 32000, "waveform": wave}, intervals)
+        self.assertEqual(frames[[48, 96], 0, 0, 0].tolist(), [46, 91])
+        self.assertTrue(torch.equal(video[132:], frames[132:]))
+        self.assertTrue(torch.equal(wave[:, :, 176000:], sound["waveform"][:, :, 176000:]))
 
     def test_short_audio_block_retries_from_original_with_bounded_tempo(self):
         from yunlu_nodes.authored_av_cut_align import align

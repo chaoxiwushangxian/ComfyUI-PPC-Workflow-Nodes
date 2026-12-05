@@ -17,6 +17,18 @@ def run_policy(body, header="", end=None, mode="with_voice"):
 
 
 class FinalVisualWindowTest(unittest.TestCase):
+    def test_lists_untimed_shots_in_order_and_preserves_first_error(self):
+        shots = [{"visual_only": True, "body": body}
+                 for body in ("Wide view", "Hold for 2 seconds", "Close-up")]
+        def error(rows):
+            result, _, failed = PPCPausePolicy().run(json.dumps({"mode": "with_voice", "shots": rows}))
+            self.assertTrue(failed)
+            return result
+        invalid = {"visual_only": True, "body": "Hold from 4 to 2 seconds"}
+        self.assertEqual(error(shots), "AssertionError: silent_hold_without_duration: shot=1,3")
+        self.assertEqual(error(shots + [invalid]), error(shots))
+        self.assertEqual(error([invalid] + shots), "AssertionError: invalid_silent_hold")
+
     def test_confirmed_end_from_beats_or_summary(self):
         for body, header, end in (
             ("Beat 1 — 0:24.5–0:26: Wide view\nBeat 2 — 0:26–0:27.5: Fade", "", 27.5),
@@ -40,6 +52,15 @@ class FinalVisualWindowTest(unittest.TestCase):
                 result, _, failed = run_policy(body, header)
                 self.assertTrue(failed)
                 self.assertEqual(result, "AssertionError: silent_hold_without_duration: shot=2")
+
+    def test_chinese_visual_hold_accepts_a_direct_instruction_only(self):
+        for text in ("停留 2 秒。", "展示灯箱，画面停留 2 秒。"):
+            result, _, failed = run_policy(text, "")
+            self.assertFalse(failed, result)
+            self.assertEqual(json.loads(result)["shots"][-1]["hold_seconds"], 2)
+        for text in ("不要停留 2 秒。", "<d>停留 2 秒。</d>"):
+            result, _, failed = run_policy(text, "")
+            self.assertTrue(failed, result)
 
     def test_explicit_end_and_hold_take_precedence_and_non_voice_is_unchanged(self):
         header = "summary:\nA 30-second video."

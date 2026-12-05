@@ -257,10 +257,21 @@ def build_frame_grid(plan_text: str, options_text: str):
                 window["tail_seconds"] -= trim
                 window["estimated_seconds"] -= trim
         assert total <= 1440, "frame_grid_requires_over60_seconds"
+        if options.get("require_authored_silent_hold") and options.get("duration_mode") == "自动时长":
+            for window in windows:
+                if (plan["shots"][window["shot"]]["visual_only"] and not window["rows"]
+                        and window["silence_seconds"] == window["estimated_seconds"] > 0):
+                    keep = max(1, math.floor(window["silence_seconds"] * 24 + 0.5))
+                    if keep < window["frames"]:
+                        window["authored_visual_delivery_frames"] = keep
+            if sum(w.get("authored_visual_delivery_frames", w["frames"]) for w in windows) < 96:
+                for window in windows:
+                    window.pop("authored_visual_delivery_frames", None)
         cursor = 0
         for window in windows:
             window["output_start"] = cursor
-            window["planned_seconds"] = window["frames"] / 24
+            keep = window.get("authored_visual_delivery_frames", window["frames"])
+            window["planned_seconds"] = keep / 24
             at = 0.0
             available = max(0, window["planned_seconds"] - window["silence_seconds"] - window["tail_seconds"])
             scale = available / window["speech_seconds"] if window["speech_seconds"] else 1.0
@@ -272,7 +283,7 @@ def build_frame_grid(plan_text: str, options_text: str):
                 row["end"] = at
             window["tail_start"] = at
             window["tail_end"] = window["planned_seconds"]
-            cursor += window["frames"]
+            cursor += keep
         errors = [reason for reason in info["fallback_reasons"] if reason != "estimated_budget_not_satisfied"]
         fits = not errors
         info["windows"] = windows
@@ -356,7 +367,11 @@ def build_without_voice_plan(source_text: str, options_text: str):
         for window in options["estimated_windows"]:
             frames = window["frames"]
             segments.append(segment(window["shot"], window["source_blocks"], frames, frames / 24))
-            cursor += frames
+            if "authored_visual_delivery_frames" in window:
+                keep = window["authored_visual_delivery_frames"]
+                segments[-1].update(keep_count=keep, delivered_frames=keep,
+                                    authored_visual_delivery_frames=keep, measured_seconds=keep / 24)
+            cursor += segments[-1]["keep_count"]
             if window.get("duration_action_override"):
                 segments[-1]["duration_action_override"] = window["duration_action_override"]
     else:

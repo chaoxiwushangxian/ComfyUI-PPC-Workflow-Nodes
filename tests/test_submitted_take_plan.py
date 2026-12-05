@@ -3,8 +3,9 @@ import unittest
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_duration_plan
-from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500044
-from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
+from ppc_workflow_nodes.minimum_delivery import PPCTerminalMinimumDelivery
+from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _fixed_414017, _fixed_500042, _fixed_500044
+from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan, stamp
 
 
 def request(slot,actions,seconds,environment,direction='One continuous take.'):
@@ -24,8 +25,114 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_unsplittable_ranges_report_native_fallback_cut_shifts(self):
+        bounds = [0, 3, 6, 9, 21]
+        actions = [f"From 00:{a:06.3f} to 00:{b:06.3f}, Show the table."
+                   for a, b in zip(bounds, bounds[1:])]
+        native, env = request(3, actions, 21, "Restaurant.", "Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                packed, grouped = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(env), True, True, mode, True)
+                self.assertFalse(grouped)
+                fallback = json.loads(packed)
+                diagnostic = fallback.pop("submitted_cut_diagnostic")
+                self.assertEqual(fallback, native)
+                self.assertEqual(diagnostic["fps"], 24)
+                self.assertEqual(diagnostic["reason"], "no_safe_duration_cut")
+                self.assertEqual(diagnostic["suggested_cut"], {
+                    "before_shot": 4, "from_frame": 216, "to_frame": 240, "take_frames": [240, 264]})
+                self.assertIn("第4镜", diagnostic["message"])
+                self.assertEqual(diagnostic["fallback_cut_shifts"], [
+                    {"shot": 2, "authored_frame": 72, "fallback_frame": 124, "delta_frames": 52},
+                    {"shot": 3, "authored_frame": 144, "fallback_frame": 248, "delta_frames": 104},
+                    {"shot": 4, "authored_frame": 216, "fallback_frame": 372, "delta_frames": 156},
+                ])
+
+    def test_silent_cut_edit_avoids_shortening_the_briefest_shot(self):
+        from yunlu_nodes.submitted_cut_plan import silent_two_take_edit
+        self.assertIsNone(silent_two_take_edit([0, 230, 250, 481]))
+        self.assertIsNone(silent_two_take_edit([0, 40, 90, 980]))
+
+    def test_authored_hold_checks_decoded_and_merged_frame_counts(self):
+        segment = dict(segment_index=0, native_audio=True, model_frames=56, delivered_frames=48,
+                       source_blocks=[], original_slots=[3], text="", output_start=0)
+        plan = dict(count=1, mode="with_voice", max_seconds=20, segments=[segment])
+        for count in (47, 48, 49, 56):
+            with self.subTest(count=count):
+                measured = json.dumps([count, count / 24, 32000])
+                segment["authored_visual_delivery_frames"] = 48
+                record, _, failed = _fixed_414013(measured, json.dumps(segment))
+                self.assertEqual(failed, count != 48)
+                if failed:
+                    self.assertIn("authored_visual_frame_mismatch", record)
+                retained = dict(segment_index=0, output_start=0, source_blocks=[], original_slots=[3],
+                                text="", retained_count=count, decoded_count=count, keep_count=count, keep_start=0)
+                state = dict(paths=["output/selflift_auto_segment_hold.mp4"], records=[retained])
+                result, _, failed = _fixed_414017(json.dumps(state), json.dumps(plan))
+                self.assertEqual(failed, count != 48)
+                if failed:
+                    self.assertIn("authored_visual_frame_mismatch", result)
+                del segment["authored_visual_delivery_frames"]
+                self.assertEqual(_fixed_414013(measured, json.dumps(segment))[2], count == 56)
+
+    def test_two_explicit_ranges_keep_clock_one_frame_past_twenty_seconds(self):
+        actions = ["From 00:00.000 to 00:10.000, Show the table.",
+                   "From 00:10.000 to 00:20.042, Show the window."]
+        native, envelope = request(2, actions, 20.042, "Restaurant.", "Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                packed, active = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(envelope), True, True, mode, True)
+                self.assertTrue(active)
+                plan = json.loads(packed)
+                self.assertEqual(plan["output_frames"], 481)
+                self.assertEqual([s["keep_count"] for s in plan["segments"]], [240, 241])
+                self.assertEqual([s["slot_1"] for s in plan["segments"]], [2, 2])
+                self.assertEqual([s["output_start"] for s in plan["segments"]], [0, 240])
+
+    def test_short_explicit_ranges_keep_their_clock_before_padding(self):
+        actions = ["From 00:00.000 to 00:02.000, Show the table.",
+                   "From 00:02.000 to 00:04.000, Show the window."]
+        native, env = request(1, actions, 5, "Indoor room.", direction="Hard cuts.")
+        for mode in ("自动时长", "自定义时长"):
+            with self.subTest(mode=mode):
+                packed, grouped = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(env), enabled=True,
+                    group_authored_cuts=True, duration_mode=mode,
+                    emit_authored_windows=True, unclamped_custom_seconds=4)
+                self.assertTrue(grouped)
+                content, = json.loads(packed)["segments"]
+                self.assertEqual(content["local_cut_frames"], [0, 48])
+                self.assertEqual(content["keep_count"], 96)
+                padded, = PPCTerminalMinimumDelivery().run(packed)
+                final, = json.loads(padded)["segments"]
+                self.assertEqual(final["keep_count"], 120)
+                self.assertEqual(final["authored_shot_windows"][-1]["end"], 120)
+                self.assertIn("From 4.000s", final["prompt"])
+                self.assertIn("closed. Add no speech.", final["prompt"])
+
     def probe(self,native,env):
         return PPCSubmittedTakePlan().apply(json.dumps(native),json.dumps(env),True)
+
+    def test_sub_five_custom_group_keeps_content_clock_until_tail_is_added(self):
+        native, env = request(4, ["A kite lifts.", "It passes the tree."], 5, "Park", "A film.")
+        group = PPCSubmittedTakePlan().apply
+        grouped, active = group(
+            json.dumps(native), json.dumps(env), True, True, "自定义时长", True, True, 4)
+        self.assertTrue(active)
+        content, = json.loads(grouped)["segments"]
+        self.assertEqual(content["keep_count"], 96)
+        self.assertEqual(content["authored_shot_windows"][-1]["end"], 96)
+        padded, = PPCTerminalMinimumDelivery().run(grouped)
+        segment, = json.loads(padded)["segments"]
+        self.assertEqual(segment["local_cut_frames"], content["local_cut_frames"])
+        self.assertEqual(segment["original_slots"], content["original_slots"])
+        self.assertEqual((segment["keep_count"],segment["delivered_frames"]), (120,120))
+        self.assertEqual(segment["measured_seconds"], 5.0)
+        self.assertEqual(segment["authored_shot_windows"][-1]["end"], 120)
+        self.assertIn("From 4.000s", segment["prompt"])
+        self.assertIn("closed. Add no speech.", segment["prompt"])
     def test_new_writing_and_sparse_images(self):
         for slot,actions,seconds,setting in [
             (4,["The copper kettle begins to fog.","Beads of steam roll down its lid."],10,"Rainy kitchen"),
@@ -75,6 +182,50 @@ class RuntimeCases(unittest.TestCase):
         grouped = json.loads(result)
         self.assertEqual(grouped["count"], 1)
         self.assertEqual(grouped["segments"][0]["keep_count"], plan["output_frames"])
+
+    def test_custom_continuous_take_uses_requested_delivery_frames(self):
+        node = PPCSubmittedTakePlan()
+        for seconds, target in ((13, 312), (20, 480), (20.02, 480), (20.021, 481)):
+            with self.subTest(seconds=seconds):
+                native, envelope = request(
+                    7, ["A flower opens.", "A bee lands."], seconds, "Garden")
+                raw = json.dumps(native)
+                result, grouped = node.apply(raw, json.dumps(envelope), True, True, "自定义时长")
+                if target > 480:
+                    self.assertEqual((result, grouped), (raw, False))
+                    continue
+                self.assertTrue(grouped)
+                plan = json.loads(result)
+                take, = plan["segments"]
+                self.assertEqual((plan["output_frames"], take["keep_count"], take["delivered_frames"]),
+                                 (target, target, target))
+                self.assertEqual(plan["actual_seconds"], target / 24)
+                original_cut = native["segments"][1]["output_start"]
+                self.assertIn(f"[Shot 2] At {stamp(original_cut)},", take["prompt"])
+                self.assertIn("A bee lands.", take["prompt"])
+                self.assertEqual(take["original_slots"], [7])
+
+    def test_automatic_continuous_take_uses_delivery_clock_not_custom_widget(self):
+        plan, envelope = request(7, ["A flower opens.", "A bee lands."], 20, "Garden")
+        # Set the conformed delivery clock independently of the native sample grid.
+        last = plan["segments"][-1]
+        last["keep_count"] = 480 - last["output_start"]
+        plan["output_frames"] = 480
+        native = json.dumps(plan)
+        request_with_old_custom_value = json.dumps(dict(envelope, selected_seconds=30))
+        node = PPCSubmittedTakePlan()
+        grouped, active = node.apply(native, request_with_old_custom_value, True, True, "自动时长")
+        self.assertTrue(active)
+        only_take, = json.loads(grouped)["segments"]
+        self.assertEqual(only_take["keep_count"], 480)
+        self.assertEqual(node.apply(native, request_with_old_custom_value, True, True, "自定义时长"),
+                         (native, False))
+
+        last["keep_count"] += 1
+        plan["output_frames"] += 1
+        native = json.dumps(plan)
+        inherited_widget = json.dumps(dict(envelope, selected_seconds=5))
+        self.assertEqual(node.apply(native, inherited_widget, True, True, "自动时长"), (native, False))
 
     def test_continuous_shot_wording_keeps_one_take_contract(self):
         for wording in ("one continuous shot", "a single uninterrupted shot", "一镜到底"):

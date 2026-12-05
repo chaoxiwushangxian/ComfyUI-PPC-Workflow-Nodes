@@ -2,7 +2,7 @@
 import json
 import re
 from copy import deepcopy
-from .shot_reference_scene_route import clauses, ids, SCENE, SHARED, NO_SCENE, NEG
+from .shot_reference_scene_route import clauses, has_grouped_shots, ids, PIC, SCENE, SHARED, NO_SCENE, NEG
 from .shot_cast_scope import authored_sections as sections,cast_scope
 from .explicit_empty_scene import EMPTY, OFF, NEGATED_EMPTY
 
@@ -17,6 +17,10 @@ NO_INSERT=re.compile(r"(?:do not|never|avoid|must not)\s+(?:show|insert|display|
 
 IDENTITY=re.compile(r"speaker_identity|product_identity|person_identity|product_reference|人物外观|商品外观",re.I)
 DEFAULT=re.compile(r"sole live-action location|唯一实拍场景",re.I)
+NO_VISIBLE_PERSON = re.compile(
+    r"\bno (?:person|one) (?:is )?(?:visible|in (?:the )?frame)\b|画面无人|无人出镜", re.I)
+NEGATED_NO_PERSON = re.compile(r"\b(?:not|never|avoid)\s+(?:showing\s+)?no\s+(?:person|one)\b", re.I)
+VISUAL_CAST = re.compile(r"<Subject\s+\d+>|\b(?:enters|walks into|steps into) the frame\b|人物入画", re.I)
 
 
 def choose(source, meta, plan):
@@ -145,6 +149,35 @@ def narrow_explicit_shot(plan, source, visual, meta):
     return revised
 
 
+def isolate_silent_scene(plan, body, available):
+    """Use the single explicitly named image in an authored no-person shot."""
+    prompt = plan.get("prompt", "")
+    selected = ids(body)
+    if (len(selected) != 1 or selected[0] not in available or not NO_VISIBLE_PERSON.search(body)
+            or NEGATED_EMPTY.search(body) or NEGATED_NO_PERSON.search(body)
+            or VISUAL_CAST.search(body) or DIALOGUE.search(body) or DIALOGUE.search(prompt)
+            or len(sections(prompt)[1]) != 1 or insert_source(body)):
+        return None
+    slot, = selected
+    old = [plan.get(f"route_slot_{i}", 0) for i in range(1, 10)]
+    audio = END.search(prompt)
+    tail = prompt[audio.start():] if audio else ""
+    # An audio-section picture mention has no proven meaning after the slot change.
+    if ids(tail):
+        return None
+    visual = re.sub(PIC, "<Picture 1>", body)
+    scoped_prompt = ("subject_definitions:\nsummary:\nShow only the authored scene, with no person visible.\n"
+                     "detailed_description:\n[Shot 1]\n" + visual)
+    if tail:
+        scoped_prompt += "\n\n" + tail
+    revised = dict(plan, prompt=scoped_prompt)
+    crop = bool(slot in old and plan.get(f"crop_{old.index(slot) + 1}"))
+    for index in range(1, 10):
+        revised[f"route_slot_{index}"] = slot if index == 1 else 0
+        revised[f"crop_{index}"] = index == 1 and crop
+    return revised
+
+
 def scoped(source,body,slots,overlay):
     """Scope visual context and remap only the image tags. Preserve the original dialogue spans."""
     header=re.split(r"(?im)^summary:|^retention_analysis:|^detailed_description:|^\[Shot\s+\d+\]",source,maxsplit=1)[0]
@@ -176,14 +209,27 @@ def scoped(source,body,slots,overlay):
 def contract(plan_text,source,meta_text,inventory):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
-    def finish(p,scene=0,composed=(),plate=0):
+    def finish(p,scene=0,composed=(),plate=0,labels=None):
         from .authored_still_presentation import needs_labels,visual_text
         p=dict(p,scene_condition_slot=scene,authored_insert_slot=plate,
                authored_insert_enabled=bool(plate),
-               authored_insert_needs_labels=bool(plate and needs_labels(visual_text(source,meta))))
+               authored_insert_needs_labels=bool(plate and (labels if labels is not None
+                                                            else needs_labels(visual_text(source,meta)))))
         for j in range(1,10):
             p[f"compose_scene_{j}"]=j<=len(composed)
         return json.dumps(p,ensure_ascii=False)
+    if has_grouped_shots(meta):
+        if meta.get("authored_insert_windows"):
+            from .authored_still_presentation import grouped_insert_windows
+            windows = grouped_insert_windows(source, meta)
+            slots = {slot for _, _, slot, _ in windows}
+            flags = inventory.lower().split(",")
+            available = {i for i, flag in enumerate(flags, 1) if flag.strip() in ("0", "false")}
+            if len(slots) != 1 or len(flags) != 9 or not slots <= available:
+                raise ValueError("合段原图插镜缺少已核验的参考图或逐镜时窗")
+            return finish(plan, plate=slots.pop(), labels=any(
+                window["needs_labels"] for window in meta["authored_insert_windows"]))
+        return finish(plan)
     silent_single=False
     if protected(meta):
         # The native planner has no speech source block for a standalone silent shot.
@@ -229,6 +275,10 @@ def contract(plan_text,source,meta_text,inventory):
         return finish(plan,plate=plate)
     from .shot_location_memory import location_anchor
     visual=DIALOGUE.sub("",bodies[idx])
+    if silent_single and not meta.get("raw_passthrough") and not meta.get("speaker_units") and not meta.get("text"):
+        isolated = isolate_silent_scene(plan, bodies[idx], available)
+        if isolated is not None:
+            return finish(isolated)
     plan=narrow_explicit_shot(plan,source,visual,meta)
     empty=(EMPTY.search(visual) or OFF.search(visual)) and not NEGATED_EMPTY.search(visual)
     location=None if empty else location_anchor(header,bodies,plates,idx,meta)

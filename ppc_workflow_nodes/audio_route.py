@@ -11,10 +11,141 @@ from __future__ import annotations
 import json
 import re
 
+from .parser import plain_voice_declaration
 from .serialize import pack_error, pack_success
 
 
-def route_single_speaker(input_text, input_json=""):
+SPEAKER_PREFIX = (
+    r"^[ \t]*<Subject (?P<subject>[1-9]\d*)>[ \t]*\(S(?P<alias>[1-9]\d*)\)"
+)
+SPEAKER_SUFFIX = r"\b[^\r\n<>]*?:[ \t]*(?=<d>)"
+SPEAKER_LINE = re.compile(
+    SPEAKER_PREFIX + r"[ \t]*(?:speaks?|says?|murmurs? to (?:herself|himself|themselves))" + SPEAKER_SUFFIX,
+    re.I | re.M,
+)
+GROUPED_VOICE_CUE = "Use the vocal timbre of <Audio {voice}> only for this line by <Subject {subject}>."
+
+
+def bind_grouped_lines(prompt, speaker_units, owners):
+    """Attach each validated local audio reference to its own written line."""
+    matches = list(SPEAKER_LINE.finditer(prompt))
+    if len(matches) != len(speaker_units):
+        return prompt
+    for match, unit in zip(matches, speaker_units):
+        if match["subject"] != str(unit["subject"]) or match["alias"] != match["subject"]:
+            raise ValueError("grouped_reference_voice_mismatch")
+    revised = []
+    cursor = 0
+    for match in matches:
+        subject = match["subject"]
+        cue = GROUPED_VOICE_CUE.format(voice=owners[subject], subject=subject)
+        revised.append(prompt[cursor:match.start()])
+        if not prompt[:match.start()].endswith(cue + "\n"):
+            revised.append(cue + "\n")
+        cursor = match.start()
+    revised.append(prompt[cursor:])
+    return "".join(revised)
+
+
+def verified_role_voice_summary(line, preamble, expected_owners):
+    """Check repeated role-name declarations against unique subject definitions."""
+    clauses = line.strip().split(". ")
+    for clause in clauses:
+        assignment = re.fullmatch(r"<Audio (\d+)> is the ([\w-]+)'s (?:main )?voice timbre\.?",
+                                  clause, re.I)
+        if not assignment:
+            return False
+        role = re.escape(assignment[2])
+        pattern = rf"^<Subject (\d+)> is the (?:[\w-]+ ){{0,4}}{role}:"
+        subjects = re.findall(pattern, preamble, re.I | re.M)
+        if len(subjects) != 1 or expected_owners.get(subjects[0]) != int(assignment[1]):
+            return False
+    return True
+
+
+def grouped_voice_route(payload, segment, uploaded):
+    slots = segment["confirmed_group_voice_slots"]
+    units = segment.get("speaker_units", [])
+    prompt = re.sub(r"<d>.*?</d>", "", payload["prompt"], flags=re.I | re.S)
+    if (not isinstance(slots, list) or any(type(slot) is not int for slot in slots)
+            or slots != sorted({unit["voice"] for unit in units})
+            or not set(slots) <= set(uploaded)
+            or set(map(int, re.findall(r"<Audio\s+(\d+)>", prompt, re.I))) != set(range(1, len(slots) + 1))):
+        raise ValueError("grouped_reference_voice_mismatch")
+    expected_owners = {str(unit["subject"]): slots.index(unit["voice"]) + 1 for unit in units}
+    preamble = prompt.partition("detailed_description:")[0]
+    found = set()
+    for line in preamble.splitlines():
+        refs = set(map(int, re.findall(r"<Audio\s+(\d+)>", line, re.I)))
+        if not refs:
+            continue
+        owner = re.match(r"\s*-?\s*<Subject\s+(\d+)>", line, re.I)
+        if not owner:
+            declared = plain_voice_declaration(line)
+            if declared and expected_owners.get(declared[0]) == declared[1]:
+                found.add(declared[0])
+                continue
+            # A separate affirmative sentence may repeat the S-number binding
+            # after visual references. Every audio token must be accounted for.
+            repeated = re.search(r"(?:^|[.]\s+)<Audio (\d+)> retains the S(\d+) "
+                                 r"voice identity throughout\.$", line, re.I)
+            if (repeated and expected_owners.get(repeated[2]) == int(repeated[1])
+                    and not re.search(r"<Audio\s+\d+>", line[:repeated.start()], re.I)):
+                continue
+        if not owner and verified_role_voice_summary(line, preamble, expected_owners):
+            continue
+        if not owner or refs != {expected_owners.get(owner[1])}:
+            raise ValueError("grouped_reference_voice_mismatch")
+        found.add(owner[1])
+    if found != set(expected_owners):
+        raise ValueError("grouped_reference_voice_mismatch")
+    for index in (1, 2, 3):
+        payload[f"route_audio_slot_{index}"] = slots[index - 1] if index <= len(slots) else 0
+    if len(slots) > 1:
+        payload["prompt"] = bind_grouped_lines(payload["prompt"], units, expected_owners)
+    payload["reference_audio_route_v1"] = {"applied": True, "reason": "verified_grouped_voice_slots"}
+    return payload
+
+
+def authored_single_voice(payload, segment, uploaded):
+    """Compact an unambiguous single-line native shot, including offscreen speech."""
+    if not segment.get("native_audio") or any(segment.get(key) for key in (
+            "raw_passthrough", "visual_only", "guide_enabled", "continuation", "internal_split_origin")):
+        return None
+    units = segment.get("speaker_units", [])
+    if len(units) != 1 or units[0].get("participants") or len(uploaded) < 2:
+        return None
+    unit = units[0]
+    voice = unit.get("voice")
+    owner = str(unit.get("subject"))
+    prompt = payload["prompt"]
+    if type(voice) is not int or voice not in uploaded or prompt.count("<d>") != 1 or prompt.count("</d>") != 1:
+        return None
+    matches = list(SPEAKER_LINE.finditer(prompt))
+    if len(matches) != 1 or matches[0]["subject"] != owner or matches[0]["alias"] != owner:
+        return None
+    tag = f"<Audio {voice}>"
+    # Every audio tag must belong to the one explicit voice definition.
+    # Any other use (including audio inside dialogue) keeps the existing route.
+    refs = re.findall(r"<Audio\s+\d+>", prompt, re.I)
+    if refs != [tag]:
+        return None
+    definitions, sep, _ = prompt.partition("summary:")
+    owner_lines = [line for line in definitions.splitlines() if line.startswith(f"<Subject {owner}>")]
+    if not sep:
+        return None
+    # Some authored definitions end with a separate picture-ownership sentence.
+    # Match the complete affirmative voice sentence before that visual clause.
+    assignment = (r"(?:\bstable voice identity is referenced by " + re.escape(tag) + r"\.[ \t]*$"
+                  r"|\.[ \t]+(?:Her|His|Their) voice identity is referenced by " + re.escape(tag)
+                  + r"\.(?:[ \t]*$|[ \t]+<Picture \d+> is (?:her|his|their) identity and "
+                    r"(?:wardrobe|costume) reference\.[ \t]*$))")
+    if not any(re.search(assignment, line) for line in owner_lines):
+        return None
+    return dict(prompt=prompt.replace(tag, "<Audio 1>", 1), voice=voice, speaker=owner)
+
+
+def route_single_speaker(input_text, input_json="", isolate_authored_voice=False):
     result = ""
     try:
         result=json.loads(input_text)
@@ -23,6 +154,9 @@ def route_single_speaker(input_text, input_json=""):
         if (not isinstance(uploaded_audio_slots,list) or
             any(not isinstance(slot,int) or isinstance(slot,bool) or slot not in (1,2,3) for slot in uploaded_audio_slots)):
             raise ValueError('invalid_audio_inventory')
+        segment = route_context.get("segment", {})
+        if "confirmed_group_voice_slots" in segment:
+            return pack_success(grouped_voice_route(result, segment, uploaded_audio_slots))
         for slot in (1,2,3):
             result['route_audio_slot_'+str(slot)]=slot if slot in uploaded_audio_slots else 0
         def route_single_speaker_audio(payload,context):
@@ -32,6 +166,7 @@ def route_single_speaker(input_text, input_json=""):
             if not segment.get('native_audio') or any(segment.get(k) for k in ['raw_passthrough','visual_only','guide_enabled','continuation','internal_split_origin','voice_visual_scope']):return None,'different_or_offscreen_route'
             units=segment.get('speaker_units') or []
             if not units:return None,'no_speaker_units'
+            if any(u.get('participants') for u in units):return None,'joint_utterance'
             voices=sorted({int(u['voice']) for u in units})
             speakers=sorted({str(u['subject']) for u in units})
             if len(voices)!=1 or len(speakers)!=1:return None,'multiple_voices_in_segment'
@@ -91,6 +226,10 @@ def route_single_speaker(input_text, input_json=""):
             routed,reason=route_single_speaker_audio(result,route_context)
         except Exception:
             routed,reason=None,'fail_closed_original_route'
+        if routed is None and isolate_authored_voice:
+            routed = authored_single_voice(result, segment, uploaded_audio_slots)
+            if routed is not None:
+                reason = "single_authored_voice_definition"
         if routed is not None:
             result['prompt']=routed['prompt']
             result['route_audio_slot_1']=routed['voice']
@@ -111,7 +250,8 @@ class PPCFixed7801602:
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True}),
-            }
+            },
+            "optional": {"isolate_authored_voice": ("BOOLEAN", {"default": False})},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
@@ -120,5 +260,5 @@ class PPCFixed7801602:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Route one dense reference voice onto Audio 1 without rewriting <d> lines."
 
-    def run(self, input_text, input_json):
-        return route_single_speaker(input_text, input_json)
+    def run(self, input_text, input_json, isolate_authored_voice=False):
+        return route_single_speaker(input_text, input_json, isolate_authored_voice)

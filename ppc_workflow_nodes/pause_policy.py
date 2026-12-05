@@ -20,11 +20,16 @@ _SPAN = re.compile(
 _VALUE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(?:seconds?\b|s\b|秒)", re.I)
 
 
-def _holds(text: str) -> float:
+_VISUAL_STAY = re.compile(r"(?:^|[，,：:！？!?]|[.]\s+)\s*(?:镜头|画面|本镜)?停留\s*(\d+(?:\.\d+)?)\s*秒(?=\s*$|[，,。；;！？!?])")
+
+
+def _holds(text: str, *, visual_only: bool = False) -> float:
     clean = re.sub(r"<d>.*?</d>", "", text, flags=re.S)
     total = 0.0
     for line in re.split(r"[\n。;；]", clean):
         if not _HOLD.search(line):
+            if visual_only:
+                total += sum(float(value) for value in _VISUAL_STAY.findall(line))
             continue
         if " by " in line.lower() or " within " in line.lower() or "前说完" in line or "前讲完" in line:
             line = _DEADLINE.sub("", line)
@@ -42,6 +47,7 @@ def _holds(text: str) -> float:
 
 def build_pause_policy(raw: str):
     plan = json_loads(raw)
+    untimed_shots = []
 
     def apply_policy(parsed):
         if parsed["mode"] != "with_voice":
@@ -51,7 +57,7 @@ def build_pause_policy(raw: str):
             if shot["visual_only"]:
                 start = shot.get("authored_start")
                 end = shot.get("authored_end")
-                seconds = end - start if start is not None and end is not None else _holds(shot["body"])
+                seconds = end - start if start is not None and end is not None else _holds(shot["body"], visual_only=True)
                 if not seconds and index + 1 < len(starts) and starts[index] is not None and starts[index + 1] is not None:
                     seconds = starts[index + 1] - starts[index]
                 if not seconds and index == len(starts) - 1 and start is not None and end is None:
@@ -60,7 +66,8 @@ def build_pause_policy(raw: str):
                         shot["authored_end"] = inferred_end
                         seconds = inferred_end - start
                 if not math.isfinite(seconds) or not 0 < seconds <= 120:
-                    raise AssertionError(f"silent_hold_without_duration: shot={index + 1}")
+                    untimed_shots.append(str(index + 1))
+                    continue
                 shot["hold_seconds"] = seconds
             else:
                 for row in shot["parts"]:
@@ -74,7 +81,15 @@ def build_pause_policy(raw: str):
                 parsed["rows"][shot["source_blocks"][-1]]["pause_after"] = tail
         return parsed
 
-    return apply_policy(plan)
+    try:
+        apply_policy(plan)
+    except AssertionError:
+        if not untimed_shots:
+            raise
+        # Report the first input error even when a later pause is malformed.
+    if untimed_shots:
+        raise AssertionError("silent_hold_without_duration: shot=" + ",".join(untimed_shots))
+    return plan
 
 
 def json_loads(raw: str):

@@ -18,7 +18,7 @@ _MISSING_DETAIL = re.compile(
     r"(?:；(?:普通参考图 Picture[0-9]+(?:、Picture[0-9]+)*|参考音频 Audio[0-9]+(?:、Audio[0-9]+)*|参考视频 Video[0-9]+(?:、Video[0-9]+)*))*"
     r"。请上传到对应编号槽位，或将提示词改为已上传的同类素材编号。独立场景槽 scene_1–4 不计入普通参考图 Picture 编号。"
 )
-_SILENT_HOLD_SHOT = re.compile(r"shot=([1-9][0-9]{0,3})")
+_SILENT_HOLD_SHOTS = re.compile(r"shot=([1-9][0-9]{0,3}(?:,[1-9][0-9]{0,3}){0,119})")
 
 _PARSER_REASONS = {
     "ambiguous_voice_ownership": "请在提示词中明确每个人物绑定的参考音频编号。",
@@ -56,10 +56,15 @@ def public_input_hint(detail: str) -> str:
     """Return guidance from known error codes and validated fields only."""
     code, separator, context = detail.partition(": ")
     if code == "silent_hold_without_duration":
-        match = _SILENT_HOLD_SHOT.fullmatch(context)
-        subject = f"第 {match[1]} 镜" if match else "有一个无对白镜头"
+        match = _SILENT_HOLD_SHOTS.fullmatch(context)
+        subject = "有一个无对白镜头"
+        instruction = "请在相应镜头补充时长"
+        if match:
+            shots = match[1].split(",")
+            subject = f"第 {'、'.join(shots)} 镜"
+            instruction = "请在该镜补充时长" if len(shots) == 1 else "请分别为这些镜头补充时长"
         return (
-            f"{subject}缺少可用的时长。请在该镜补充时长，例如「本镜无对白，停留 2 秒」。"
+            f"{subject}缺少可用的时长。{instruction}，例如「本镜无对白，停留 2 秒」。"
             "如已填写时码，请检查起止时间是否准确。"
         )
     if code == "missing_reference":
@@ -70,6 +75,14 @@ def public_input_hint(detail: str) -> str:
         return "同一段动作有两个不同的开始时刻。请核对镜头中该段动作的起始时码，使两处一致。"
     if code == "invalid_silent_hold":
         return "静默时长无效。请填写有效的停留秒数，并确保静默结束时间晚于开始时间。"
+    if code == "grouped_speech_near_cut":
+        return "台词可能延续到裁切点。请把切点放在台词说完后的停顿处。"
+    if code == "grouped_speech_boundary_unverified":
+        return "无法确认本段末句人声已结束，片段未交付。请保留任务号以便核查。"
+    if code in {"grouped_delivery_frame_mismatch", "authored_visual_frame_mismatch"}:
+        return "实际帧数与原定逐镜时窗不一致，片段未交付。请保留任务号以便核查。"
+    if code == "grouped_reference_voice_mismatch":
+        return "本段的台词与参考音频编号不一致。请核对每个说话人是否对应正确的上传音频。"
     return _INVENTORY_REASONS.get(code, "") if not separator else ""
 
 

@@ -5,6 +5,8 @@ import re
 import torch
 import torch.nn.functional as F
 
+from .decoded_speech_clock import decoded_speech_clock, quiet_frame_region
+
 # This node is for spoken shots. The existing visual-only path owns silent shots.
 # Explicit editorial directions are resolved from the user's shot, before prompt augmentation.
 SLOT = re.compile(r"(?:<Picture\s*|\bPicture\s+|(?:图片|参考图|图)\s*)(\d+)", re.I)
@@ -118,16 +120,81 @@ class PPCSpokenReferenceFrameGuard:
         return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),
                 "authored_shot":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0})},
                 "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)},
-                            "preserve_on_ambiguity":("BOOLEAN",{"default":False})}}
+                            "preserve_on_ambiguity":("BOOLEAN",{"default":False}),
+                            "decoded_audio":("AUDIO",),
+                            "decoded_vad":("STRING",{"forceInput":True})}}
 
-    def apply(self, images, segment_json, authored_shot, fps, preserve_on_ambiguity=False, **references):
+    def apply(self, images, segment_json, authored_shot, fps, preserve_on_ambiguity=False,
+              decoded_audio=None, decoded_vad="", **references):
         try:
+            if decoded_audio is not None:
+                return self.check_group(images, json.loads(segment_json), authored_shot, fps,
+                                        decoded_audio, decoded_vad, references)
             return self.check_images(images, segment_json, authored_shot, fps, **references)
         except (ValueError, TypeError) as error:
             if not preserve_on_ambiguity:
                 raise
             logging.getLogger(__name__).warning("Reference frame guard left the shot intact: %s", type(error).__name__)
             return images, 0
+
+    def check_group(self, images, group, source, fps, audio, vad, references):
+        if (not isinstance(group, dict) or group.get("submitted_authored_cut_group") is not True
+                or group.get("keep_start") != 0 or not source.strip()
+                or any(group.get(key) for key in ("guide_enabled", "continuation"))):
+            return images, 0
+        cuts = group.get("local_cut_frames")
+        windows = group.get("authored_shot_windows")
+        keep_count = group.get("keep_count")
+        if (not isinstance(cuts, list) or not isinstance(windows, list) or len(cuts) < 2
+                or cuts[0] != 0 or len(windows) != len(cuts) or type(keep_count) is not int
+                or keep_count > len(images) or any(type(cut) is not int for cut in cuts)):
+            return images, 0
+        stops = cuts[1:] + [keep_count]
+        if not all(isinstance(window, dict) and start < end and window.get("start") == start
+                   and window.get("end") == end and isinstance(window.get("metadata"), dict)
+                   for window, start, end in zip(windows, cuts, stops)):
+            return images, 0
+        timing = decoded_speech_clock(audio, vad, len(images), fps)
+        if timing is None:
+            return images, 0
+        waveform, rate, intervals = timing
+        # A compiled group uses raw_passthrough to preserve its prompt. A native
+        # shot marked raw_passthrough still owns its own frame boundaries.
+        # These ports carry the original upload slots, independent of the H3 route.
+        original_slots = {f"route_slot_{slot}": slot for slot in range(1, 10)}
+        authored_inserts = group.get("authored_insert_windows", [])
+        if not isinstance(authored_inserts, list) or any(
+                not isinstance(insert, dict) or type(insert.get("shot")) is not int for insert in authored_inserts):
+            return images, 0
+        inserts = {insert["shot"] for insert in authored_inserts}
+        result, repaired = images, 0
+        for window, start, end in zip(windows, cuts, stops):
+            shot = window["metadata"]
+            if (shot.get("shot") in inserts or any(shot.get(key) for key in (
+                    "first_frame_enabled", "last_frame_enabled", "guide_enabled", "continuation", "raw_passthrough"))):
+                continue
+            # At an internal cut, require independent visual evidence that the prefix
+            # starts at exactly this frame. A guessed cut could overwrite the previous shot.
+            if start and float(probe(images[start-1:start+1]).diff(dim=0).abs().mean()) < .13:
+                continue
+            local = [(max(left, start) - start, min(right, end) - start)
+                     for left, right in intervals if left < end and right > start]
+            if not local:
+                continue
+            shot = dict(shot, **original_slots, locked_speech_windows={
+                "clock": "decoded_video_frames", "intervals": local})
+            _, count = self.check_cut(images[start:end], shot, source, fps, references)
+            if not count:
+                continue
+            quiet_start, quiet_end = max(0, start - 2), start + count + 3
+            if (quiet_end > end or any(left < quiet_end and right > quiet_start for left, right in intervals)
+                    or not quiet_frame_region(waveform, rate, fps, quiet_start, quiet_end)):
+                continue
+            if result is images:
+                result = images.clone()
+            result[start:start+count] = images[start+count:start+count+1]
+            repaired += count
+        return result, repaired
 
     def check_images(self, images, segment_json, authored_shot, fps, **references):
         seg=json.loads(segment_json)

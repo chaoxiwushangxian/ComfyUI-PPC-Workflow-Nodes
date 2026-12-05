@@ -1,0 +1,176 @@
+"""Align proven silent hard cuts without adding an H3 sample or changing source order."""
+from fractions import Fraction
+import json
+import re
+import subprocess
+
+import torch
+import torch.nn.functional as F
+
+from .visual_opening_guard import AUTHORED_SCREEN, silent_shot_body
+
+
+FPS = 24
+SYNC_TAG = re.compile(r"<(?:d\b|audio\s|video\s)|<\|(?:singing|lyrics)|sing\s+the\s+lyrics|口播|歌词", re.I)
+
+
+def requested_boundaries(segment, count):
+    if (segment.get("submitted_authored_cut_group") is not True
+            or segment.get("keep_count") != count or not 4 * FPS <= count <= 20 * FPS
+            or any(segment.get(key) for key in (
+                "source_blocks", "speaker_units", "text", "guide_enabled", "continuation",
+                "carry_image", "first_frame_enabled", "last_frame_enabled", "authored_insert_windows",
+            ))):
+        return []
+    prompt = segment.get("prompt", "")
+    if not isinstance(prompt, str) or AUTHORED_SCREEN.search(prompt) or SYNC_TAG.search(prompt):
+        return []
+    cuts = segment.get("local_cut_frames")
+    windows = segment.get("authored_shot_windows")
+    if (not isinstance(cuts, list) or not isinstance(windows, list) or len(cuts) < 2
+            or len(cuts) != len(windows) or cuts[0] != 0
+            or any(type(cut) is not int for cut in cuts)):
+        return []
+    edges = cuts + [count]
+    if any(right - left < 8 for left, right in zip(edges, edges[1:])):
+        return []
+    if not all(window.get("start") == left and window.get("end") == right
+               and silent_shot_body(window.get("metadata")).strip()
+               for window, left, right in zip(windows, edges, edges[1:])):
+        return []
+    return edges
+
+
+def verified_intervals(observed, target):
+    expected = target[1:-1]
+    if (len(observed) != len(expected) or any(type(cut) is not int for cut in observed)
+            or any(abs(cut - planned) > FPS // 4 for cut, planned in zip(observed, expected))):
+        return []
+    frames = [0, *observed, target[-1]]
+    result = list(zip(frames, frames[1:], target, target[1:]))
+    if any(not (start < end and Fraction(17, 20) <= Fraction(end - start, after - before) <= Fraction(23, 20))
+           for start, end, before, after in result):
+        return []
+    return result
+
+
+def detected_cuts(images):
+    width = 160
+    height = max(2, round(width * images.shape[1] / images.shape[2] / 2) * 2)
+    if not 60 <= height <= 600:
+        return []
+    chunks = []
+    for images_batch in images.split(32):
+        rgb = F.interpolate(images_batch[..., :3].permute(0, 3, 1, 2).float(),
+                            size=(height, width), mode="bicubic", align_corners=False, antialias=True)
+        raw = rgb.permute(0, 2, 3, 1).mul_(255).round_().clamp_(0, 255).to(torch.uint8).cpu()
+        chunks.append(raw.numpy().tobytes())
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-hide_banner", "-f", "rawvideo", "-pixel_format", "rgb24",
+         "-video_size", f"{width}x{height}", "-framerate", str(FPS), "-i", "pipe:0",
+         "-vf", "format=yuv420p,select='gt(scene,0.14)',showinfo", "-an", "-f", "null", "-"],
+        input=b"".join(chunks), capture_output=True, timeout=25, check=True,
+    )
+    return [round(float(pts) * FPS) for pts in
+            re.findall(rb"pts_time:(\d+(?:\.\d+)?)", result.stderr)]
+
+
+def tempo(samples, rate, speed):
+    channels = samples.shape[0]
+    data = samples.transpose(0, 1).contiguous().numpy().tobytes()
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-f", "f32le", "-ar", str(rate), "-ac", str(channels),
+         "-i", "pipe:0", "-af", f"atempo={float(speed):.12f}", "-f", "f32le", "pipe:1"],
+        input=data, capture_output=True, timeout=15, check=True,
+    )
+    return torch.frombuffer(bytearray(result.stdout), dtype=torch.float32).reshape(-1, channels).T
+
+
+def align(images, audio, intervals):
+    waveform = audio.get("waveform")
+    rate = audio.get("sample_rate")
+    if (not isinstance(waveform, torch.Tensor) or waveform.ndim != 3 or waveform.shape[0] != 1
+            or waveform.shape[1] not in (1, 2) or type(rate) is not int or not 8000 <= rate <= 96000):
+        return None
+    def at(frame):
+        return round(Fraction(frame * rate, FPS))
+
+    pcm = waveform[0].detach().to(device="cpu", dtype=torch.float32)
+    if abs(len(pcm[0]) - at(len(images))) > round(rate / FPS) or not torch.isfinite(pcm).all():
+        return None
+    chunks = []
+    indices = []
+    errors = []
+    for start, end, before, after in intervals:
+        speed = Fraction(end - start, after - before)
+        source = pcm[:, at(start):at(end)]
+        retimed = tempo(source, rate, speed) if speed != 1 else source
+        count = at(after) - at(before)
+        residual = count - retimed.shape[-1]
+        tolerance = min(round(rate / FPS), round(count * 0.02))
+        if speed != 1 and tolerance < abs(residual) <= round(rate / FPS):
+            # Correct atempo's block-length error with one pass over the
+            # original samples. Keep both the tempo and final residual bounded.
+            corrected_speed = speed * Fraction(retimed.shape[-1], count)
+            if Fraction(17, 20) <= corrected_speed <= Fraction(23, 20):
+                retimed = tempo(source, rate, corrected_speed)
+                residual = count - retimed.shape[-1]
+        # atempo may pad or omit a short block. Bound the residual
+        # before a small exact-length resample instead of adding silence.
+        if abs(residual) > tolerance or not torch.isfinite(retimed).all():
+            return None
+        if residual:
+            retimed = F.interpolate(retimed.unsqueeze(0), size=count, mode="linear", align_corners=False)[0]
+        chunks.append(retimed)
+        errors.append(residual)
+        length = after - before
+        span = end - start - 1
+        indices.extend(start + round(Fraction(span * i, length - 1)) for i in range(length))
+    return (
+        images.index_select(0, torch.tensor(indices, device=images.device)),
+        {**audio, "waveform": torch.cat(chunks, dim=1).unsqueeze(0).to(waveform)},
+        errors,
+    )
+
+
+class PPCAuthoredAVCutAlign:
+    CATEGORY = "PPC/Shot isolation"
+    FUNCTION = "apply"
+    RETURN_TYPES = ("IMAGE", "AUDIO", "STRING")
+    RETURN_NAMES = ("images", "audio", "alignment_report")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"images": ("IMAGE",), "audio": ("AUDIO",),
+                             "segment_json": ("STRING", {"forceInput": True})},
+                "optional": {"enabled": ("BOOLEAN", {"default": False})}}
+
+    def apply(self, images, audio, segment_json, enabled=False):
+        def skipped(reason, **extra):
+            return images, audio, json.dumps({"applied": False, "reason": reason, **extra})
+
+        if not enabled:
+            return skipped("disabled")
+        try:
+            target = requested_boundaries(json.loads(segment_json), len(images))
+            if not target:
+                return skipped("not_a_protected_silent_cut_group")
+            observed = detected_cuts(images)
+            if observed == target[1:-1]:
+                return skipped("already_aligned", observed=observed)
+            intervals = verified_intervals(observed, target)
+            if not intervals:
+                return skipped("ambiguous_or_excessive_cut_shift", observed=observed, planned=target[1:-1])
+            output = align(images, audio, intervals)
+            if output is None:
+                return skipped("audio_alignment_unverified", observed=observed, planned=target[1:-1])
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError):
+            return skipped("alignment_unavailable")
+        updated_images, updated_audio, residuals = output
+        return updated_images, updated_audio, json.dumps({
+            "applied": True, "observed": observed, "planned": target[1:-1],
+            "audio_residual_samples": residuals, "frames": len(updated_images),
+        })
+
+
+NODE_CLASS_MAPPINGS = {"PPCAuthoredAVCutAlign": PPCAuthoredAVCutAlign}

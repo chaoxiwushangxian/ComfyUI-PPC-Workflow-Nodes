@@ -97,6 +97,62 @@ def layout(visual,rect,width,height,count):
         yield (w,h,(width-w)//2,(height-h)//2)
 
 
+def grouped_insert_windows(source, metadata):
+    """Confirm each still against the exact window and original shot in the grouped clock."""
+    from .shot_scene_conditions import insert_source
+
+    indices = metadata.get("authored_shot_indices", [])
+    cuts = metadata.get("local_cut_frames", []) + [metadata.get("keep_count")]
+    authored = metadata.get("authored_insert_windows", [])
+    if (not authored or len(cuts) != len(indices) + 1 or not indices or cuts[0] != 0
+            or any(type(cut) is not int for cut in cuts)
+            or any(left >= right for left, right in zip(cuts, cuts[1:]))):
+        return []
+    windows = dict(zip(indices, zip(cuts, cuts[1:])))
+    verified = []
+    previous_end = 0
+    for window in authored:
+        shot, slot = window["shot"], window["slot"]
+        start, end = window["start"], window["end"]
+        visual = visual_text(source, {"shot": shot})
+        if (not slot or insert_source(visual) != slot or windows.get(shot) != (start, end)
+                or start < previous_end or needs_labels(visual) != window["needs_labels"]):
+            return []
+        verified.append((start, end, slot, visual))
+        previous_end = end
+    return verified
+
+
+def render_photo(photo, template, visual, field_boxes, *, require_fields=False):
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    rect, reason = viewport(visual, *photo.size, field_boxes)
+    if require_fields and reason != "matched fields":
+        raise ValueError("原图局部放大未识别到指定字段，请补充清晰原图或指定裁切框")
+    crop = photo.crop(rect)
+    count, h, w = template.shape[:3]
+    if not count:
+        return template
+    previous = None
+    frames = None
+    for i, key in enumerate(layout(visual, rect, w, h, count)):
+        if previous != key:
+            width, height, x, y = key
+            canvas = Image.new("RGB", (w, h), "white")
+            canvas.paste(crop.resize((width, height), Image.Resampling.LANCZOS), (x, y))
+            current = torch.from_numpy(np.array(canvas)).float().div_(255.)
+            if i == 0:
+                frames = current[None].expand(count, -1, -1, -1)
+            elif frames.stride(0) == 0:
+                frames = frames.clone()
+            previous = key
+        if frames.stride(0) != 0:
+            frames[i] = current
+    return frames
+
+
 class PPCAuthoredStillPresentation:
     CATEGORY="PPC/Shot isolation"
     FUNCTION="render"
@@ -107,36 +163,32 @@ class PPCAuthoredStillPresentation:
                             "source":("STRING",{"forceInput":True}),"metadata":("STRING",{"forceInput":True}),
                             "authorization":("STRING",{"forceInput":True}),"field_boxes":("STRING",{"forceInput":True})}}
     def render(self,image,template,source,metadata,authorization,field_boxes):
-        import numpy as np
-        import torch
         from PIL import Image
         from .shot_scene_conditions import insert_source,protected
-        meta=json.loads(metadata);plan=json.loads(authorization);visual=visual_text(source,meta)
+
+        meta = json.loads(metadata)
+        plan = json.loads(authorization)
+        if not plan.get("authored_insert_enabled"):
+            return (template,)
+        slot = plan.get("authored_insert_slot")
+        if meta.get("authored_insert_windows"):
+            windows = grouped_insert_windows(source, meta)
+            if (not windows or any(window_slot != slot or end > len(template)
+                                   for _, end, window_slot, _ in windows)):
+                raise ValueError("原图插镜的图号或逐镜时窗与当前片段不一致")
+            photo = Image.fromarray((image[0, :, :, :3].detach().cpu().numpy()
+                                     .clip(0, 1) * 255).round().astype("uint8"))
+            fixed = template.clone()
+            for start, end, _, visual in windows:
+                fixed[start:end] = render_photo(
+                    photo, template[start:end], visual, field_boxes, require_fields=needs_labels(visual))
+            return (fixed,)
+
+        visual = visual_text(source, meta)
         standalone_silence = (meta.get("visual_only") is True and meta.get("source_blocks") == []
                               and type(meta.get("shot")) is int and meta["shot"] == meta.get("segment_index"))
         protection_metadata = {**meta, "source_blocks": [meta["shot"]]} if standalone_silence else meta
-        if (protected(protection_metadata) or not plan.get("authored_insert_enabled") or not insert_source(visual)
-                or insert_source(visual)!=plan.get("authored_insert_slot")):
+        if protected(protection_metadata) or not slot or insert_source(visual) != slot:
             return (template,)
         photo=Image.fromarray((image[0,:,:,:3].detach().cpu().numpy().clip(0,1)*255).round().astype("uint8"))
-        rect,_=viewport(visual,*photo.size,field_boxes)
-        crop=photo.crop(rect)
-        count,h,w=template.shape[:3]
-        if not count:
-            return (template,)
-        previous=None
-        frames=None
-        for i,key in enumerate(layout(visual,rect,w,h,count)):
-            if previous!=key:
-                width,height,x,y=key
-                canvas=Image.new("RGB",(w,h),"white")
-                canvas.paste(crop.resize((width,height),Image.Resampling.LANCZOS),(x,y))
-                current=torch.from_numpy(np.array(canvas)).float().div_(255.)
-                if i==0:
-                    frames=current[None].expand(count,-1,-1,-1)
-                elif frames.stride(0)==0:
-                    frames=frames.clone()
-                previous=key
-            if frames.stride(0)!=0:
-                frames[i]=current
-        return (frames,)
+        return (render_photo(photo, template, visual, field_boxes),)

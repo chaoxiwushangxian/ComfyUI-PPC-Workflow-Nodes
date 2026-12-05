@@ -1,5 +1,6 @@
 """Compile an eligible submission into sampled blocks with authored local cuts."""
 import json
+import math
 import re
 from copy import deepcopy
 from decimal import Decimal, ROUND_HALF_UP
@@ -10,6 +11,20 @@ from .submitted_take_plan import CLOCK, PIC, SAME, SHOT, SOUND, stamp
 BOUNDARY=re.compile(r"@(PPC_)|(?:first|last|key)\s*frame\s+(?:is|from|must match|uses?)\s*<Picture|(?:show|display|insert)\s+(?:the\s+)?original\s+(?:image|photo|page)|\b(?:is|as)\s+(?:the\s+)?(?:[\w-]+\s+){0,2}insert source\b|\b(?:shown|used)\s+(?:only\s+)?as\s+(?:the\s+)?(?:original|complete)\s+(?:page|image|photo)\b|首帧图|尾帧图|原图插镜|原样展示|明确插图",re.I)
 PROTECTED=("first_frame_enabled","last_frame_enabled","guide_enabled","continuation","carry_image",
            "internal_split_origin","boundary_image_inherit","authored_still","authored_insert_enabled")
+AUDIO = re.compile(r"<Audio\s+(\d+)>", re.I)
+SHOT_RANGE = re.compile(r"\s*From[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]+to[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，][ \t]*", re.I)
+SHOT_COVER = re.compile(r"\s*This shot covers[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[-–—][ \t]*(\d+):([0-5]\d(?:\.\d+)?)\.(?=\s|$)", re.I)
+SPOKEN_BY = re.compile(
+    r"<Subject\s+(\d+)>\s*\(S(\d+)\)\s*(?:(?:speaks?|says?|murmurs? to (?:herself|himself|themselves))"
+    r"\b[^\r\n:]*(?:\bpace:[^\r\n:<>]*)?)?\s*[:：]\s*$",
+    re.I,
+)
+VOICE_ROLE = re.compile(r"\b(?:voice|vocal|timbre)\b|声音|音色", re.I)
+NEGATED_VOICE = re.compile(r"\b(?:not|never|exclude|unassigned)\b|禁止|不使用", re.I)
+DIALOGUE = re.compile(r"(<d>.*?</d>)", re.I | re.S)
+SCENE_TRANSITION = r"<(?:scenetrans|\|scenetrans\|)>"
+CONTINUED_LINE = re.compile(r"<d>\s*(?:\[[^\]\n<>]+\]\s*)?" + SCENE_TRANSITION, re.I)
+CONTINUING_LINE = re.compile(SCENE_TRANSITION + r"\s*</d>\Z", re.I)
 
 def frames(seconds):
     return int((Decimal(str(seconds))*24).to_integral_value(rounding=ROUND_HALF_UP))
@@ -17,37 +32,150 @@ def frames(seconds):
 def cue_frame(minute,second):
     return frames(Decimal(minute)*60+Decimal(second))
 
-def natural_blocks(bounds):
-    """Minimize renders first, then balance their lengths around the preferred 17 s."""
+def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False):
+    """Minimize renders using eligible cuts, then balance around the preferred 17 s."""
     last=len(bounds)-1
     @lru_cache(None)
-    def best(i):
+    def best(i, minimum):
         if i==last: return (0,0,())
         candidates=[]
         for j in range(i+1,last+1):
             count=bounds[j]-bounds[i]
             if count>480: break
-            if bounds[-1]>480 and count<240: continue
-            tail=best(j)
+            if j in blocked_boundaries or (bounds[-1]>480 and count<minimum): continue
+            tail=best(j, minimum)
             if tail:
                 candidates.append((tail[0]+1,tail[1]+(count-408)**2,(j,)+tail[2]))
         return min(candidates) if candidates else None
-    result=best(0)
+    result=best(0, 240)
+    if not result and authored_clock:
+        # Keep the exact authored cut. A 239-frame delivery still samples
+        # 243 frames on H3's grid before trimming.
+        result=best(0, 239)
     return result[2] if result else ()
 
-def authored_cut_plan(plan,env,duration_mode):
+def silent_two_take_edit(bounds):
+    """Suggest a one-boundary edit that leaves two 10–20 s takes at 24 fps."""
+    total = bounds[-1]
+    earliest = max(240, total - 480)
+    latest = min(480, total - 240)
+    shortest_shot = min(b - a for a, b in zip(bounds, bounds[1:]))
+    choices = []
+    for index in range(1, len(bounds) - 1):
+        low = max(earliest, bounds[index - 1] + shortest_shot)
+        high = min(latest, bounds[index + 1] - shortest_shot)
+        if low <= high:
+            target = min(max(bounds[index], low), high)
+            if target != bounds[index]:
+                choices.append((abs(target - bounds[index]), index, target))
+    if choices:
+        _, index, target = min(choices)
+        return {"before_shot": index + 1, "from_frame": bounds[index], "to_frame": target,
+                "take_frames": [target, total - target]}
+
+
+def verified_reference_voice_owners(env, segments, sound):
+    """Prove that grouping retains the parser's exact utterance and upload ownership."""
+    if __package__ and "." in __package__:
+        from ..ppc_workflow_nodes.parser import build_parser_result, plain_voice_declaration
+    else:
+        from ppc_workflow_nodes.parser import build_parser_result, plain_voice_declaration
+
+    audio_slots = env["inventory"]["audios"]
+    if (not isinstance(audio_slots, list) or not audio_slots
+            or any(type(slot) is not int or not 1 <= slot <= 3 for slot in audio_slots)
+            or audio_slots != sorted(set(audio_slots))):
+        return {}
+    parsed = build_parser_result(env["parser_input"], scene_scope_contract=True)
+    if (parsed["mode"] != "with_voice" or len(parsed["shots"]) != len(segments)
+            or AUDIO.search(sound)):
+        return {}
+    owners = {}
+    for subject, definitions in parsed["subject_defs"].items():
+        for definition in definitions:
+            refs = set(map(int, AUDIO.findall(definition)))
+            if not refs:
+                continue
+            if (len(refs) != 1 or not VOICE_ROLE.search(definition)
+                    or (NEGATED_VOICE.search(definition) and not plain_voice_declaration(definition))
+                    or not refs <= set(audio_slots)):
+                return {}
+            slot, = refs
+            if owners.setdefault(subject, slot) != slot:
+                return {}
+    if sorted(owners.values()) != audio_slots:
+        return {}
+    used = set()
+    for shot, segment in zip(parsed["shots"], segments):
+        if not segment.get("native_audio") or segment.get("audio_context"):
+            return {}
+        units = segment.get("speaker_units", [])
+        if len(units) != len(shot["parts"]):
+            return {}
+        for row, unit in zip(shot["parts"], units):
+            label = SPOKEN_BY.search(row["action"])
+            subject, voice = str(row["subject"]), row["voice"]
+            if (not label or label[1] != subject or label[2] != subject
+                    or owners.get(subject) != voice
+                    or set(map(int, AUDIO.findall(row["action"]))) - {voice}
+                    or [unit.get(k) for k in ("source_block", "subject", "voice")]
+                    != [row["source_block"], subject, voice]):
+                return {}
+            used.add(voice)
+    return {slot: subject for subject, slot in owners.items()} if used == set(audio_slots) else {}
+
+
+def native_speech_fits_clock(plan, bounds):
+    """Use native dialogue budgeting before enabling exact-clock delivery."""
+    estimate = plan.get("duration_estimate") or {}
+    if estimate.get("budget_sufficient") is not True:
+        return False
+    entries = estimate.get("windows") or estimate.get("shots") or []
+    for segment, begin, end in zip(plan["segments"], bounds, bounds[1:]):
+        blocks = segment.get("source_blocks", [])
+        if not blocks:
+            continue
+        aligned = [entry for entry in entries if entry.get("shot") == segment["shot"]
+                   and entry.get("source_blocks") == blocks]
+        if len(aligned) != 1:
+            return False
+        rows = aligned[0].get("rows", [])
+        if [row.get("source_block") for row in rows] != blocks:
+            return False
+        last_end = 0
+        for row in rows:
+            start = row.get("start")
+            length = row.get("speech_seconds")
+            if (type(start) not in (int, float) or type(length) not in (int, float)
+                    or not math.isfinite(start) or not math.isfinite(length)
+                    or start < last_end or length <= 0):
+                return False
+            last_end = start + length
+            if last_end > (end - begin) / 24:
+                return False
+    return True
+
+
+def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
+                      group_reference_voices=False, protect_native_speech_clock=False, diagnostics=None):
     source=json.loads(env["parser_input"])["prompt"]
     if SAME.search(env["source"]): return None
     pictures=env["inventory"]["images"]
+    has_reference_voices = bool(env["inventory"]["audios"])
     seg=plan["segments"]
     marks=list(SHOT.finditer(source))
     if duration_mode not in ("自动时长","自定义时长"):
         return None
     if (plan.get("schema")!="rh-native-plan-v1" or not 2<=len(marks)==len(seg)<=120
             or [int(m[1]) for m in marks]!=list(range(1,len(seg)+1))
-            or plan.get("count")!=len(seg) or plan.get("mode")!="without_voice"
-            or env["inventory"]["audios"] or env["inventory"]["videos"] or not pictures
-            or SAME.search(source) or BOUNDARY.search(source) or re.search(r"<(?:Audio\s|Video\s)",source,re.I)):
+            or plan.get("count")!=len(seg)
+            or plan.get("mode") != ("with_voice" if has_reference_voices else "without_voice")
+            or (has_reference_voices and not group_reference_voices)
+            or env["inventory"]["videos"] or not pictures
+            or SAME.search(source) or (not has_reference_voices and AUDIO.search(source))
+            or re.search(r"<Video\s",source,re.I)):
+        return None
+    if not group_authored_inserts and BOUNDARY.search(source):
         return None
     if any(s.get("shot")!=i
            or s.get("keep_start",0)!=0 or any(s.get(k) for k in PROTECTED) for i,s in enumerate(seg)):
@@ -58,7 +186,51 @@ def authored_cut_plan(plan,env,duration_mode):
     if not isinstance(total,int) or total<=0:
         return None
     signed=sum(bool(m[2]) for m in marks)
-    if signed==len(marks):
+    ranges = [SHOT_RANGE.match(source, mark.end()) for mark in marks]
+    if signed and any(ranges):
+        return None
+    if signed:
+        ranges = [SHOT_COVER.match(source, mark.end()) for mark in marks]
+    if any(ranges):
+        if not all(ranges) or (signed and signed != len(marks)):
+            return None
+        # Reference speech is checked against every authored span and its
+        # physical voice owner below. Other spoken routes keep their native clock.
+        if not has_reference_voices and any(s.get("source_blocks") or s.get("speaker_units") for s in seg):
+            return None
+        spans = [(cue_frame(r[1], r[2]), cue_frame(r[3], r[4])) for r in ranges]
+        if any(mark[2] and cue_frame(mark[2], mark[3]) != start for mark, (start, _) in zip(marks, spans)):
+            return None
+        bounds = [left for left, right in spans] + [spans[-1][1]]
+        if any(right != bounds[i+1] for i, (_, right) in enumerate(spans)):
+            return None
+        if duration_mode == "自定义时长" and bounds[-1] != total:
+            return None
+        # These are content frames. The delivery floor extends the final shot
+        # after grouping, so a short authored clock must survive this stage.
+        # Automatic measured speech can already have a native budget above
+        # 60 seconds. Regroup that approved time without extending its budget.
+        limit = 1440
+        if duration_mode == "自动时长" and has_reference_voices and plan.get("max_seconds") == 120:
+            limit = max(limit, min(total, 2880))
+        if not 0 < bounds[-1] <= limit:
+            return None
+        total = bounds[-1]
+    elif signed==len(marks):
+        starts = [int(m[2]) * 60 + float(m[3]) for m in marks]
+        final = seg[-1]
+        if duration_mode == "自动时长" and has_reference_voices and final.get("visual_only"):
+            if __package__ and "." in __package__:
+                from ..ppc_workflow_nodes.visual_shot_window import infer_visual_end
+            else:
+                from ppc_workflow_nodes.visual_shot_window import infer_visual_end
+            # Use the same original closing beat or summary that the native clock
+            # used for this silent hold. Model-grid padding is not its authored end.
+            final_body = SOUND.split(source[marks[-1].end():], maxsplit=1)[0]
+            end = infer_visual_end({"header": source[:marks[0].start()]}, {"body": final_body}, starts)
+            if (end is not None and end <= 120 and (end <= 60 or frames(end) <= total)
+                    and math.isclose(end - starts[-1], final["measured_seconds"])):
+                total = frames(end)
         bounds=[cue_frame(m[2],m[3]) for m in marks]+[total]
     elif signed==0:
         counts=[s["keep_count"] for s in seg]
@@ -73,9 +245,6 @@ def authored_cut_plan(plan,env,duration_mode):
         return None
     if bounds[0]!=0 or any(a>=b for a,b in zip(bounds,bounds[1:])):
         return None
-    ends=natural_blocks(bounds)
-    if not ends or len(ends)>=len(seg):
-        return None
     footer=SOUND.search(source,marks[-1].end())
     if not footer:
         return None
@@ -84,19 +253,181 @@ def authored_cut_plan(plan,env,duration_mode):
     bodies=[source[m.end():marks[i+1].start() if i+1<len(marks) else footer.start()].strip()
             for i,m in enumerate(marks)]
     units=[u for s in seg for u in s.get("speaker_units",[])]
-    dialogue=re.compile(r"(<d>.*?</d>)",re.I|re.S)
-    if (any(u.get("voice") for u in units) or len({u.get("subject") for u in units})>1
-            or any(len(dialogue.findall(b))!=len(s.get("source_blocks",[])) for b,s in zip(bodies,seg))):
+    lines = [DIALOGUE.findall(body) for body in bodies]
+    if any(len(turns) != len(s.get("source_blocks", [])) for turns, s in zip(lines, seg)):
         return None
+    # A scene transition remains a visual cut, but may carry an unfinished line.
+    # Keep both sides in the same model invocation when either side marks the carry.
+    blocked = {
+        index for index, (before, after) in enumerate(zip(lines, lines[1:]), 1)
+        if (before and CONTINUING_LINE.search(before[-1])) or (after and CONTINUED_LINE.match(after[0]))
+    }
+    ends = natural_blocks(bounds, blocked, authored_clock=bool(signed or any(ranges)))
+    if not ends:
+        if diagnostics is not None and bounds[-1] > 480 and (signed or any(ranges)):
+            # Distinguish a timing conflict from a cut that would split an utterance.
+            possible = natural_blocks(bounds, authored_clock=True) if blocked else ()
+            conflicting = sorted(set(possible) & blocked)
+            shifted_cuts = []
+            for index, segment in enumerate(seg[1:], 1):
+                planned = segment.get("output_start")
+                authored = bounds[index]
+                if type(planned) is int and planned != authored:
+                    shifted_cuts.append({"shot": index + 1, "authored_frame": authored,
+                                         "fallback_frame": planned, "delta_frames": planned - authored})
+            diagnostics.update(
+                fallback_cut_shifts=shifted_cuts, fps=24,
+                reason="dialogue_crosses_cut" if conflicting else "no_safe_duration_cut",
+                authored_frames=bounds[-1], cut_frames=bounds[1:-1],
+                conflicting_cuts=[{"after_shot": i, "before_shot": i + 1, "frame": bounds[i]}
+                                  for i in conflicting],
+            )
+            if conflicting:
+                cut = conflicting[0]
+                diagnostics["message"] = (
+                    f"第{cut}镜到第{cut + 1}镜有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
+            elif not any(lines) and not units:
+                edit = silent_two_take_edit(bounds)
+                if edit:
+                    diagnostics["suggested_cut"] = edit
+                    diagnostics["message"] = (
+                        f"可将第{edit['before_shot']}镜的开始时间从{edit['from_frame'] / 24:.3f}秒"
+                        f"调至{edit['to_frame'] / 24:.3f}秒，同时调整上一镜结束时间。这样可按两个"
+                        "10至20秒的生成段安排原稿，总时长不变。")
+            if "message" not in diagnostics:
+                diagnostics["message"] = "现有切点无法安全分段。请在完整动作或整句对白结束处安排切点，使每个生成段为10至20秒。"
+        return None
+    # Even with one render per shot, explicit silent ranges can correct a
+    # delivery clock rounded to the native sampling grid.
+    needs_authored_clock = any(ranges) and any(
+        shot["keep_count"] != right - left for shot, left, right in zip(seg, bounds, bounds[1:])
+    )
+    if not has_reference_voices and len(ends) == len(seg) and not needs_authored_clock:
+        return None
+    voice_owners = {}
+    if has_reference_voices:
+        conflicts = []
+        fits = True
+        for shot_number, (left, right, segment) in enumerate(zip(bounds, bounds[1:], seg), 1):
+            seconds = segment["measured_seconds"]
+            if not math.isfinite(seconds) or seconds <= 0:
+                return None
+            available = right - left
+            if seconds <= available / 24:
+                continue
+            fits = False
+            # An inferred model-grid length is not a duration the author requested.
+            authored_gap = any(ranges) or (signed and (shot_number < len(seg) or duration_mode == "自定义时长"))
+            if diagnostics is not None and authored_gap and segment.get("speaker_units"):
+                required = math.ceil(seconds * 24)
+                conflicts.append(dict(shot=shot_number, available_frames=available,
+                                      measured_seconds=seconds, minimum_frames=required,
+                                      extra_frames=required - available))
+        if not fits:
+            if conflicts:
+                details = [
+                    f"第{row['shot']}镜现有{row['available_frames']}帧，按实测对白至少需要"
+                    f"{row['minimum_frames']}帧，还差{row['extra_frames']}帧。"
+                    for row in conflicts
+                ]
+                message = ("按原切点合段时，以下镜头的对白超时（24帧/秒）。" + "".join(details)
+                           + "请延长对应镜头并调整相邻切点，或精简台词后重新测长。")
+                diagnostics.update(reason="speech_exceeds_authored_window", fps=24,
+                                   shots=conflicts, message=message)
+            return None
+        try:
+            voice_owners = verified_reference_voice_owners(env, seg, sound)
+        except AssertionError:
+            return None
+        if not voice_owners:
+            return None
+    elif any(u.get("voice") for u in units) or len({u.get("subject") for u in units}) > 1:
+        return None
+    exact_native_speech = (
+        protect_native_speech_clock and bool(units) and not has_reference_voices
+        and native_speech_fits_clock(plan, bounds)
+    )
     if not all(bodies) or not set(map(int,PIC.findall(source)))<=set(pictures):
         return None
-    for body,s in zip(bodies,seg):
+    for index,(body,s) in enumerate(zip(bodies,seg)):
         local_slots=s["original_slots"]
         if not set(map(int,PIC.findall(body)))<=set(local_slots):
             return None
-        native_body=PIC.sub(lambda m:f"<Picture {local_slots.index(int(m[1]))+1}>",body)
-        if " ".join(native_body.split()) not in " ".join(s["prompt"].split()):
-            return None
+        chunks = DIALOGUE.split(body)
+        for pos in range(0, len(chunks), 2):
+            prose = PIC.sub(lambda m: f"<Picture {local_slots.index(int(m[1])) + 1}>", chunks[pos])
+            if voice_owners:
+                # The native per-shot compiler packs all uploaded audio slots
+                # densely. The grouped output below packs just this take's voices.
+                uploaded = env["inventory"]["audios"]
+                prose = AUDIO.sub(lambda m: f"<Audio {uploaded.index(int(m[1])) + 1}>", prose)
+            chunks[pos] = prose
+        native_body = "".join(chunks)
+        compiled = " ".join(s["prompt"].split())
+        if " ".join(native_body.split()) not in compiled:
+            if not exact_native_speech:
+                return None
+            # The native speech compiler consumes edge carry markers. The cut
+            # planner already used them above to keep the utterance together.
+            def native_line(match):
+                line = match[0]
+                if index in blocked:
+                    line = CONTINUED_LINE.sub(lambda m: re.sub(SCENE_TRANSITION, "", m[0], flags=re.I), line)
+                if index + 1 in blocked:
+                    line = CONTINUING_LINE.sub("</d>", line)
+                return line
+
+            projected = DIALOGUE.sub(native_line, native_body)
+            if projected == native_body or " ".join(projected.split()) not in compiled:
+                return None
+            bodies[index] = DIALOGUE.sub(native_line, body)
+        if s.get("visual_only") and s.get("authored_visual_delivery_frames") and not lines[index]:
+            # Duration is already on the frame clock. Keep the physical action
+            # and ambience in the prompt without presenting the timing hint as speech.
+            bodies[index] = re.sub(
+                r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
+                r"[ \t]*\d+(?:\.\d+)?[ \t]*秒[。.]?[ \t]*(?=\r?$)",
+                "Hold the described action without speech.", bodies[index], count=1, flags=re.M,
+            )
+    inserts = {}
+    if group_authored_inserts:
+        from .shot_scene_conditions import insert_source, protected
+
+        inserts = {i: slot for i, body in enumerate(bodies) if (slot := insert_source(body))}
+        if inserts:
+            from .authored_still_presentation import needs_labels, visual_text
+            from .shot_scene_conditions import scoped
+            if __package__ and "." in __package__:
+                from ..ppc_workflow_nodes.parser import scope_picture_context
+            else:
+                from ppc_workflow_nodes.parser import scope_picture_context
+
+            editorial = set(inserts.values())
+            live = [body for i, body in enumerate(bodies) if i not in inserts]
+            if (len(editorial) != 1 or not live
+                    or any(protected(seg[i]) for i in inserts)
+                    or editorial & set(map(int, PIC.findall("\n".join(live) + sound)))):
+                return None
+            allowed = [slot for slot in pictures if slot not in editorial]
+            header = scope_picture_context(header, set(allowed))
+            if editorial & set(map(int, PIC.findall(header))):
+                return None
+            for index, slot in inserts.items():
+                underlay = scoped(source, bodies[index], allowed, overlay=True)
+                if underlay is None:
+                    return None
+                underlay = underlay.partition("detailed_description:\n[Shot 1]\n")[2]
+                ending = SOUND.search(underlay)
+                if ending:
+                    underlay = underlay[:ending.start()]
+                tags = DIALOGUE.findall(bodies[index])
+                if DIALOGUE.findall(underlay) != tags:
+                    return None
+                bodies[index] = underlay.strip()
+    if protect_native_speech_clock and units and not (voice_owners or inserts or exact_native_speech):
+        return None
+    if BOUNDARY.search("\n".join([header, *bodies, sound]) if inserts else source):
+        return None
     if len(ends)>1 and CLOCK.search(header+sound):
         return None
     begin=0
@@ -110,15 +441,40 @@ def authored_cut_plan(plan,env,duration_mode):
                 if not bounds[i]<=t<=bounds[i+1]:
                     raise ValueError("out-of-shot action clock")
                 return stamp(t-start)
+            action = bodies[i]
+            if ranges[i] and not signed:
+                heading = SHOT_RANGE.match(action)
+                if heading and heading.groups() == ranges[i].groups():
+                    action = action[heading.end():]
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
-                         for k,piece in enumerate(dialogue.split(bodies[i])))
+                         for k,piece in enumerate(DIALOGUE.split(action)))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")
-        text=header+"\n".join(lines)+"\n"+sound
+        selected_units = [unit for shot in seg[begin:end] for unit in shot.get("speaker_units", [])]
+        take_header = header
+        take_body = "\n".join(lines) + "\n" + sound
+        if voice_owners:
+            voice_slots = sorted({u["voice"] for u in selected_units})
+            by_slot = {slot: local for local, slot in enumerate(voice_slots, 1)}
+            if set(map(int, AUDIO.findall(DIALOGUE.sub("", take_body)))) - set(by_slot):
+                return None
+
+            def local_audio(match):
+                slot = int(match[1])
+                if slot in by_slot:
+                    return f"<Audio {by_slot[slot]}>"
+                return f"the voice of <Subject {voice_owners[slot]}> (no reference supplied for this segment)"
+
+            take_header = AUDIO.sub(local_audio, take_header)
+            chunks = DIALOGUE.split(take_body)
+            for index in range(0, len(chunks), 2):
+                chunks[index] = AUDIO.sub(local_audio, chunks[index])
+            take_body = "".join(chunks)
+        text=take_header+take_body
         used=set(map(int,PIC.findall(text)))
         slots=[x for x in pictures if x in used]
         if not slots: return None
         text="".join(piece if k%2 else PIC.sub(lambda m:f"<Picture {slots.index(int(m[1]))+1}>",piece)
-                     for k,piece in enumerate(dialogue.split(text)))
+                     for k,piece in enumerate(DIALOGUE.split(text)))
         padded=slots+[0]*(9-len(slots))
         count=stop-start
         s=deepcopy(seg[begin])
@@ -128,11 +484,37 @@ def authored_cut_plan(plan,env,duration_mode):
                  bindings=[],crop_source=0,identity_subjects=[],declared_subjects=[],subject_roles={},
                  authored_shot_indices=list(range(begin,end)),local_cut_frames=[n-start for n in bounds[begin:end]])
         s.update({f"slot_{i}":v for i,v in enumerate(padded,1)})
+        if slots != pictures:
+            s["reference_scope"] = {
+                "reason": "explicit_authored_shot",
+                "available_slots": list(pictures),
+                "selected_slots": list(slots),
+            }
         s["source_blocks"]=[v for b in seg[begin:end] for v in b.get("source_blocks",[])]
-        s["speaker_units"]=[v for b in seg[begin:end] for v in b.get("speaker_units",[])]
+        s["speaker_units"] = selected_units
+        if voice_owners:
+            s["confirmed_group_voice_slots"] = voice_slots
+        if exact_native_speech:
+            s["native_speech_clock_verified"] = True
         s["text"]="".join(b.get("text","") for b in seg[begin:end])
         s["grouped_source_provenance"]=[{k:seg[i][k] for k in ("shot","source_metadata","action_provenance")
                                          if k in seg[i]} for i in range(begin,end)]
+        if any(i in inserts for i in range(begin,end)):
+            s["authored_insert_windows"] = [
+                {"shot": i, "start": bounds[i] - start, "end": bounds[i + 1] - start,
+                 "slot": inserts[i], "needs_labels": needs_labels(visual_text(source, seg[i]))}
+                for i in range(begin, end) if i in inserts
+            ]
+        if voice_owners:
+            # Validate the final local-slot header before selecting the grouped route.
+            if __package__ and "." in __package__:
+                from ..ppc_workflow_nodes.audio_route import grouped_voice_route
+            else:
+                from ppc_workflow_nodes.audio_route import grouped_voice_route
+            try:
+                grouped_voice_route({"prompt": s["prompt"]}, s, env["inventory"]["audios"])
+            except ValueError:
+                return None
         output.append(s)
         begin=end
     return dict(plan,count=len(output),segments=output,output_frames=bounds[-1],actual_seconds=bounds[-1]/24)

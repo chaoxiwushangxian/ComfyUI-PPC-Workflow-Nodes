@@ -1,6 +1,7 @@
 """Coalesce compatible silent beats using the current request and its native plan."""
 from copy import deepcopy
 import json
+import math
 import re
 
 SHOT = re.compile(r"(?im)^[ \t]*\[Shot[ \t]+(\d+)\](?:[ \t]+At[ \t]+(\d+):([0-5]\d(?:\.\d+)?)[ \t]*[,，])?[ \t]*")
@@ -11,7 +12,7 @@ PROTECTED = re.compile(r"<(?:d>|audio\s|video\s|subject\s)|首帧|尾帧|原图|
 # seconds still identify a time, even when the digits resemble a common ratio.
 CLOCK = re.compile(
     r"(?<![\d:])(?!(?:9:16|16:10)(?!\d|\.\d))"
-    r"(\d+):([0-5]\d(?:\.\d+)?)(?![\d:])")
+    r"(\d+):([0-5]\d(?:\.\d+)?)(?!\d|[.:]\d)")
 PIC = re.compile(r"<Picture\s+(\d+)>",re.I)
 # Only fields that describe an individual beat can vary within a compatible take.
 PER_BEAT = {"shot","segment_index","output_start","model_frames","keep_count","measured_seconds",
@@ -28,7 +29,7 @@ def stamp(frames):
     return f"{ms//60000:02}:{ms%60000//1000:02}.{ms%1000:03}"
 
 
-def grouped_plan(plan, envelope):
+def grouped_plan(plan, envelope, duration_mode):
     inventory=envelope["inventory"]
     source=envelope["source"]
     if (plan.get("schema")!="rh-native-plan-v1" or plan.get("mode")!="without_voice"
@@ -80,15 +81,27 @@ def grouped_plan(plan, envelope):
         if marks[i][2] and abs((int(marks[i][2])*60+float(marks[i][3]))*24-starts[-1])>1:
             return
         starts.append(starts[-1]+s["keep_count"])
-    requested=envelope.get("selected_seconds")
-    if type(requested) not in (int,float) or requested<=0 or (requested<=20)!=(starts[-1]<=480):
-        return
     if starts[-1]!=plan.get("output_frames"):
         return
-    # A continuous take can be consolidated into one render. This graph does
-    # not carry a generated frame between groups, so keep the native plan if
-    # consolidation would introduce a new independent render boundary.
-    if starts[-1] > 480 or requested > 20:
+    if duration_mode == "自定义时长":
+        from .submitted_cut_plan import frames
+
+        requested = envelope.get("selected_seconds")
+        if type(requested) not in (int, float) or not math.isfinite(requested) or requested <= 0:
+            return
+        # Native per-beat sampling rounds each beat to its own model grid.
+        # Keep the original interior cut points on the requested delivery clock.
+        target = frames(requested)
+        if target <= starts[-2]:
+            return
+        starts[-1] = target
+    elif duration_mode != "自动时长":
+        requested = envelope.get("selected_seconds")
+        if type(requested) not in (int, float) or not 0 < requested <= 20:
+            return
+    # Automatic mode uses the compiled delivery clock. Never introduce an
+    # independent render boundary into a continuous take.
+    if starts[-1] > 480:
         return
     ends=(len(seg),)
     footer=SOUND.search(source,marks[-1].end())
@@ -125,7 +138,10 @@ def grouped_plan(plan, envelope):
                                         for i in range(begin,end)]
         merged.append(s)
         begin=end
-    return {**plan,"count":len(merged),"segments":merged}
+    result = dict(plan, count=len(merged), segments=merged)
+    if duration_mode == "自定义时长":
+        result.update(output_frames=starts[-1], actual_seconds=starts[-1] / 24)
+    return result
 
 
 class PPCSubmittedTakePlan:
@@ -133,26 +149,49 @@ class PPCSubmittedTakePlan:
     def INPUT_TYPES(cls):
         return {"required":{"native_plan":("STRING",{"forceInput":True}),
                             "current_request":("STRING",{"forceInput":True})},
-                "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False}),"preserve_spoken_output":("BOOLEAN",{"default":False})}}
+                "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False}),"preserve_spoken_output":("BOOLEAN",{"default":False}),"unclamped_custom_seconds":("FLOAT",{"forceInput":True}),
+                            "group_authored_inserts":("BOOLEAN",{"default":False}),
+                            "group_reference_voices":("BOOLEAN",{"default":False}),
+                            "protect_native_speech_clock":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False,protect_native_speech_clock=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
                 request=json.loads(current_request)
-                candidate=grouped_plan(plan,request)
+                # Group the authored content clock before the delivery floor adds a quiet tail.
+                # The scalar floor still applies to the original route if grouping falls back.
+                short_custom = (
+                    duration_mode == "自定义时长"
+                    and type(unclamped_custom_seconds) in (int, float)
+                    and request.get("selected_seconds") in (4, 5)
+                    and 0 < unclamped_custom_seconds < request["selected_seconds"]
+                )
+                if short_custom:
+                    request["selected_seconds"] = unclamped_custom_seconds
+                candidate=grouped_plan(plan,request,duration_mode)
+                diagnostics = {}
                 if candidate is None and group_authored_cuts:
                     from .submitted_cut_plan import authored_cut_plan
-                    candidate=authored_cut_plan(plan,request,duration_mode)
+                    candidate=authored_cut_plan(
+                        plan,request,duration_mode,
+                        group_authored_inserts=group_authored_inserts and emit_authored_windows,
+                        group_reference_voices=group_reference_voices and emit_authored_windows,
+                        protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows,
+                        diagnostics=diagnostics)
                 if candidate and emit_authored_windows:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)
                 if candidate:
-                    if (preserve_spoken_output and duration_mode != "自动时长"
+                    # Insert windows and verified reference voices keep the authored clock.
+                    exact_clock = any(s.get("authored_insert_windows") or s.get("confirmed_group_voice_slots")
+                                      or s.get("native_speech_clock_verified")
+                                      for s in candidate["segments"])
+                    if (preserve_spoken_output and not exact_clock and duration_mode != "自动时长"
                             and any(s.get("speaker_units") or s.get("text", "").strip()
                                     for s in candidate["segments"])):
                         # The group-to-length shortcut cannot know which words occupy its tail.
@@ -162,12 +201,29 @@ class PPCSubmittedTakePlan:
                     # H3 still needs the padded 5+17k length at its sampling input.
                     for segment in candidate["segments"]:
                         segment["delivered_frames"]=segment["keep_count"]
-                        if (preserve_spoken_output and duration_mode=="自动时长"
+                        if exact_clock:
+                            segment["exact_group_delivery_clock"] = True
+                            if ((segment["model_frames"] > segment["keep_count"]
+                                 or segment.get("native_speech_clock_verified"))
+                                    and (segment.get("speaker_units") or segment.get("text", "").strip())):
+                                segment["protect_group_audio_crop"] = True
+                        if (preserve_spoken_output and not exact_clock and duration_mode=="自动时长"
                                 and segment.get("submitted_authored_cut_group")
                                 and (segment.get("speaker_units") or segment.get("text","").strip())):
                             segment["preserve_native_spoken_output"]=True
                             segment["delivered_frames"]=segment["model_frames"]
                     return json.dumps(candidate,ensure_ascii=False),True
+                if diagnostics:
+                    plan["submitted_cut_diagnostic"] = diagnostics
+                    return json.dumps(plan, ensure_ascii=False), False
+                exact_four = (duration_mode == "自定义时长" and unclamped_custom_seconds == 4
+                              and request.get("selected_seconds") == 4)
+                if ((short_custom or exact_four) and request.get("raw_route") is True
+                        and len(plan["segments"]) == 1 and plan["segments"][0].get("raw_passthrough")):
+                    # The delivery floor sees the compiler's clamped seconds.
+                    # Preserve the selected content time for its closing cue.
+                    plan["requested_content_seconds"] = unclamped_custom_seconds
+                    return json.dumps(plan, ensure_ascii=False), False
             except (KeyError,TypeError,ValueError,IndexError,OverflowError):
                 pass
         return native_plan,False

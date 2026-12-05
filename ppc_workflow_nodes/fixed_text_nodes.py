@@ -10,6 +10,7 @@ import math
 import re
 
 from .serialize import pack_error, pack_success
+from .minimum_delivery import SPOKEN_ACTION_PACING, SPOKEN_DEFAULT_PACING
 
 _UNBOUND_LOCAL = re.compile(
     r"(?:cannot access local variable '([^']+)' where it is not associated with a value"
@@ -138,6 +139,8 @@ def _fixed_414017(input_text, input_json=""):
          scoped=scoped or (proof.get('previous_slots')==s['original_slots'] and state['ds_guard_verdicts_v1'][i] is True)
          assert r['text']==s['text'] and r['source_blocks']==s['source_blocks'] and (r['original_slots']==s['original_slots'] or scoped), 'S42_MERGE_PROVENANCE'
          assert r['retained_count']==r['decoded_count']==r['keep_count']>0 and r['keep_start']==0, 'S42_MERGE_NATIVE_FRAMES'
+         if 'authored_visual_delivery_frames' in s and r['retained_count'] != s['authored_visual_delivery_frames']:
+          raise ValueError("authored_visual_frame_mismatch")
          frames+=r['retained_count'];words+=r['text']
         assert (96 if p['mode']=='without_voice' else 1)<=frames<=p['max_seconds']*24 and words==''.join(s['text'] for s in p['segments']), 'S42_MERGE_LENGTH'
         result=dict(ok=True,output_frames=frames,duration_seconds=frames/24,records=state['records'],paths=state['paths'],text=words,native_audio=True)
@@ -202,13 +205,27 @@ class PPCFixed414015:
     def run(self, input_text, input_json):
         return _fixed_414015(input_text, input_json)
 
-def _fixed_414013(input_text, input_json=""):
+def _fixed_414013(input_text, input_json="", raw_group_vad=""):
     result = ""
     try:
         n,seconds,sr=json.loads(input_text);s=json.loads(input_json)
         n=int(n);seconds=float(seconds);sr=int(sr)
         assert s.get('native_audio') and 0<=int(s['segment_index']), 'S42_NATIVE_SOURCE'
+        if 'authored_visual_delivery_frames' in s and n != s['authored_visual_delivery_frames']:
+            raise ValueError("authored_visual_frame_mismatch")
         assert n>0 and int(s.get('delivered_frames',s['model_frames']))-8<=n<=int(s.get('delivered_frames',s['model_frames']))+1, 'S42_DECODED_FRAME_COUNT'
+        if s.get("exact_group_delivery_clock") and n != s["delivered_frames"]:
+            raise ValueError("grouped_delivery_frame_mismatch")
+        if s.get("protect_group_audio_crop"):
+            matches = [re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*", span)
+                       for span in raw_group_vad.strip().split(",")]
+            if not all(matches):
+                raise ValueError("grouped_speech_boundary_unverified")
+            intervals = [(float(match[1]), float(match[2])) for match in matches]
+            if any(not math.isfinite(right) or left >= right for left, right in intervals):
+                raise ValueError("grouped_speech_boundary_unverified")
+            if max(end for _, end in intervals) > (n - 1) / 24:
+                raise ValueError("grouped_speech_near_cut")
         assert math.isfinite(seconds) and seconds>0 and sr==32000, 'S42_NATIVE_AUDIO'
         assert abs(seconds-n/24)<=1/24+1e-8, 'S42_NATIVE_AV_DURATION'
         result=dict(segment_index=int(s['segment_index']),retained_count=n,keep_count=n,keep_start=0,decoded_count=n,model_frames=int(s['model_frames']),native_audio_seconds=seconds,sample_rate=sr,source_blocks=s['source_blocks'],original_slots=s['original_slots'],text=s['text'],planned_output_start=s['output_start'])
@@ -228,15 +245,16 @@ class PPCFixed414013:
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True})
-            }
+            },
+            "optional": {"raw_group_vad": ("STRING", {"forceInput": True})},
         }
     RETURN_TYPES = RUNNER_RETURN
     RETURN_NAMES = RUNNER_NAMES
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 414013."
-    def run(self, input_text, input_json):
-        return _fixed_414013(input_text, input_json)
+    def run(self, input_text, input_json, raw_group_vad=""):
+        return _fixed_414013(input_text, input_json, raw_group_vad)
 
 def _fixed_500116(input_text, input_json=""):
     result = ""
@@ -1100,6 +1118,14 @@ def _fixed_500050(input_text, input_json=""):
             return [m[0],m[1],m[2],m.end()] if m else None
         for shot in p['shots']:
             body=staged('view',shot['body'],parser_view)
+            # Some submitted headers repeat their start and state the full shot
+            # interval in the next sentence. Keep the original shot text intact.
+            covered = re.match(
+                r'^At\s+('+number+r')\s*[,，]\s*This shot covers\s+'
+                r'('+number+r')\s*[-–—]\s*('+number+r')\.(?=\s|$)', body, re.I)
+            if covered:
+                assert clock(covered[1]) == clock(covered[2]), 'conflicting_beat_start'
+                body = covered[2] + ' to ' + covered[3] + ', ' + body[covered.end():]
             found=staged('span',body,span_view)
             start=None;end=None
             if temporal(found,body):
@@ -1270,8 +1296,23 @@ def _fixed_500044(input_text, input_json=""):
             if shot['global_action'].strip():actions.insert(0,refs(shot['global_action']))
             continuity='Do not insert reference stills or detail cards as shots. Maintain consistent framing and action direction at authored scene boundaries where compatible with the camera instructions.'
             if s['identity_subjects']:continuity+=' Preserve the same person, facial proportions, age, hair, clothing and accessories. Compare all references assigned to each identity together. Scene references supply scenery only. Maintain continuous motion within each authored take.'
-            pacing='Perform each described action with its adjacent exact spoken line, preserving authored silent holds and emotional pauses. The complete natural dialogue determines timing; numeric speaking deadlines are advisory.' if plan['mode']=='with_voice' else 'Follow the chosen total duration, the authored actions, their exact lines and the intentional pauses.'
+            pacing=SPOKEN_DEFAULT_PACING if plan['mode']=='with_voice' else 'Follow the chosen total duration, the authored actions, their exact lines and the intentional pauses.'
             sound='Generate synchronized native voice and mouth motion using the same speaker identity and natural delivery as the uploaded voice reference. The reference supplies vocal identity, never source words to repeat. Treat every supplied dialogue block above as a verbatim script. Speak every word once, in order; preserve short words and particles. After each scripted line ends, continue its described physical action with natural breathing or the requested ambience until the next scripted line. Do not fill a pause with speech. Do not invent a sign-off, greeting, filler, repetition, or extra line. Background music must not introduce unscripted vocals or intelligible words.' if plan['mode']=='with_voice' else 'Generate the requested native audio and only the exact specified dialogue. Treat every supplied dialogue block above as a verbatim script. Speak every word once, in order; preserve short words and particles. After the final scripted word, finish with natural silent breathing or the requested ambience. Do not invent a sign-off, greeting, filler, repetition, or extra line.'
+            if plan['mode'] == 'with_voice' and any(unit.get('participants') for unit in s.get('speaker_units', [])):
+                # Only a shot-final joint line can carry an authored end-on-speech cut.
+                final_unit = s['speaker_units'][-1]
+                if (final_unit.get('participants') and provenance
+                        and final_unit.get('source_block') == shot['source_blocks'][-1]
+                        and re.search(r'(?:^|[.!?]\s+)the shot ends exactly on the final syllable'
+                                      r'(?: of (?:that|the) (?:joint toast|joint line|shared line))?[.;!](?=\s|$)',
+                                      provenance[-1]['original_action'], re.I | re.M)):
+                    pacing = (SPOKEN_ACTION_PACING + ' Keep preceding lines at their natural pace. '
+                              'Complete the authored lead-in before the final joint line. '
+                              'End the shot on its final syllable.')
+                sound = ('Follow the speaker assignments for each line. For a jointly assigned line, '
+                         'the named participants speak it together once, each with their own voice. '
+                         'Apply each uploaded voice reference only to its declared speaker. '
+                         + sound.partition('. ')[2])
             if s['visual_only']:sound='This authored visual interval has no dialogue. Preserve requested ambience without inventing speech.'
             summary=p['header'].split('summary:',1)[1].split('retention_analysis:',1)[0] if 'summary:' in p['header'] else ''
             retention=p['header'].split('retention_analysis:',1)[1] if 'retention_analysis:' in p['header'] else ''
@@ -1285,7 +1326,14 @@ def _fixed_500044(input_text, input_json=""):
             s['action_provenance']=provenance
             all_words.append(s['text'])
         assert ''.join(all_words)==''.join(r['text'] for r in p['rows']), 'dialogue_changed'
-        assert plan['output_frames']==sum(s['model_frames'] for s in plan['segments']) and plan['output_frames']<=plan['max_seconds']*24, 'total_frame_budget'
+        delivered = 0
+        for s in plan['segments']:
+            count = s.get('authored_visual_delivery_frames', s['model_frames'])
+            if 'authored_visual_delivery_frames' in s:
+                assert (s['visual_only'] and not s['source_blocks'] and 0 < count <= s['model_frames']
+                        and count == s['keep_count'] == s['delivered_frames']), 'invalid_visual_hold_frames'
+            delivered += count
+        assert plan['output_frames']==delivered and delivered<=plan['max_seconds']*24, 'total_frame_budget'
         result=plan
         return pack_success(result)
     except UnboundLocalError as exc:
@@ -1446,6 +1494,7 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
         present=p['inventory']['images']
         roles={}
         speakers={r['subject'] for r in p['rows']}
+        speakers.update(person['subject'] for row in p['rows'] for person in row.get('participants', []))
         for sid,lines in p['subject_defs'].items():
             description=' '.join(lines)
             person=re.search(r'\b(?:person|woman|man|girl|boy|character|face|identity|speaker|actor)\b|人物|女性|男性|女人|男人|角色|人脸|面部|五官',description,re.I)
@@ -1487,6 +1536,10 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
             s['identity_subjects']=people;s['declared_subjects']=subjects
             s['subject_roles']={sid:roles.get(sid,'reference') for sid in subjects}
             s['speaker_units']=[dict(source_block=i,subject=p['rows'][i]['subject'],voice=p['rows'][i]['voice']) for i in s['source_blocks']]
+            for unit in s['speaker_units']:
+                row = p['rows'][unit['source_block']]
+                if 'participants' in row:
+                    unit['participants'] = row['participants']
         result=plan
         return pack_success(result)
     except UnboundLocalError as exc:
@@ -1791,7 +1844,11 @@ def _fixed_762009(input_text, input_json=""):
         htplan=p.get('head_trim',{})
         if htplan.get('enabled'):
             assert not p['enabled'] and not s.get('audio_context'),'HEAD_TRIM_DOUBLE_PREFIX'
-            assert htplan['prefix_frames']==24 and htplan['prefix_seconds']==1.0 and htplan['delivered_frames']==s['model_frames'],'HEAD_TRIM_PLAN_MISMATCH'
+            expected_delivery = s['model_frames']
+            if s.get('terminal_padded_voice_frames') == s.get('keep_count') == 96:
+                assert s['model_frames'] >= 96, 'HEAD_TRIM_PLAN_MISMATCH'
+                expected_delivery = 96
+            assert htplan['prefix_frames']==24 and htplan['prefix_seconds']==1.0 and htplan['delivered_frames']==expected_delivery,'HEAD_TRIM_PLAN_MISMATCH'
             before=s['prompt'];parts=re.split(r'(<d>.*?</d>)',before,flags=re.S)
             assert before.count('<d>')==before.count('</d>')==len(re.findall(r'<d>.*?</d>',before,re.S)),'HEAD_TRIM_DIALOGUE_ENVELOPE'
             def ht_shift(m):
@@ -1919,6 +1976,22 @@ def _fixed_762001(input_text, input_json=""):
         result['crop_enabled']=bool(enabled or ht_ok)
         result['crop_start_frames']=prefix if enabled else 24 if ht_ok else 0
         result['crop_start_seconds']=prefix/24 if enabled else 1.0 if ht_ok else 0.0
+        # The reference preroll and model grid belong to sampling. Start with
+        # the requested delivery length; measured late speech can still extend it.
+        if ht_ok and s.get("terminal_padded_voice_frames") == s.get("keep_count") == 96:
+            result.update(delivered_frames=96, delivered_seconds=4.0)
+            result["head_trim"].update(delivered_frames=96, delivered_seconds=4.0)
+        if (not result["crop_enabled"] and s.get("terminal_silent_tail_crop") is True
+                and s.get("raw_passthrough") is True and s.get("keep_start") == 0
+                and s.get("delivered_frames") == s.get("keep_count")
+                and s.get("keep_count") in (96, 120) and s["keep_count"] <= frames):
+            result.update(crop_enabled=True, delivered_frames=s["keep_count"],
+                          delivered_seconds=s["keep_count"] / 24)
+        keep = s.get("authored_visual_delivery_frames")
+        if (keep is not None and s.get("visual_only") and not s.get("source_blocks")
+                and keep == s.get("keep_count") == s.get("delivered_frames") and 0 < keep <= frames):
+            result.update(crop_enabled=True, delivered_frames=keep, delivered_seconds=keep / 24)
+            result["head_trim"].update(delivered_frames=keep, delivered_seconds=keep / 24)
         return pack_success(result)
     except UnboundLocalError as exc:
         return _pack_unbound(exc)
@@ -8508,12 +8581,33 @@ def _fixed_7801685(input_text, input_json=""):
             hd=dd[0].replace('first frame. At 00:01.000,','first frame.',1)
             k=shot.find('[Shot 1]');op=shot[k+8:] if k>=0 else ''
             cut=[x for x in [op.find(m) for m in ('<Subject','<d>','[Shot 2]','Follow the chosen','Perform each described')] if x>=0]
-            op=op[:min(cut)] if cut else op[:420]
+            op=op[:min(cut)] if cut else op
             op=op.replace('From the first frame (00:00.000),','').strip()
             if op.startswith('Beat 1') and 0<op.find(': ')<45:op=op[op.find(': ')+2:].strip()
-            op=('. '.join(op.split('. ')[:2]).strip()[:420].rstrip('.')+'.') if op else 'the current authored shot.'
+            op = '. '.join(op.split('. ')[:2]).strip()
+            if len(op) > 420:
+                # Repeat only a complete sentence in the preroll. The full
+                # authored description remains in the shot body below.
+                ends = [m.end() for m in re.finditer(r'[。！？]|[.!?](?=\s|$)', op) if m.end() <= 420]
+                op = op[:ends[-1]] if ends else ''
+            op = op or 'the current authored shot.'
+            content_end = s.get("terminal_voice_content_end_frame")
+            padded_spoken_preroll = (s.get("terminal_padded_voice_frames") == 96
+                                     and type(content_end) is int and 0 < content_end <= 96
+                                     and ht.get("prefix_frames") == 24)
+            if padded_spoken_preroll:
+                # The first authored sentence can describe the entire line and
+                # its reaction. Keep those events only in the shot body.
+                op = "the opening composition of the shot below."
+            if op[-1] not in '.!?。！？':
+                op += '.'
             setup='Opening beat 00:00.000\u201300:01.000 belongs to this same continuous shot and may be shown: from the very first frame the image already shows this shot\'s own framing, subjects and location as described here: '+op+' No other view, establishing view, empty scene, reference still, earlier shot or camera cut appears before, at or after 00:01.000 unless the authored text below explicitly asks for it. During the opening beat keep a quiet natural settle in that same framing with the scene ambience; the authored action and dialogue continue in the same take from about 00:01.000 to '+fmt(end)+'. After '+fmt(end)+' until '+fmt(rend)+', hold the final physical state without adding words or events.\n'
             sound='Opening-beat sound: the scene\'s natural ambience is present from 00:00.000. Begin the exact assigned dialogue at or after about 00:01.000 and speak every assigned word once inside this clip, ending by '+fmt(end)+'; never repeat words in the final hold.\n'
+            if padded_spoken_preroll:
+                deadline = fmt((ht["prefix_frames"] + content_end) / 24)
+                setup = setup.replace("the authored action and dialogue continue in the same take from about 00:01.000 to " + fmt(end),
+                                      "the authored action continues in the same take; the dialogue ends by " + deadline)
+                sound = sound.replace("ending by " + fmt(end), "ending by " + deadline)
             pr=hd+dd[1]+setup+intro+shot+od[1]+sound+od[2]
             assert pr.count('detailed_description:\n')==1 and pr.count('overall_soundscape:\n')==1,'G1_SECTION_ENVELOPE'
             assert DP.split(pr)[1::2]==DP.split(before)[1::2],'G1_SCRIPT_CHANGED'

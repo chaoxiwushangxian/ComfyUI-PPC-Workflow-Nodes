@@ -119,6 +119,24 @@ def _shot_points(entry):
     return local
 
 
+def _scope_final_caption(detail, segment, plan):
+    shot = segment.get("shot")
+    if type(shot) is not int or segment.get("submitted_authored_cut_group") or segment.get("raw_passthrough"):
+        return detail
+    if not any(type(s.get("shot")) is int and s["shot"] > shot for s in plan.get("segments", [])):
+        return detail
+    # A shared instruction can pair a permanent package label with a final-shot-only caption.
+    # Drop only the latter before its film-wide timestamps are clamped into this shot.
+    clause = (
+        r',\s+and the (?:closing|final) on-screen (?:line|caption|text) '
+        r'(?:“[^”<>\n]+”|"[^"<>\n]+") appearing only in the final shot'
+        r'(?: from \d{2}:\d{2}(?:\.\d+)? to \d{2}:\d{2}(?:\.\d+)?)?(?=\.[ \t]*(?:\n|$))'
+    )
+    pieces = re.split(r"(<d>.*?</d>)", detail, flags=re.S)
+    pieces[::2] = [re.sub(clause, "", piece, flags=re.I) for piece in pieces[::2]]
+    return "".join(pieces)
+
+
 def _group_shot_headers(details):
     # A line inside a spoken utterance is never a shot boundary.
     return [match for match in re.finditer(
@@ -218,6 +236,7 @@ def build_duration_projection(segment_text: str, plan_text: str):
         detail, separator_2, tail = body.partition("overall_soundscape:\n")
         assert separator and separator_2, "duration_projection_sections"
         old_detail = detail
+        detail = _scope_final_caption(detail, segment, plan)
         detail = _project(detail, local, True)
         segment["duration_projection"] = {"original_detail": old_detail, "projected_detail": detail}
         segment["timing_projection_pending"] = {

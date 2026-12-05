@@ -25,6 +25,30 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
 
 
 class RuntimeCases(unittest.TestCase):
+    def test_native_silent_shot_projects_only_confirmed_hold_directive(self):
+        from ppc_workflow_nodes.auto_duration_plan import build_without_voice_plan
+        for separator in (" ", "\n"):
+            with self.subTest(separator=separator):
+                actions = ["Show the table.", "本镜无对白，停留 2 秒。" + separator + "Keep the room empty."]
+                _, env = request(3, actions, 4, "Room.")
+                parsed = json.dumps(build_parser_result(env["parser_input"]))
+                for hold_frames in (48, 56):
+                    options = {"selected_seconds": 4, "estimated_frames": [56, 56], "estimated_windows": [
+                        {"shot": 0, "source_blocks": [], "frames": 56},
+                        {"shot": 1, "source_blocks": [], "frames": 56,
+                         "authored_visual_delivery_frames": hold_frames},
+                    ]}
+                    native = build_without_voice_plan(parsed, json.dumps(options))
+                    for runner in (_fixed_500042, _fixed_500044):
+                        payload, _, failed = runner(json.dumps(native), parsed)
+                        self.assertFalse(failed, payload)
+                        native = json.loads(payload)
+                    shot = native["segments"][1]
+                    self.assertEqual((shot["model_frames"], shot["keep_count"]), (56, hold_frames))
+                    self.assertIn("Keep the room empty.", shot["prompt"])
+                    self.assertEqual("本镜无对白" in shot["prompt"], hold_frames != 48)
+                    self.assertEqual("Hold the described action without speech." in shot["prompt"], hold_frames == 48)
+
     def test_inline_silent_hold_before_action_in_grouped_prompt(self):
         for timing in ("At 00:02.000, ", "From 00:02.000 to 00:04.000, "):
             for separator in (" ", "\n"):

@@ -1347,7 +1347,19 @@ def _fixed_500044(input_text, input_json=""):
                 action=refs(action)
                 actions.append(action+row['raw_dialogue'])
                 provenance.append(dict(source_block=row['source_block'],original_action=original,reference_mapped_action=action,raw_dialogue=row['raw_dialogue'],numeric_speech_times_advisory=plan['mode']=='with_voice'))
-            if s['visual_only']:actions=[refs(shot_tokens.sub('[Shot 1]',s.get('duration_action_override',shot['body'])))]
+            if s['visual_only']:
+                action = shot_tokens.sub('[Shot 1]', s.get('duration_action_override', shot['body']))
+                confirmed_frames = s.get('authored_visual_delivery_frames')
+                if plan['mode'] == 'without_voice' and confirmed_frames is not None:
+                    hold = re.match(
+                        r"\A(\s*\[Shot 1\]\s*)(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*"
+                        r"(?:画面|镜头)?停留[ \t]*(\d+(?:\.\d+)?)[ \t]*秒(?:[。.]|(?=[ \t]*(?:\r?\n|$)))",
+                        action,
+                    )
+                    seconds = float(hold[2]) if hold else 0
+                    if 0 < seconds <= 120 and round(seconds * 24) == confirmed_frames:
+                        action = hold[1] + 'Hold the described action without speech.' + action[hold.end():]
+                actions = [refs(action)]
             elif shot['source_blocks'][-1] in chosen:actions.append(refs(shot['tail']))
             if shot['global_action'].strip():actions.insert(0,refs(shot['global_action']))
             continuity='Do not insert reference stills or detail cards as shots. Maintain consistent framing and action direction at authored scene boundaries where compatible with the camera instructions.'

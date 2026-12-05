@@ -361,6 +361,15 @@ None.
         replay, _, failed = route_single_speaker(routed, json.dumps({"segment": group, "env": env}))
         self.assertFalse(failed, replay)
         self.assertEqual(json.loads(replay)["prompt"], physical["prompt"])
+        inline = group["prompt"].replace("<Subject 1> (S1) says:", "The guest nods. <Subject 1> (S1) says:")
+        inline = inline.replace("[English]Good morning.", "[English]Good morning: <Subject 2> (S2).")
+        routed_inline, _, failed = route_single_speaker(
+            json.dumps({"prompt": inline}), json.dumps({"segment": group, "env": env}))
+        self.assertFalse(failed, routed_inline)
+        inline_prompt = json.loads(routed_inline)["prompt"]
+        self.assertIn(first + "<Subject 1> (S1) says:", inline_prompt)
+        self.assertIn(second + "<Subject 2> (S2) says", inline_prompt)
+        self.assertEqual(inline_prompt.replace(first, "").replace(second, ""), inline)
         conflicting_turn = group["prompt"].replace("<Subject 1> (S1) says:", "<Subject 2> (S2) says:")
         error, _, failed = route_single_speaker(
             json.dumps({"prompt": conflicting_turn}), json.dumps({"segment": group, "env": env}))

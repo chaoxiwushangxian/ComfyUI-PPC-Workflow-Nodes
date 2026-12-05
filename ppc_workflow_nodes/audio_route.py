@@ -24,25 +24,32 @@ SPEAKER_LINE = re.compile(
     re.I | re.M,
 )
 GROUPED_VOICE_CUE = "Use the vocal timbre of <Audio {voice}> only for this line by <Subject {subject}>."
+GROUPED_SPEAKER = re.compile(
+    r"<Subject (?P<subject>[1-9]\d*)>[ \t]*\(S(?P<alias>[1-9]\d*)\)"
+    r"(?:[ \t]*(?:speaks?|says?|murmurs? to (?:herself|himself|themselves))\b(?:[^\r\n<>]|<Audio [1-9]\d*>)*)?"
+    r"[ \t]*[:：]\s*\Z", re.I)
 
 
 def bind_grouped_lines(prompt, speaker_units, owners):
     """Attach each validated local audio reference to its own written line."""
-    matches = list(SPEAKER_LINE.finditer(prompt))
-    if len(matches) != len(speaker_units):
+    dialogue = list(re.finditer(r"<d>.*?</d>", prompt, re.I | re.S))
+    if not dialogue:
         return prompt
-    for match, unit in zip(matches, speaker_units):
-        if match["subject"] != str(unit["subject"]) or match["alias"] != match["subject"]:
-            raise ValueError("grouped_reference_voice_mismatch")
+    if len(dialogue) != len(speaker_units):
+        raise ValueError("grouped_reference_voice_mismatch")
     revised = []
     cursor = 0
-    for match in matches:
+    for line, unit in zip(dialogue, speaker_units):
+        match = GROUPED_SPEAKER.search(prompt, cursor, line.start())
+        if not match or match["subject"] != str(unit["subject"]) or match["alias"] != match["subject"]:
+            raise ValueError("grouped_reference_voice_mismatch")
         subject = match["subject"]
         cue = GROUPED_VOICE_CUE.format(voice=owners[subject], subject=subject)
         revised.append(prompt[cursor:match.start()])
         if not prompt[:match.start()].endswith(cue + "\n"):
             revised.append(cue + "\n")
-        cursor = match.start()
+        revised.append(prompt[match.start():line.end()])
+        cursor = line.end()
     revised.append(prompt[cursor:])
     return "".join(revised)
 

@@ -5,6 +5,8 @@ import re
 
 import torch
 
+from .scene_ambience_repair import PPCSceneAmbienceRepair
+
 
 class PPCAmbientSpeechWindows:
     CATEGORY = "PPC/audio"
@@ -56,4 +58,7 @@ class PPCAmbientSpeechWindows:
         return {**audio, "waveform": wave * gain.to(wave.dtype)}, True
 
 
-NODE_CLASS_MAPPINGS = {"PPCAmbientSpeechWindows": PPCAmbientSpeechWindows}
+NODE_CLASS_MAPPINGS = {
+    "PPCAmbientSpeechWindows": PPCAmbientSpeechWindows,
+    "PPCSceneAmbienceRepair": PPCSceneAmbienceRepair,
+}

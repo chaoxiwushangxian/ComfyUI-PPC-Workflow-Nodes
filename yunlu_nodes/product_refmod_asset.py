@@ -215,7 +215,8 @@ def _pixel_sha256(image):
     return hashlib.sha256(memoryview(pixels)).hexdigest()
 
 
-def _encode_product_sources(images, encode, resize, *, ref_resolution=1024, max_tokens=10240):
+def _encode_product_sources(images, encode, resize, *, ref_resolution=1024,
+                            max_tokens=10240, max_input_bytes=MAX_ALL_IMAGE_BYTES):
     """Small pure orchestration seam; injected callables are only for CPU tests."""
     import torch
     if not isinstance(images, (list, tuple)) or not 1 <= len(images) <= 8:
@@ -229,8 +230,12 @@ def _encode_product_sources(images, encode, resize, *, ref_resolution=1024, max_
         if min(image.shape[1:3]) < 1 or image.numel() * image.element_size() > MAX_IMAGE_BYTES:
             raise ValueError("input image allocation outside budget")
         total_bytes += image.numel() * image.element_size()
-        if total_bytes > MAX_ALL_IMAGE_BYTES or not torch.isfinite(image).all().item() or image.min().item() < 0 or image.max().item() > 1:
-            raise ValueError("invalid/unbounded IMAGE input")
+        if total_bytes > max_input_bytes:
+            raise ValueError(f"Decoded image budget exceeded at source {index}: "
+                             f"{total_bytes} bytes > {max_input_bytes} bytes.")
+        minimum, maximum = torch.aminmax(image)
+        if not 0.0 <= minimum.item() <= maximum.item() <= 1.0:
+            raise ValueError(f"Source {index} must contain finite IMAGE pixels in [0, 1].")
         pixel_sha = _pixel_sha256(image)
         bindings.append({"slot": index, "shape": list(image.shape), "dtype": "float32", "pixel_sha256": pixel_sha})
     if len({b["pixel_sha256"] for b in bindings}) != len(images):

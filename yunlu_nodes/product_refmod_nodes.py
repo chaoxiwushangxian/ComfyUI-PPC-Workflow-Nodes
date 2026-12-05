@@ -21,6 +21,7 @@ class MAXAPIProductRefModEncode:
     RETURN_TYPES = ("MAXAPI_PRODUCT_REFMOD",)
     RETURN_NAMES = ("product_reference",)
     FUNCTION = "encode"
+    MAX_INPUT_BYTES = asset.MAX_ALL_IMAGE_BYTES
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -69,7 +70,8 @@ class MAXAPIProductRefModEncode:
         receipts = verify_product_photo_sources(scope, photos, source_bindings_json)
         encoded = asset._encode_product_sources(photos, vae.encode, resize_ref,
                                                 ref_resolution=ref_resolution,
-                                                max_tokens=max_asset_tokens)
+                                                max_tokens=max_asset_tokens,
+                                                max_input_bytes=self.MAX_INPUT_BYTES)
         return (ProductReference(scope, encoded, receipts, ref_resolution, max_asset_tokens),)
 
 

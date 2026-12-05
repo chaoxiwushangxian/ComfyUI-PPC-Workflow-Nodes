@@ -35,6 +35,29 @@ def compile_reference_speech(source, seconds, line_seconds, audio_flags="false,f
 
 
 class CutClock(unittest.TestCase):
+    def test_split_takes_keep_silent_listener_only_when_in_frame(self):
+        for listener in ("", " and the silent guest from <Picture 1>"):
+            source = f"""subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] From 00:00.000 to 00:10.000, show the host from <Picture 2>{listener}.
+<Subject 2> (S2) says: <d>[Chinese]请坐。</d>
+[Shot 2] From 00:10.000 to 00:20.042, show the guest from <Picture 1>.
+<Subject 1> (S1) says: <d>[Chinese]谢谢。</d>
+overall_soundscape:
+Quiet room tone."""
+            native, env = compile_reference_speech(source, 20.042, [8.9, 8.9])
+            for mode in ("自动时长", "自定义时长"):
+                with self.subTest(listener=bool(listener), mode=mode):
+                    result, active = PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env),
+                        True, True, mode, True, True, group_reference_voices=True)
+                    self.assertTrue(active)
+                    first, second = json.loads(result)["segments"]
+                    self.assertEqual(first["original_slots"], [1, 2] if listener else [2])
+                    self.assertEqual(second["original_slots"], [1])
+                    self.assertEqual([first["keep_count"], second["keep_count"]], [240, 241])
+
     def test_long_automatic_speech_regroups_only_within_native_budget(self):
         from yunlu_nodes.submitted_take_plan import stamp
 

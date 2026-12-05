@@ -74,6 +74,44 @@ def silent_two_take_edit(bounds):
                 "take_frames": [target, total - target]}
 
 
+def scoped_cast_header(header, shots, actions, sound):
+    """Drop an unused standalone cast declaration only for explicitly pictured shots."""
+    active = set()
+    for shot, action in zip(shots, actions):
+        pictures = set(map(int, PIC.findall(DIALOGUE.sub("", action))))
+        if not pictures or pictures != set(shot["original_slots"]):
+            return header
+        active.update(pictures)
+
+    # Shared scene, product and compound declarations have their own semantics.
+    declaration = re.compile(
+        r"^\s*<Subject (\d+)> \(S\1\): The ([\w-]+) from <Picture (\d+)>\. "
+        r"The voice timbre is from <Audio \d+>\.\s*$", re.I)
+    lines = header.splitlines(keepends=True)
+    spoken_context = "\n".join([*actions, sound])
+    retained = []
+    dropped = set()
+    for idx, line in enumerate(lines):
+        match = declaration.fullmatch(line)
+        if match and int(match[3]) not in active:
+            other_text = spoken_context + "\n" + "".join(lines[:idx] + lines[idx + 1:])
+            role = re.escape(match[2])
+            if not re.search(rf"<Subject\s+{match[1]}>|\bS{match[1]}\b|\b{role}\b", other_text, re.I):
+                dropped.add(int(match[3]))
+                continue
+        retained.append(line)
+    if not dropped:
+        return header
+    inventory = re.compile(r"(Declared uploaded references, with their original user roles: )"
+                           r"(<Picture \d+>(?:, <Picture \d+>)*)(\.\s*)")
+    for i, line in enumerate(retained):
+        listed = inventory.fullmatch(line)
+        if listed:
+            tags = [tag for tag in PIC.finditer(listed[2]) if int(tag[1]) not in dropped]
+            retained[i] = listed[1] + ", ".join(tag[0] for tag in tags) + listed[3] if tags else ""
+    return "".join(retained)
+
+
 def verified_reference_voice_owners(env, segments, sound):
     """Prove that grouping retains the parser's exact utterance and upload ownership."""
     if __package__ and "." in __package__:
@@ -453,6 +491,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         take_header = header
         take_body = "\n".join(lines) + "\n" + sound
         if voice_owners:
+            if len(ends) > 1:
+                take_header = scoped_cast_header(header, seg[begin:end], bodies[begin:end], sound)
             voice_slots = sorted({u["voice"] for u in selected_units})
             by_slot = {slot: local for local, slot in enumerate(voice_slots, 1)}
             if set(map(int, AUDIO.findall(DIALOGUE.sub("", take_body)))) - set(by_slot):

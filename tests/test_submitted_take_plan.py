@@ -333,6 +333,22 @@ None."""
         self.assertEqual(group["confirmed_group_voice_slots"], [1, 2])
         self.assertIn("The guest nods.", group["prompt"])
         self.assertNotIn("local_cut_frames", group)
+        def custom(seconds):
+            selected = dict(env, selected_seconds=seconds)
+            return PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(selected), True, True,
+                                                "自定义时长", True, True, group_reference_voices=True)
+        fixed, active = custom(4)
+        self.assertTrue(active)
+        packed = json.loads(fixed)
+        turn, = packed["segments"]
+        self.assertEqual((packed["output_frames"], turn["keep_count"], turn["delivered_frames"]), (96, 96, 96))
+        self.assertEqual(turn["terminal_voice_content_end_frame"], 72)
+        self.assertEqual(turn["confirmed_group_voice_slots"], [1, 2])
+        self.assertTrue(turn["protect_group_audio_crop"])
+        self.assertIn("After the final assigned syllable", turn["prompt"])
+        self.assertEqual(PPCTerminalMinimumDelivery().run(fixed, minimum_seconds=4)[0], fixed)
+        self.assertFalse(custom(5)[1])
         self.assertFalse(plan(False)[1])
         segments[1]["continuation"] = True
         self.assertFalse(plan()[1])
+        self.assertFalse(custom(4)[1])

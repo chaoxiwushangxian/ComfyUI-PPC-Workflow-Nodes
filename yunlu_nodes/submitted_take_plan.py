@@ -39,7 +39,8 @@ def same_shot_voice_plan(plan, request, duration_mode):
             or not 1 < len(segments) == plan["count"] or not 0 < total <= 480
             or request["inventory"]["videos"] or duration_mode not in ("自动时长", "自定义时长")):
         return
-    if duration_mode == "自定义时长" and round(request["selected_seconds"] * 24) != total:
+    pad_to_four = duration_mode == "自定义时长" and request["selected_seconds"] == 4 and total < 96
+    if duration_mode == "自定义时长" and not pad_to_four and round(request["selected_seconds"] * 24) != total:
         return
     source = json.loads(request["parser_input"])["prompt"]
     marks = list(SHOT.finditer(source))
@@ -82,7 +83,16 @@ def same_shot_voice_plan(plan, request, duration_mode):
                  confirmed_group_voice_slots=sorted(owners),
                  measured_seconds=sum(s["measured_seconds"] for s in segments),
                  grouped_source_provenance=[{k: deepcopy(s[k]) for k in ("shot", "source_blocks", "action_provenance", "segment_opening_scope_v1") if k in s} for s in segments])
-    return dict(plan, count=1, segments=[group])
+    candidate = dict(plan, count=1, segments=[group])
+    if pad_to_four:
+        from ppc_workflow_nodes.minimum_delivery import PPCTerminalMinimumDelivery
+
+        # The native compiler reports measured dialogue time here, even on a four-second form.
+        # Keep that time for the closing cue and use the normal delivery padding before sampling.
+        group["delivered_frames"] = total
+        padded, = PPCTerminalMinimumDelivery().run(json.dumps(candidate), minimum_seconds=4)
+        return json.loads(padded)
+    return candidate
 
 
 def grouped_plan(plan, envelope, duration_mode):

@@ -166,6 +166,27 @@ class TerminalMinimumDeliveryTest(unittest.TestCase):
                 encoded = json.dumps(fixed)
                 self.assertEqual(run(encoded), (encoded,))
 
+    def test_four_second_padding_waits_for_the_last_spoken_syllable_across_segments(self):
+        run = NODE_CLASS_MAPPINGS["PPCTerminalMinimumDelivery"]().run
+        first = dict(keep_count=39, keep_start=0, model_frames=39, output_start=0,
+                     prompt="<d>Is it raining?</d>", speaker_units=[{"subject": "1", "voice": 1}])
+        last = dict(first, output_start=39, speaker_units=[{"subject": "2", "voice": 2}],
+                    prompt="<d>It just stopped.</d>\noverall_soundscape:\nKeep the rain.")
+        plan = dict(schema="rh-native-plan-v1", mode="with_voice", segments=[first, last])
+        padded = json.loads(run(json.dumps(plan), minimum_seconds=4)[0])
+        self.assertEqual(padded["segments"][0], first)
+        self.assertEqual(padded["output_frames"], 96)
+        closing = padded["segments"][1]
+        self.assertEqual((closing["output_start"], closing["keep_count"]), (39, 57))
+        self.assertEqual(closing["speaker_units"], last["speaker_units"])
+        self.assertIn("After the final assigned syllable", closing["prompt"])
+        self.assertEqual(closing["prompt"].count("<d>It just stopped.</d>"), 1)
+        self.assertTrue(closing["prompt"].endswith("Keep the rain."))
+
+        last["speaker_units"] = []
+        silent = json.loads(run(json.dumps(plan), minimum_seconds=4)[0])["segments"][1]
+        self.assertIn("From 1.625s", silent["prompt"])
+
     def test_short_delivery_is_blocked(self):
         run = NODE_CLASS_MAPPINGS["PPCTerminalDeliveryFloorCheck"]().run
         with self.assertRaisesRegex(ValueError, "未达到 5 秒"):

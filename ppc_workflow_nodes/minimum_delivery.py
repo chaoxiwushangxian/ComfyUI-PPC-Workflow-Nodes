@@ -201,7 +201,10 @@ class PPCTerminalMinimumDelivery:
             "continue the same shot naturally. Visible characters keep their mouths "
             "closed. Add no speech. Preserve the existing ambient sound and music."
         )
-        if "terminal_voice_content_end_frame" in last:
+        closing_shot = authored_windows[-1].get("metadata", {}) if authored_windows else last
+        padded_spoken_ending = (minimum_seconds == 4 and extra > 0 and plan.get("mode") == "with_voice"
+                                and closing_shot.get("speaker_units"))
+        if "terminal_voice_content_end_frame" in last or padded_spoken_ending:
             instruction = ("After the final assigned syllable, continue the same shot naturally. "
                            "Visible characters keep their mouths closed. Add no speech. "
                            "Preserve the existing ambient sound and music.")

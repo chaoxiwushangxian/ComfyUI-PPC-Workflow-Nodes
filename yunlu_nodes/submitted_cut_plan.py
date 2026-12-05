@@ -54,24 +54,42 @@ def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False):
         result=best(0, 239)
     return result[2] if result else ()
 
-def silent_two_take_edit(bounds):
-    """Suggest a one-boundary edit that leaves two 10–20 s takes at 24 fps."""
-    total = bounds[-1]
-    earliest = max(240, total - 480)
-    latest = min(480, total - 240)
+def silent_cut_edit(bounds):
+    """Find the nearest one-boundary edit that leaves 10–20 s takes."""
+    def reachable(points):
+        visited = {points[0]}
+        for point in points[1:]:
+            if any(240 <= point - earlier <= 480 for earlier in visited):
+                visited.add(point)
+        return visited
+
+    reachable_from_start = reachable(bounds)
+    reachable_to_end = {-point for point in reachable([-point for point in reversed(bounds)])}
     shortest_shot = min(b - a for a, b in zip(bounds, bounds[1:]))
     choices = []
-    for index in range(1, len(bounds) - 1):
-        low = max(earliest, bounds[index - 1] + shortest_shot)
-        high = min(latest, bounds[index + 1] - shortest_shot)
-        if low <= high:
-            target = min(max(bounds[index], low), high)
-            if target != bounds[index]:
-                choices.append((abs(target - bounds[index]), index, target))
+    for index, start in enumerate(bounds[1:-1], 1):
+        shot_low = bounds[index - 1] + shortest_shot
+        shot_high = bounds[index + 1] - shortest_shot
+        for before in bounds[:index]:
+            if before not in reachable_from_start or before + 480 < shot_low:
+                continue
+            for after in bounds[index + 1:]:
+                if after - 480 > shot_high:
+                    break
+                if after not in reachable_to_end:
+                    continue
+                low = max(shot_low, before + 240, after - 480)
+                high = min(shot_high, before + 480, after - 240)
+                if low <= high:
+                    target = min(max(start, low), high)
+                    if target != start:
+                        choices.append((abs(target - start), index, target))
     if choices:
         _, index, target = min(choices)
+        edited = [*bounds[:index], target, *bounds[index + 1:]]
+        cuts = [0, *(edited[i] for i in natural_blocks(edited))]
         return {"before_shot": index + 1, "from_frame": bounds[index], "to_frame": target,
-                "take_frames": [target, total - target]}
+                "take_frames": [b - a for a, b in zip(cuts, cuts[1:])]}
 
 
 PICTURE_LIST = r"<Picture \d+>(?:(?:, (?:and )?| and )<Picture \d+>)*"
@@ -368,13 +386,13 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 cut = conflicting[0]
                 diagnostics["message"] = (
                     f"第{cut}镜到第{cut + 1}镜有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
-            elif not any(lines) and not units:
-                edit = silent_two_take_edit(bounds)
+            elif not any(lines) and not units and not BOUNDARY.search(source):
+                edit = silent_cut_edit(bounds)
                 if edit:
                     diagnostics["suggested_cut"] = edit
                     diagnostics["message"] = (
                         f"可将第{edit['before_shot']}镜的开始时间从{edit['from_frame'] / 24:.3f}秒"
-                        f"调至{edit['to_frame'] / 24:.3f}秒，同时调整上一镜结束时间。这样可按两个"
+                        f"调至{edit['to_frame'] / 24:.3f}秒，同时调整上一镜结束时间。这样可按{len(edit['take_frames'])}个"
                         "10至20秒的生成段安排原稿，总时长不变。")
             if "message" not in diagnostics:
                 diagnostics["message"] = "现有切点无法安全分段。请在完整动作或整句对白结束处安排切点，使每个生成段为10至20秒。"

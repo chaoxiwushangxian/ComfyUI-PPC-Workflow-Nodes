@@ -67,9 +67,33 @@ class RuntimeCases(unittest.TestCase):
                 ])
 
     def test_silent_cut_edit_avoids_shortening_the_briefest_shot(self):
-        from yunlu_nodes.submitted_cut_plan import silent_two_take_edit
-        self.assertIsNone(silent_two_take_edit([0, 230, 250, 481]))
-        self.assertIsNone(silent_two_take_edit([0, 40, 90, 980]))
+        from yunlu_nodes.submitted_cut_plan import silent_cut_edit
+        self.assertIsNone(silent_cut_edit([0, 230, 250, 481]))
+        self.assertIsNone(silent_cut_edit([0, 40, 90, 980]))
+
+    def test_unsplittable_long_silent_clock_suggests_a_single_boundary_edit(self):
+        bounds = [0, 18, 27, 42]
+        actions = [f"From 00:{a:06.3f} to 00:{b:06.3f}, Show the table."
+                   for a, b in zip(bounds, bounds[1:])]
+        native, env = request(3, actions, 30, "Restaurant.", "Hard cuts.")
+        packed, grouped = PPCSubmittedTakePlan().apply(
+            json.dumps(native), json.dumps(env), True, True, "自动时长", True)
+        self.assertFalse(grouped)
+        fallback = json.loads(packed)
+        diagnostic = fallback.pop("submitted_cut_diagnostic")
+        self.assertEqual(fallback, native)
+        self.assertEqual(diagnostic["suggested_cut"], {
+            "before_shot": 2, "from_frame": 432, "to_frame": 408, "take_frames": [408, 240, 360]})
+        self.assertIn("3个10至20秒", diagnostic["message"])
+
+        actions[0] = actions[0].replace("00:18.000", "00:17.000")
+        actions[1] = actions[1].replace("00:18.000", "00:17.000")
+        corrected, corrected_env = request(3, actions, 30, "Restaurant.", "Hard cuts.")
+        packed, grouped = PPCSubmittedTakePlan().apply(
+            json.dumps(corrected), json.dumps(corrected_env), True, True, "自动时长", True)
+        self.assertTrue(grouped)
+        self.assertEqual([segment["keep_count"] for segment in json.loads(packed)["segments"]],
+                         [408, 240, 360])
 
     def test_authored_hold_checks_decoded_and_merged_frame_counts(self):
         segment = dict(segment_index=0, native_audio=True, model_frames=56, delivered_frames=48,

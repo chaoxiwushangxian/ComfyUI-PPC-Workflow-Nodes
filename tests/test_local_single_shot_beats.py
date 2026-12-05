@@ -27,11 +27,18 @@ class LocalSingleShotBeats(unittest.TestCase):
         self.assertIn("0.0–1.0", shot["parts"][0]["action"])
         self.assertIn("1.0–2.5", shot["tail"])
 
+    def test_zero_based_beats_keep_the_source_format_and_derive_the_local_clock(self):
+        body = self.body.replace("13.5–14.5", "0–1").replace("14.5–16.0", "1–2.5")
+        shot = self.project(body)
+        self.assertEqual((shot["authored_start"], shot["authored_end"]), (0, 2.5))
+        self.assertEqual(shot["local_beat_span_seconds"], 2.5)
+        self.assertEqual(shot["parts"][0]["local_beat_onset_seconds"], 0)
+        self.assertEqual(shot["body"], body)
+
     def test_skips_ambiguous_and_nonlocal_cases(self):
         for body in (self.body.replace("14.5–16", "14.7–16"),
                      self.body.replace("Beat 2", "Beat 3"),
                      self.body + "\nBeat 3: no clock",
-                     self.body.replace("13.5–14.5", "0–14.5"),
                      self.body.replace("<d>[Chinese]第一句</d>", "<d>[Chinese]第一句\nBeat 9</d>")):
             with self.subTest(body=body):
                 self.assertEqual(self.project(body)["body"], body)

@@ -1097,8 +1097,6 @@ def _local_single_shot_beats(body):
         if marker.search(speech.group()):
             return None
     origin = Decimal(spans[0]["start"])
-    if origin <= 0:
-        return None
     previous = origin
     replacements = {}
     for index, match in enumerate(spans, 1):
@@ -1110,6 +1108,8 @@ def _local_single_shot_beats(body):
         previous = end
 
     def project_headers(text):
+        if origin == 0:
+            return text
         return header.sub(lambda m: replacements.get(m[0], m[0]), text)
 
     def last_beat_start(action):

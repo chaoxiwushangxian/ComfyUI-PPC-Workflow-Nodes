@@ -2,7 +2,7 @@ import json
 import unittest
 
 from ppc_workflow_nodes.fixed_text_nodes import PPCFixed500050
-from ppc_workflow_nodes.measured_clock import build_duration_plan
+from ppc_workflow_nodes.measured_clock import build_clock_windows, build_duration_plan
 
 
 class LocalSingleShotBeats(unittest.TestCase):
@@ -37,6 +37,20 @@ class LocalSingleShotBeats(unittest.TestCase):
                 self.assertEqual(self.project(body)["body"], body)
         self.assertEqual(self.project(self.body, enabled=False)["body"], self.body)
         self.assertEqual(self.project(self.body, count=2)["body"], self.body)
+
+    def test_late_second_line_extends_only_the_needed_delivery(self):
+        shot = {"shot": 0, "source_blocks": [0, 1], "visual_only": False,
+                "authored_start": 0, "authored_end": 7, "local_beat_span_seconds": 7}
+        rows = [dict(shot=0, source_block=i, text=text, subject="2", voice=1,
+                     local_beat_onset_seconds=start)
+                for i, (text, start) in enumerate([("first", 1), ("second", 5.7)])]
+        plan = json.dumps(dict(schema="rh-native-source-v1", mode="with_voice", shots=[shot], rows=rows))
+        for seconds, expected in [((2.68, 2.62), 200), ((4.05, 1.25), 168)]:
+            timeline = [dict(row, seconds=duration) for row, duration in zip(rows, seconds)]
+            windows = build_clock_windows(json.dumps(timeline), plan)
+            delivery = build_duration_plan(plan, json.dumps(windows))
+            self.assertEqual(delivery["output_frames"], expected)
+            self.assertAlmostEqual(delivery["segments"][0]["measured_seconds"], 5.30)
 
     def test_delivery_budget_respects_visual_span_and_voice_measurement(self):
         shot = {"authored_start": 0, "authored_end": 7, "local_beat_span_seconds": 7,

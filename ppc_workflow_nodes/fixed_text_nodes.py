@@ -1112,7 +1112,13 @@ def _local_single_shot_beats(body):
     def project_headers(text):
         return header.sub(lambda m: replacements.get(m[0], m[0]), text)
 
-    return project_headers, float(previous-origin)
+    def last_beat_start(action):
+        matches = list(header.finditer(action))
+        if matches and matches[-1][0] in replacements:
+            return float(Decimal(matches[-1]["start"]) - origin)
+        return None
+
+    return project_headers, float(previous-origin), last_beat_start
 
 
 def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
@@ -1173,13 +1179,16 @@ def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
             if local_single_shot_beats and len(p['shots']) == 1 and start is None:
                 projected = _local_single_shot_beats(shot['body'])
                 if projected is not None:
-                    project_headers, end = projected
+                    project_headers, end, last_beat_start = projected
                     shot["local_beat_span_seconds"] = end
                     for key in ('body', 'tail', 'global_action'):
                         if key in shot:
                             shot[key] = project_headers(shot[key])
                     for row in shot['parts'] + p['rows']:
                         if 'action' in row:
+                            onset = last_beat_start(row['action'])
+                            if onset is not None:
+                                row['local_beat_onset_seconds'] = onset
                             row['action'] = project_headers(row['action'])
                     start = 0.0
             shot['authored_start']=start;shot['authored_end']=end

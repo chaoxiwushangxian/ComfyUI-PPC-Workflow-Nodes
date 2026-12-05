@@ -71,6 +71,14 @@ def build_clock_windows(timeline_text: str, plan_text: str):
                 previous["seconds"] += seconds
             else:
                 windows.append({"shot": shot["shot"], "source_blocks": [index], "seconds": seconds})
+    if len(windows) == len(plan["shots"]) == 1 and plan["shots"][0].get("local_beat_span_seconds") is not None:
+        window = windows[0]
+        end = 0.0
+        for index in window["source_blocks"]:
+            onset = plan["rows"][index].get("local_beat_onset_seconds", 0.0)
+            end = max(end, onset) + float(timeline[index]["seconds"])
+        if end > window["seconds"]:
+            window["local_beat_speech_end"] = end
     assert sum(_frames(window["seconds"]) for window in windows) <= 2880, "total_over120"
     return {"measured_windows": windows}
 
@@ -177,9 +185,11 @@ def build_duration_plan(source_text: str, options_text: str):
             if (span is not None and len(windows) == len(plan["shots"]) == 1 and blocks
                     and plan["shots"][shot].get("authored_start") == 0
                     and plan["shots"][shot].get("authored_end") == span and 4 <= span <= 20
-                    and seconds <= span):
-                keep = math.ceil(span * 24)
-                item.update(model_frames=_frames(span), keep_count=keep,
+                    and (seconds <= span or "local_beat_speech_end" in window)):
+                delivery = max(span, seconds, window.get("local_beat_speech_end", 0.0))
+                assert _frames(delivery) / 24 <= 30, "window_over30"
+                keep = math.ceil(delivery * 24)
+                item.update(model_frames=_frames(delivery), keep_count=keep,
                             delivered_frames=keep, local_beat_delivery_frames=keep)
             if blocks and all(plan["rows"][index].get("measured_sentence_window") for index in blocks):
                 item["internal_split_origin"] = [shot, plan["rows"][blocks[0]]["original_source_block"]]

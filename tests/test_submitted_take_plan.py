@@ -296,3 +296,43 @@ class RuntimeCases(unittest.TestCase):
         for fragment in ['热气贴着玻璃升起。','水珠滑过木桌边缘。','Do not insert reference stills',
                          'Preserve requested ambience without inventing speech','Only the natural room ambience.']:
             self.assertIn(fragment,prompt)
+
+class SameShotVoiceTurns(unittest.TestCase):
+    def test_two_turns_keep_one_camera_and_separate_voice_bindings(self):
+        source = """subject_definitions:
+<Subject 1> (S1): The clerk from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The guest from <Picture 2>. The voice timbre is from <Audio 2>.
+summary:
+A fixed two-shot at a counter.
+detailed_description:
+[Shot 1] The clerk looks at the guest.
+<Subject 1> (S1) says: <d>[Chinese]请签收。</d>
+The guest nods.
+<Subject 2> (S2) says: <d>[Chinese]收到了。</d>
+overall_soundscape:
+Quiet room tone.
+non_diegetic_music:
+None."""
+        env = build_adapter_result(source, "false,false,true,true,true,true,true,true,true|false,false,true|true,true,true|4")
+        rows = [("请签收。", 1), ("收到了。", 2)]
+        segments = [dict(shot=0, segment_index=i, original_slots=[1, 2], native_audio=True,
+                         text=text, prompt="<d>[Chinese]"+text+"</d>", output_start=36*i,
+                         keep_start=0, keep_count=36, model_frames=39, measured_seconds=1.2,
+                         source_blocks=[i], speaker_units=[dict(source_block=i, subject=str(owner), voice=owner)])
+                    for i, (text, owner) in enumerate(rows)]
+        native = dict(schema="rh-native-plan-v1", mode="with_voice", count=2, output_frames=72, segments=segments)
+        def plan(enabled=True):
+            return PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env), True, True, "自动时长",
+                                                True, True, group_reference_voices=enabled)
+        raw, active = plan()
+        self.assertTrue(active)
+        result = json.loads(PPCTerminalMinimumDelivery().run(raw, minimum_seconds=4)[0])
+        group, = result["segments"]
+        self.assertEqual(group["keep_count"], 96)
+        self.assertEqual(group["source_blocks"], [0, 1])
+        self.assertEqual(group["confirmed_group_voice_slots"], [1, 2])
+        self.assertIn("The guest nods.", group["prompt"])
+        self.assertNotIn("local_cut_frames", group)
+        self.assertFalse(plan(False)[1])
+        segments[1]["continuation"] = True
+        self.assertFalse(plan()[1])

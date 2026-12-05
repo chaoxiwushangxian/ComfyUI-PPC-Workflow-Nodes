@@ -29,6 +29,62 @@ def stamp(frames):
     return f"{ms//60000:02}:{ms%60000//1000:02}.{ms%1000:03}"
 
 
+def same_shot_voice_plan(plan, request, duration_mode):
+    """Rejoin utterance splits of one authored shot without creating visual cuts."""
+    from .submitted_cut_plan import verified_reference_voice_owners
+
+    segments = plan["segments"]
+    total = plan["output_frames"]
+    if (plan.get("schema") != "rh-native-plan-v1" or plan.get("mode") != "with_voice"
+            or not 1 < len(segments) == plan["count"] or not 0 < total <= 480
+            or request["inventory"]["videos"] or duration_mode not in ("自动时长", "自定义时长")):
+        return
+    if duration_mode == "自定义时长" and round(request["selected_seconds"] * 24) != total:
+        return
+    source = json.loads(request["parser_input"])["prompt"]
+    marks = list(SHOT.finditer(source))
+    if (len(marks) != 1 or marks[0][1] != "1" or not source.startswith("subject_definitions:")
+            or CLOCK.search(source) or source.count("detailed_description:") != 1 or source.count("overall_soundscape:") != 1):
+        return
+    first = segments[0]
+    slots = first["original_slots"]
+    if slots != request["inventory"]["images"] or slots != list(range(1, len(slots) + 1)):
+        return
+    changing = {"segment_index", "output_start", "model_frames", "keep_count", "measured_seconds",
+                "text", "source_blocks", "speaker_units", "prompt", "action_provenance", "segment_opening_scope_v1"}
+    stable = {k: v for k, v in first.items() if k not in changing}
+    unsafe = ("raw_passthrough", "guide_enabled", "visual_only", "continuation", "crop_source",
+              "first_frame_enabled", "last_frame_enabled", "carry_image", "boundary_image_inherit",
+              "authored_insert_windows", "authored_shot_windows", "internal_split_origin", "voice_visual_scope")
+    units, blocks, dialogues = [], [], []
+    elapsed = 0
+    for index, seg in enumerate(segments):
+        if (seg["segment_index"] != index or seg["output_start"] != elapsed or seg["keep_count"] <= 0
+                or seg["shot"] != 0 or seg["keep_start"] != 0 or not seg["native_audio"]
+                or any(seg.get(k) for k in unsafe) or not seg["speaker_units"]
+                or {k: v for k, v in seg.items() if k not in changing} != stable):
+            return
+        elapsed += seg["keep_count"]
+        units.extend(seg["speaker_units"])
+        blocks.extend(seg["source_blocks"])
+        dialogues.extend(re.findall(r"<d>.*?</d>", seg["prompt"], re.S))
+    if (elapsed != total or blocks != list(range(len(units)))
+            or blocks != [u["source_block"] for u in units] or any(u.get("participants") for u in units)
+            or len(dialogues) != len(units) or dialogues != re.findall(r"<d>.*?</d>", source, re.S)):
+        return
+    group = deepcopy(first)
+    group.update(speaker_units=units, source_blocks=blocks)
+    owners = verified_reference_voice_owners(request, [group], source.partition("overall_soundscape:")[2])
+    if len(owners) < 2 or sorted(owners) != list(range(1, len(owners) + 1)):
+        return
+    group.update(prompt=source, text="".join(s["text"] for s in segments), keep_count=total,
+                 model_frames=5+17*((max(5,total)-5+16)//17), raw_passthrough=True,
+                 confirmed_group_voice_slots=sorted(owners),
+                 measured_seconds=sum(s["measured_seconds"] for s in segments),
+                 grouped_source_provenance=[{k: deepcopy(s[k]) for k in ("shot", "source_blocks", "action_provenance", "segment_opening_scope_v1") if k in s} for s in segments])
+    return dict(plan, count=1, segments=[group])
+
+
 def grouped_plan(plan, envelope, duration_mode):
     inventory=envelope["inventory"]
     source=envelope["source"]
@@ -183,6 +239,8 @@ class PPCSubmittedTakePlan:
                         group_reference_voices=group_reference_voices and emit_authored_windows,
                         protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows,
                         diagnostics=diagnostics)
+                if candidate is None and group_authored_cuts and emit_authored_windows and group_reference_voices:
+                    candidate = same_shot_voice_plan(plan, request, duration_mode)
                 if candidate and emit_authored_windows:
                     from .submitted_cut_plan import add_delivery_windows
                     add_delivery_windows(candidate,plan)

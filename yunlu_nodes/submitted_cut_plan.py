@@ -386,7 +386,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 cut = conflicting[0]
                 diagnostics["message"] = (
                     f"第{cut}镜到第{cut + 1}镜有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
-            elif not any(lines) and not units and not BOUNDARY.search(source):
+            elif (not any(lines) and not units and not BOUNDARY.search(source)
+                  and not CLOCK.search(header + sound)):
                 edit = silent_cut_edit(bounds)
                 if edit:
                     diagnostics["suggested_cut"] = edit

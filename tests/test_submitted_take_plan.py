@@ -95,6 +95,16 @@ class RuntimeCases(unittest.TestCase):
         self.assertEqual([segment["keep_count"] for segment in json.loads(packed)["segments"]],
                          [408, 240, 360])
 
+    def test_cut_suggestion_keeps_global_sound_clock_locked(self):
+        actions = ["From 00:00.000 to 00:18.000, Show the door.",
+                   "From 00:18.000 to 00:27.000, Show the table.",
+                   "From 00:27.000 to 00:42.000, Show the window."]
+        native, env = request(3, actions, 30, "At 00:18.000, ring the doorbell.", "Hard cuts.")
+        packed, grouped = PPCSubmittedTakePlan().apply(
+            json.dumps(native), json.dumps(env), True, True, "自动时长", True)
+        self.assertFalse(grouped)
+        self.assertNotIn("suggested_cut", json.loads(packed)["submitted_cut_diagnostic"])
+
     def test_authored_hold_checks_decoded_and_merged_frame_counts(self):
         segment = dict(segment_index=0, native_audio=True, model_frames=56, delivered_frames=48,
                        source_blocks=[], original_slots=[3], text="", output_start=0)

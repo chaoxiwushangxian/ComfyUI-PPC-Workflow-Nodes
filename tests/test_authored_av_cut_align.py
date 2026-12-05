@@ -40,6 +40,14 @@ class AuthoredAVCutAlignTest(unittest.TestCase):
                 self.assertEqual(requested_boundaries(self.metadata, count),
                                  [0, 39, 78, count] if eligible else [])
 
+    def test_empty_audio_inventory_allows_cut_detection_but_keeps_sync_protection(self):
+        self.metadata["prompt"] += " No speech, and no <Audio N> exists in the uploaded materials."
+        self.assertEqual(requested_boundaries(self.metadata, 120), [0, 39, 78, 120])
+        for cue in ("Use <Audio 1>.", "<d>Hello</d>", "Follow <Audio N>.", "保留口播。"):
+            with self.subTest(cue=cue):
+                group = {**self.metadata, "prompt": self.metadata["prompt"] + " " + cue}
+                self.assertEqual(requested_boundaries(group, 120), [])
+
     def test_aligns_the_three_views_and_their_audio_to_the_exact_same_clock(self):
         with patch("yunlu_nodes.authored_av_cut_align.detected_cuts", return_value=[44, 82]), patch(
             "yunlu_nodes.authored_av_cut_align.tempo", side_effect=self.tempo,

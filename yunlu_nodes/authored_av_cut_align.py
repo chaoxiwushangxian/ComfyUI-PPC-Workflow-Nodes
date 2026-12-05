@@ -23,7 +23,10 @@ def requested_boundaries(segment, count):
             ))):
         return []
     prompt = segment.get("prompt", "")
-    if not isinstance(prompt, str) or AUTHORED_SCREEN.search(prompt) or SYNC_TAG.search(prompt):
+    if not isinstance(prompt, str) or AUTHORED_SCREEN.search(prompt):
+        return []
+    # This inventory sentence uses a placeholder to declare an empty audio slot.
+    if SYNC_TAG.search(prompt.replace("no <Audio N> exists in the uploaded materials.", "")):
         return []
     cuts = segment.get("local_cut_frames")
     windows = segment.get("authored_shot_windows")

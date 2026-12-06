@@ -64,6 +64,7 @@ def build_clock_windows(timeline_text: str, plan_text: str):
                 merge = (
                     owner["voice"] == item["voice"]
                     and owner["subject"] == item["subject"]
+                    and (left.get("participants") or []) == (right.get("participants") or [])
                     and _frames(previous["seconds"] + seconds) <= limit
                 )
             if merge:

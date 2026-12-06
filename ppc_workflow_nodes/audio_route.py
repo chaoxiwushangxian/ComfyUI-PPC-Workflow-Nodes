@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 
+from .minimum_delivery import SPOKEN_DEFAULT_PACING
 from .parser import plain_voice_declaration
 from .serialize import pack_error, pack_success
 
@@ -153,7 +154,60 @@ def authored_single_voice(payload, segment, uploaded):
     return dict(prompt=prompt.replace(tag, "<Audio 1>", 1), voice=voice, speaker=owner)
 
 
-def route_single_speaker(input_text, input_json="", isolate_authored_voice=False):
+VISUAL_ONLY_CUE = "This authored visual interval has no dialogue. Preserve requested ambience without inventing speech."
+VOICE_REFERENCE = re.compile(r"<Audio[ \t]+([1-9]\d*)>", re.I)
+PRIMARY_VOICE_DECLARATION = re.compile(
+    r"^[ \t]*(?:-[ \t]+)?<Subject (?P<subject>[1-9]\d*)>[^\r\n]*?"
+    r"[.;][ \t]+(?:her|his|their) fixed speaking source is \(S(?P=subject)\), "
+    r"with voice identity referenced by "
+    r"<Audio (?P<audio>[1-9]\d*)>\.[ \t]*$", re.I | re.M,
+)
+REFERENCE_PLAYBACK = re.compile(
+    r"\b(?:play|reuse|include|loop|keep|preserve|retain)\b[^.!?\r\n]{0,70}"
+    r"\b(?:uploaded|reference|supplied)\s+(?:audio|soundtrack|recording)\b"
+    r"|(?:沿用|播放|循环|保留)[^。；\r\n]{0,25}(?:上传|参考)(?:音频|声音|原声)",
+    re.I,
+)
+
+
+def isolate_visual_voice_slots(payload, context, uploaded):
+    """Clear only dedicated voice references on an explicitly silent native interval."""
+    segment = context.get("segment", {})
+    if (segment.get("visual_only") is not True or segment.get("native_audio") is not True
+            or any(segment.get(key) for key in ("text", "speaker_units", "raw_passthrough",
+                                                "guide_enabled", "continuation", "internal_split_origin"))):
+        return None
+    source = context.get("env", {}).get("source")
+    prompt = payload.get("prompt")
+    if not isinstance(source, str) or not isinstance(prompt, str) or not uploaded:
+        return None
+    if (VISUAL_ONLY_CUE not in prompt.splitlines() or VOICE_REFERENCE.search(prompt)
+            or re.search(r"<\s*/?\s*d\b", prompt, re.I) or REFERENCE_PLAYBACK.search(source)):
+        return None
+
+    definitions, separator, _ = source.partition("\nsummary:")
+    if not separator or not definitions.startswith("subject_definitions:"):
+        return None
+    bindings = list(PRIMARY_VOICE_DECLARATION.finditer(definitions))
+    declared = sorted(int(entry["audio"]) for entry in bindings)
+    all_uses = sorted(int(number) for number in VOICE_REFERENCE.findall(source))
+    if (declared != sorted(set(uploaded)) or all_uses != declared
+            or len({entry["subject"] for entry in bindings}) != len(bindings)):
+        return None
+
+    # Keep authored soundscape details and remove only compiler-owned speech pacing
+    # and the exact inherited foreground-speech suffix in the overall soundscape.
+    visual, sound_header, rest = prompt.partition("\noverall_soundscape:\n")
+    sound, music_header, music = rest.partition("\nnon_diegetic_music:")
+    if not sound_header or not music_header:
+        return None
+    visual = re.sub(r"(?m)^" + re.escape(SPOKEN_DEFAULT_PACING) + r"(?:\r?\n|\Z)", "", visual)
+    sound = sound.replace(", with clear foreground dialogue and ", ", with ", 1)
+    return visual + sound_header + sound + music_header + music
+
+
+def route_single_speaker(input_text, input_json="", isolate_authored_voice=False,
+                         isolate_visual_voice_references=False):
     result = ""
     try:
         result=json.loads(input_text)
@@ -165,6 +219,12 @@ def route_single_speaker(input_text, input_json="", isolate_authored_voice=False
         segment = route_context.get("segment", {})
         if "confirmed_group_voice_slots" in segment:
             return pack_success(grouped_voice_route(result, segment, uploaded_audio_slots))
+        if isolate_visual_voice_references:
+            quiet_prompt = isolate_visual_voice_slots(result, route_context, uploaded_audio_slots)
+            if quiet_prompt is not None:
+                result.update(prompt=quiet_prompt, route_audio_slot_1=0, route_audio_slot_2=0, route_audio_slot_3=0,
+                              reference_audio_route_v1={"applied": True, "reason": "visual_interval_without_speech"})
+                return pack_success(result)
         for slot in (1,2,3):
             result['route_audio_slot_'+str(slot)]=slot if slot in uploaded_audio_slots else 0
         def route_single_speaker_audio(payload,context):
@@ -259,7 +319,8 @@ class PPCFixed7801602:
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True}),
             },
-            "optional": {"isolate_authored_voice": ("BOOLEAN", {"default": False})},
+            "optional": {key: ("BOOLEAN", {"default": False}) for key in (
+                "isolate_authored_voice", "isolate_visual_voice_references")},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
@@ -268,5 +329,5 @@ class PPCFixed7801602:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Route one dense reference voice onto Audio 1 without rewriting <d> lines."
 
-    def run(self, input_text, input_json, isolate_authored_voice=False):
-        return route_single_speaker(input_text, input_json, isolate_authored_voice)
+    def run(self, input_text, input_json, isolate_authored_voice=False, isolate_visual_voice_references=False):
+        return route_single_speaker(input_text, input_json, isolate_authored_voice, isolate_visual_voice_references)

@@ -618,6 +618,16 @@ Retain quiet room ambience.
                     estimates = native["duration_estimate"]["windows"]
                     estimates[0]["rows"][0]["speech_seconds"] = 20
                     unverified = json.dumps(native)
+                    fallback, grouped = PPCSubmittedTakePlan().apply(unverified, json.dumps(env), **options)
+                    self.assertFalse(grouped)
+                    result = json.loads(fallback)
+                    diagnostic = result.pop("submitted_cut_diagnostic")
+                    self.assertEqual(result, native)
+                    self.assertEqual(diagnostic["reason"], "native_speech_clock_overrun")
+                    self.assertEqual([row["shot"] for row in diagnostic["overlong_shots"]], [1])
+                    self.assertIn("第1镜的台词超过原定时窗", diagnostic["message"])
+                    estimates[0]["rows"][0]["start"] = None
+                    unverified = json.dumps(native)
                     self.assertEqual(PPCSubmittedTakePlan().apply(unverified, json.dumps(env), **options),
                                      (unverified, False))
 

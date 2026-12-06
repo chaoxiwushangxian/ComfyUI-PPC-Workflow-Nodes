@@ -228,12 +228,13 @@ def verified_reference_voice_owners(env, segments, sound):
     return {slot: subject for subject, slot in owners.items()} if used == set(audio_slots) else {}
 
 
-def native_speech_fits_clock(plan, bounds):
-    """Use native dialogue budgeting before enabling exact-clock delivery."""
+def native_speech_clock_conflicts(plan, bounds):
+    """Return verified timing overruns, or None when the clock is unverified."""
     estimate = plan.get("duration_estimate") or {}
     if estimate.get("budget_sufficient") is not True:
-        return False
+        return None
     entries = estimate.get("windows") or estimate.get("shots") or []
+    conflicts = []
     for segment, begin, end in zip(plan["segments"], bounds, bounds[1:]):
         blocks = segment.get("source_blocks", [])
         if not blocks:
@@ -241,10 +242,10 @@ def native_speech_fits_clock(plan, bounds):
         aligned = [entry for entry in entries if entry.get("shot") == segment["shot"]
                    and entry.get("source_blocks") == blocks]
         if len(aligned) != 1:
-            return False
+            return None
         rows = aligned[0].get("rows", [])
         if [row.get("source_block") for row in rows] != blocks:
-            return False
+            return None
         last_end = 0
         for row in rows:
             start = row.get("start")
@@ -252,11 +253,14 @@ def native_speech_fits_clock(plan, bounds):
             if (type(start) not in (int, float) or type(length) not in (int, float)
                     or not math.isfinite(start) or not math.isfinite(length)
                     or start < last_end or length <= 0):
-                return False
+                return None
             last_end = start + length
-            if last_end > (end - begin) / 24:
-                return False
-    return True
+        available = (end - begin) / 24
+        if last_end > available:
+            conflicts.append({"shot": segment["shot"] + 1, "available_frames": end - begin,
+                              "required_seconds": round(last_end, 6),
+                              "overrun_seconds": round(last_end - available, 6)})
+    return conflicts
 
 
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
@@ -455,10 +459,10 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             return None
     elif any(u.get("voice") for u in units) or len({u.get("subject") for u in units}) > 1:
         return None
-    exact_native_speech = (
-        protect_native_speech_clock and bool(units) and not has_reference_voices
-        and native_speech_fits_clock(plan, bounds)
-    )
+    native_conflicts = None
+    if protect_native_speech_clock and units and not has_reference_voices:
+        native_conflicts = native_speech_clock_conflicts(plan, bounds)
+    exact_native_speech = native_conflicts == []
     if not all(bodies) or not set(map(int, PIC.findall(source_prose))) <= set(pictures):
         return None
     for index,(body,s) in enumerate(zip(bodies,seg)):
@@ -529,6 +533,14 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                     return None
                 bodies[index] = underlay.strip()
     if protect_native_speech_clock and units and not (voice_owners or inserts or exact_native_speech):
+        if diagnostics is not None and native_conflicts:
+            shots = "、".join(str(conflict["shot"]) for conflict in native_conflicts)
+            diagnostics.update(
+                fps=24, reason="native_speech_clock_overrun", authored_frames=bounds[-1],
+                overlong_shots=native_conflicts,
+                message=f"第{shots}镜的台词超过原定时窗，已保留逐镜生成。"
+                        "如需合段，请延长对应镜头的时窗或缩短台词，并在整句结束后安排切点。",
+            )
         return None
     if BOUNDARY.search("\n".join([header, *bodies, sound]) if inserts else source):
         return None

@@ -41,3 +41,36 @@ class TextureLabelTests(unittest.TestCase):
             {"slots": (3, 2)}, {"slots": (2,)}, {"meta": {"authored_shot_indices": [1, 2]}},
         ]:
             self.assertEqual(self.run_case(**args)["prompt"], self.prompt)
+
+    def test_group_scopes_packaging_without_changing_remapped_references_or_title(self):
+        source = ("[Shot 1]\nAn intro.\n[Shot 2]\nShow the green wrapper on <Picture 8>.\n"
+                  "[Shot 3]\n" + self.body + "\n[Shot 4]\nUse <Picture 6> for the ending.")
+        heading = self.prompt.replace("position.\n", 'position, and the closing on-screen line “Good tea”.\n')
+        ending = ("[Shot 1] At 00:00.000,\nShow the green wrapper on <Picture 1>.\n"
+                  "[Shot 2] At 00:02.000,\n<Picture 2> shows the cut cross-section.\n"
+                  "[Shot 3] At 00:04.000,\nUse <Picture 3> for the ending.\n"
+                  "overall_soundscape:\nSoft wrapper rustle.")
+        meta = {"shot": 1, "authored_shot_indices": [1, 2, 3],
+                "submitted_authored_cut_group": True, "raw_passthrough": True}
+        plan = {"prompt": heading + "\n" + ending, "route_slot_1": 8, "route_slot_2": 3, "route_slot_3": 6}
+        original = json.dumps(plan)
+
+        outcome = json.loads(scope_texture_labels(original, source, json.dumps(meta)))
+        self.assertEqual({**outcome, "prompt": plan["prompt"]}, plan)
+        prompt = outcome["prompt"]
+        self.assertIn("only in shots that explicitly call for readable packaging text", prompt)
+        self.assertIn('and the closing on-screen line “Good tea”.', prompt)
+        local = prompt.split("[Shot 2]")[1].split("[Shot 3]")[0]
+        self.assertIn("Do not add overprinted packaging lettering", local)
+        self.assertIn("<Picture 2> shows the cut cross-section.", local)
+        self.assertTrue(prompt.endswith(ending.split("[Shot 3]")[1]))
+
+        for invalid_plan, invalid_source, invalid_meta in [
+            (dict(plan, route_slot_2=4), source, meta),
+            (plan, source.replace(self.body, self.body + " Keep the package label."), meta),
+            (plan, "Keep the logo legible throughout.\n" + source, meta),
+            (plan, source, dict(meta, speaker_units=[{"voice": 1}])),
+            (plan, source, dict(meta, authored_shot_indices=[1, 3, 4])),
+        ]:
+            serialized = json.dumps(invalid_plan)
+            self.assertEqual(scope_texture_labels(serialized, invalid_source, json.dumps(invalid_meta)), serialized)

@@ -13,11 +13,11 @@ from .serialize import pack_error, pack_success
 
 
 def _run(builder):
-    def run(input_text, input_json=""):
+    def run(input_text, input_json="", **options):
         text = "" if input_text is None else input_text
         extra = "" if input_json is None else input_json
         try:
-            return pack_success(builder(text, extra))
+            return pack_success(builder(text, extra, **options))
         except Exception as exc:
             return pack_error(exc)
 
@@ -264,11 +264,58 @@ def build_projection_apply(segment_text: str, plan_text: str):
     return segment
 
 
-def build_clip_timing(segment_text: str, plan_text: str):
+# Require an authored instruction, rather than guessing a duration from the action.
+_ON_CAMERA_HOLD = re.compile(
+    r"^[ \t]*(?:silent hold|hold in silence|pause without speaking) for "
+    r"(?P<english>\d+(?:\.\d+)?) seconds? before (?:speaking(?: again)?|the next line)"
+    r"[.!]?[ \t]*$"
+    r"|^[ \t]*(?:(?:保持)?静默|停顿|不说话)\s*(?P<chinese>\d+(?:\.\d+)?)\s*秒"
+    r"\s*(?:后|之后)?\s*再(?:说话|开口|说下一句)[。！]?[ \t]*$",
+    re.I | re.M,
+)
+_ACTION_BEFORE_DIALOGUE = re.compile(
+    r"\b(?:stops?|finishes?|completes?)\s+[a-z]+ing\b"
+    r"|\bcomes? to a stop\b|\bslows? to a stop\b"
+    r"|\b[a-z]+ing\s+(?:(?:gradually|finally)\s+)?stops?\b"
+    r"|\bthen\s+(?:(?:she|he|they|the speaker)\s+)?(?:speaks?|says?)\b"
+    r"|(?:之后|完成后|结束后|停下后|停止后|再)(?:才)?(?:开口|说话|说出)",
+    re.I,
+)
+_ACTION_DURING_DIALOGUE = re.compile(
+    r"\b(?:while (?:speaking|saying)|as (?:she|he|they) (?:speaks?|says?)"
+    r"|at the (?:start|end) of this line)\b|边说边|说话时|开口的同时",
+    re.I,
+)
+
+
+_NEGATED_ORDER = re.compile(
+    r"\b(?:do not|does not|don['’]t|never|without)\s+(?:stop|finish|complete)\b"
+    r"|(?:不要|不必|无需|不应|禁止)(?:先|再|等)",
+    re.I,
+)
+
+
+def _on_camera_cue(action, has_previous_line):
+    # Inspect the authored action, not the trailing model-facing speaker label.
+    action = re.sub(r"(?m)^[ \t]*<Subject\s+\d+>[^\n]*\bS\d+\b[^\n]*$", "", action.replace("\r\n", "\n"))
+    holds = {float(m["english"] or m["chinese"]) for m in _ON_CAMERA_HOLD.finditer(action)}
+    if len(holds) == 1 and 0 < (seconds := next(iter(holds))) <= 120:
+        reference = "after the preceding assigned line ends" if has_previous_line else "before this line"
+        return (f"Keep {seconds:g} seconds without speech {reference}, while performing the "
+                "real-time actions described for that interval. Say the following line only once. "), seconds
+    if not _ACTION_DURING_DIALOGUE.search(action) and any(
+        _ACTION_BEFORE_DIALOGUE.search(clause) and not _NEGATED_ORDER.search(clause)
+        for clause in re.split(r"[.!?。！？\n]+", action)
+    ):
+        return ("Keep the stated order: finish the actions that precede this line, then speak it once. "
+                "Do not move these words to the beginning of the clip or repeat them later. "), None
+    return None, None
+
+
+def build_clip_timing(segment_text: str, plan_text: str, *, preserve_on_camera_order: bool = False):
     segment = json.loads(segment_text)
     plan = json.loads(plan_text)
     grouped = _owns_local_shot_clock(segment)
-    before = None
     if "timing_projection_pending" in segment:
         data = segment.pop("timing_projection_pending")
         head = data["head"]
@@ -313,13 +360,17 @@ def build_clip_timing(segment_text: str, plan_text: str):
         assert re.findall(r"<d>.*?</d>", out, flags=re.S) == before, "duration_projection_dialogue"
         segment["prompt"] = out
     info = plan.get("duration_estimate", {})
-    if plan["mode"] == "without_voice" and info.get("budget_sufficient") and not segment.get("visual_only"):
+    scheduled = info.get("budget_sufficient")
+    if (plan["mode"] == "without_voice" and (scheduled or preserve_on_camera_order)
+            and not segment.get("visual_only")):
+        before = re.findall(r"<d>.*?</d>", segment["prompt"], flags=re.S)
         if grouped:
-            before = re.findall(r"<d>.*?</d>", segment["prompt"], flags=re.S)
-            rows = _authored_group_rows(segment, info)
-        else:
+            rows = _authored_group_rows(segment, info) if scheduled else []
+        elif scheduled:
             entry = info["windows"][segment["segment_index"]] if info.get("windows") else info["shots"][segment["shot"]]
             rows = [row for row in entry["rows"] if row["source_block"] in segment["source_blocks"]]
+        else:
+            rows = [{"source_block": block} for block in segment.get("source_blocks", ())]
 
         def role(text):
             text = re.sub(r"[\s_-]+", " ", text.lower()).replace("offscreen", "off screen").replace(
@@ -374,7 +425,24 @@ def build_clip_timing(segment_text: str, plan_text: str):
                 index = cursor.pop()
                 cursor.append(index + 1)
                 row = rows[index]
-                if row is None or not is_voice(row):
+                if row is None:
+                    return match[0]
+                if not is_voice(row):
+                    if not preserve_on_camera_order:
+                        return match[0]
+                    owner = row.get("_scope", segment)
+                    evidence = [
+                        item for item in owner.get("action_provenance", ())
+                        if item["source_block"] == row["source_block"]
+                    ]
+                    if len(evidence) != 1 or evidence[0].get("raw_dialogue") != match[0]:
+                        return match[0]
+                    cue, seconds = _on_camera_cue(evidence[0]["original_action"], index > 0)
+                    if cue:
+                        ordered.append({"source_block": row["source_block"], "silence_seconds": seconds})
+                        return cue + match[0]
+                    return match[0]
+                if not scheduled:
                     return match[0]
                 onset = max(0, row["start"])
                 if grouped:
@@ -397,20 +465,24 @@ def build_clip_timing(segment_text: str, plan_text: str):
             head, separator, body = segment["prompt"].partition("detailed_description:\n")
             detail, separator_2, tail = body.partition("overall_soundscape:\n")
             events = []
+            ordered = []
             cursor = [0]
             detail = re.sub(r"<d>.*?</d>", voice_event, detail, flags=re.S)
+            if ordered:
+                segment["native_on_camera_order"] = {"events": ordered, "frame_budget_unchanged": True}
             if events:
                 detail += (
                     "\nThe scheduled voice entry takes priority over a musical introduction. "
                     "Music and effects accompany the narrator underneath; they do not delay or restart the spoken line.\n"
                 )
-                segment["prompt"] = head + separator + detail + separator_2 + tail
-                assert re.findall(r"<d>.*?</d>", segment["prompt"], flags=re.S) == before, "voice_entry_dialogue_changed"
                 segment["native_voice_entry"] = {
                     "version": "no_ref_voiceover_entry_v2",
                     "events": events,
                     "frame_budget_unchanged": True,
                 }
+            if events or ordered:
+                segment["prompt"] = head + separator + detail + separator_2 + tail
+                assert re.findall(r"<d>.*?</d>", segment["prompt"], flags=re.S) == before, "voice_entry_dialogue_changed"
     return segment
 
 

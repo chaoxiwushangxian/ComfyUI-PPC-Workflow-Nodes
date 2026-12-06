@@ -1,4 +1,5 @@
 import json,unittest
+import re
 from copy import deepcopy
 import torch
 from ppc_workflow_nodes.adapter import build_adapter_result
@@ -664,6 +665,58 @@ Retain quiet room ambience.
         unresolved = deepcopy(group)
         unresolved["authored_shot_windows"][1]["end"] -= 1
         self.assertEqual(build_clip_timing(json.dumps(unresolved), document), unresolved)
+
+    def test_native_on_camera_orders_action_and_silence_even_when_auto_budget_is_unresolved(self):
+        actions = [
+            "She lifts the food, takes a bite and stops chewing. She holds up the cut surface.",
+            "Silent hold for 10 seconds before speaking again.\nShe takes another small bite.",
+        ]
+        tags = ["<d>[Chinese]请看这里。</d>", "<d>[Chinese]这就做好了！</d>"]
+        segment = {
+            "shot": 0, "segment_index": 0, "source_blocks": [0, 1],
+            "model_frames": 311, "keep_count": 300,
+            "prompt": "detailed_description:\n" + "\n".join(
+                action + "\n<Subject 1> (S1) speaks on camera: " + tag
+                for action, tag in zip(actions, tags)
+            ) + "\noverall_soundscape:\nRoom tone.",
+            "action_provenance": [
+                {"source_block": i, "original_action": action, "raw_dialogue": tag}
+                for i, (action, tag) in enumerate(zip(actions, tags))
+            ],
+        }
+        plan = {"mode": "without_voice", "duration_estimate": {"budget_sufficient": False}}
+        self.assertEqual(build_clip_timing(json.dumps(segment), json.dumps(plan)), segment)
+        from ppc_workflow_nodes.auto_duration_nodes import PPCClipTimingAssembly
+        assembler = PPCClipTimingAssembly()
+        text, _, failed = assembler.run(json.dumps(segment), json.dumps(plan), preserve_on_camera_order=True)
+        self.assertFalse(failed, text)
+        result = json.loads(text)
+        self.assertEqual(re.findall(r"<d>.*?</d>", result["prompt"]), tags)
+        self.assertIn("finish the actions that precede this line", result["prompt"])
+        self.assertIn("10 seconds without speech after the preceding assigned line ends", result["prompt"])
+        self.assertEqual(result["native_on_camera_order"], {
+            "events": [{"source_block": 0, "silence_seconds": None}, {"source_block": 1, "silence_seconds": 10}],
+            "frame_budget_unchanged": True,
+        })
+        self.assertEqual((result["model_frames"], result["keep_count"]), (311, 300))
+
+    def test_native_on_camera_cue_does_not_reorder_concurrent_or_unmatched_dialogue(self):
+        tag = "<d>[Chinese]开始。</d>"
+        plan = json.dumps({"mode": "without_voice", "duration_estimate": {"budget_sufficient": False}})
+        cases = [
+            ("At the start of this line she finishes lifting her cup.", tag),
+            ("She stops walking and then speaks.", "<d>[Chinese]不同的原句。</d>"),
+            ("Do not pause for 10 seconds before speaking again.", tag),
+            ("Do not stop walking before speaking.", tag),
+        ]
+        for action, authored_tag in cases:
+            with self.subTest(action=action):
+                segment = {
+                    "source_blocks": [0], "prompt": f"detailed_description:\n{action} {tag}\noverall_soundscape:\nQuiet.",
+                    "action_provenance": [{"source_block": 0, "original_action": action, "raw_dialogue": authored_tag}],
+                }
+                result = build_clip_timing(json.dumps(segment), plan, preserve_on_camera_order=True)
+                self.assertEqual(result, segment)
 
     def test_ratio_and_clock(self):
         beat = "Beat 1 — 00:00.000–00:02.375: Keep the wrapper still."

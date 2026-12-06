@@ -205,7 +205,9 @@ class PPCClipTimingAssembly:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return _pair()
+        inputs = _pair()
+        inputs["optional"] = {"preserve_on_camera_order": ("BOOLEAN", {"default": False})}
+        return inputs
 
     RETURN_TYPES = _RUNNER
     RETURN_NAMES = _NAMES
@@ -213,8 +215,8 @@ class PPCClipTimingAssembly:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Assemble clip timing. Dialogue tag contents stay byte-for-byte."
 
-    def run(self, input_text, input_json):
-        return run_clip_timing(input_text, input_json)
+    def run(self, input_text, input_json, preserve_on_camera_order=False):
+        return run_clip_timing(input_text, input_json, preserve_on_camera_order=preserve_on_camera_order)
 
 
 class PPCShotScope:

@@ -41,13 +41,13 @@ def isolated_filler_cut(script, heard, result, stamps, audio, duration, native_f
     """Only cut a distinct, unscripted final filler after a quiet boundary."""
     expected = spoken_text(script)
     if (not expected or spoken_text(heard) != expected + "嗯"
-            or len(stamps) < 2 or not math.isfinite(tail_seconds) or tail_seconds < 0):
+            or len(stamps) < 2 or not math.isfinite(tail_seconds) or tail_seconds < 0.5):
         return None
     units = timestamp_units(heard, result, stamps)
     if units is None or units[-1] != "嗯" or stamps[-1][1] > duration * 1000:
         return None
     decision = final_cut(script, script, stamps[-2][1] / 1000, duration,
-                         native_frames, fps, max(0.5, tail_seconds))
+                         native_frames, fps, tail_seconds)
     if not decision.deliver:
         return None
     cut = decision.cut_frame / fps

@@ -87,9 +87,9 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
         audio = {"waveform": waveform, "sample_rate": rate}
         stamps = [[100, 280], [290, 480], [500, 1000], [1750, 1950]]
 
-        def evaluate(text="灯亮了嗯", clock=stamps, allow=True, fixed=0, **fields):
+        def evaluate(text="灯亮了嗯", clock=stamps, allow=True, fixed=0, tail=0.5, **fields):
             data = {"text": text, "timestamp": clock, **fields}
-            return node.evaluate("灯亮了", json.dumps(data), audio, frames, 24, 0.5, fixed,
+            return node.evaluate("灯亮了", json.dumps(data), audio, frames, 24, tail, fixed,
                                  detailed_reason=True, allow_isolated_filler_cut=allow)
 
         self.assertFalse(node.INPUT_TYPES()["optional"]["allow_isolated_filler_cut"][1]["default"])
@@ -97,6 +97,8 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
         rejected = False, 0, "additional transcription after scripted ending"
         self.assertEqual(evaluate(allow=False), rejected)
         self.assertEqual(evaluate(fixed=72), rejected)
+        self.assertEqual(evaluate(tail=0), rejected)
+        self.assertEqual(evaluate(tail=0.25), rejected)
         self.assertEqual(evaluate(text="灯亮了啊"), rejected)
         self.assertEqual(evaluate(clock=stamps[:3] + [[1520, 1700]]), rejected)
         self.assertEqual(evaluate(clock=stamps[:2] + [[500, 1950]], tokens=["灯", "亮", "了嗯"]), rejected)

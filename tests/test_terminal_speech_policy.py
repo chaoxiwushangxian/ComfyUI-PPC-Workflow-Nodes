@@ -10,6 +10,38 @@ from yunlu_nodes.drama_exchange.terminal_speech_policy import (
 
 
 class VerifiedFinalCutReasonTest(unittest.TestCase):
+    def test_paired_boundary_proposal_needs_exact_post_cut_transcripts(self):
+        import torch
+
+        proposer = NODE_CLASS_MAPPINGS["PPCSpeechBoundaryProposal"]()
+        guard = NODE_CLASS_MAPPINGS["PPCVerifySpeechBoundary"]()
+        source = "[Shot 1]\n<d>看看我</d>\nCut on the final syllable."
+        primary = {"text": "哎看看我嗯", "timestamp": [[40, 360], [390, 550], [580, 685], [710, 9700], [9800, 10700]]}
+        secondary = dict(primary, timestamp=[[150, 440], [700, 850], [900, 950], [970, 9850], [10300, 10640]])
+        images = SimpleNamespace(shape=(266,))
+        audio = {"waveform": torch.zeros(1, 2, 354304), "sample_rate": 32000}
+
+        def run(script=source, first=primary, second=secondary, actual=audio, automatic=True):
+            return proposer.evaluate(script, json.dumps(first), json.dumps(second), actual, images, 20, automatic)
+
+        proposed, start, frames, expected = run()
+        self.assertTrue(proposed)
+        self.assertEqual((start, frames, expected), (20, 229, "看看我"))
+        pcm = audio["waveform"][..., round(start * 32000 / 24):round((start + frames) * 32000 / 24)]
+        cropped = {"waveform": pcm, "sample_rate": 32000}
+        exact = json.dumps({"text": expected, "timestamp": [[80, 120], [130, 170], [190, 8000]]})
+        for first, second, count, ok in ((exact, exact, frames, True),
+                                         (exact, json.dumps(primary), frames, False),
+                                         (exact, exact, frames + 1, False)):
+            self.assertEqual(guard.verify(proposed, expected, first, second, cropped,
+                                          SimpleNamespace(shape=(frames,)), count), (ok,))
+        self.assertFalse(run(automatic=False)[0])
+        self.assertFalse(run(script="<d>看看我</d>")[0])
+        self.assertFalse(run(second=dict(secondary, text="哎看见我嗯"))[0])
+        loud = dict(audio, waveform=audio["waveform"].clone())
+        loud["waveform"][0, 0, round(20 * 32000 / 24)] = 0.1
+        self.assertFalse(run(actual=loud)[0])
+
     def test_detail_is_opt_in_and_preserves_delivery_and_timing(self):
         node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
         frames = SimpleNamespace(shape=(60,))

@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 import traceback
 
-from .product_refmod_asset import _pixel_sha256
+from .product_refmod_asset import MAX_IMAGE_BYTES, _pixel_sha256
 from .product_refmod_nodes import MAXAPIProductRefModEncode, MAXAPIProductRefModExport
 
 
@@ -72,10 +72,11 @@ class MAXAPIProductRefModMakerV2:
     RETURN_TYPES = ("STRING", "STRING")
     RETURN_NAMES = ("result", "asset_file")
     FUNCTION = "make"
+    ENCODER = MAXAPIProductRefModEncode
 
     @classmethod
     def INPUT_TYPES(cls):
-        types = MAXAPIProductRefModEncode.INPUT_TYPES()
+        types = cls.ENCODER.INPUT_TYPES()
         required = dict(types["required"])
         required["unique_source_count"] = ("INT", {"default": 0, "min": 0, "max": 8})
         return {"required": required, "optional": dict(types["optional"])}
@@ -100,7 +101,7 @@ class MAXAPIProductRefModMakerV2:
             normalization.update(converted_fields=converted, applied=True)
             values, inputs_report = _maxapi_apply_upload_count(values)
             normalization.update(inputs_report)
-            (encoded,) = MAXAPIProductRefModEncode().encode(**values)
+            (encoded,) = self.ENCODER().encode(**values)
             report_text, locator = MAXAPIProductRefModExport().export(encoded)
             report = json.loads(report_text)
             if type(report) is not dict or report.get("success") is not True:
@@ -126,3 +127,14 @@ class MAXAPIProductRefModMakerV2:
                 "asset_export_verified": False, "zip_export_blocked": True,
             }
             return json.dumps(report, ensure_ascii=False, indent=2), ExecutionBlocker(None)
+
+
+class _EightSourceEncode(MAXAPIProductRefModEncode):
+    # Eight independently bounded inputs may all be present before encoding.
+    MAX_INPUT_BYTES = 8 * MAX_IMAGE_BYTES
+
+
+class MAXAPIProductRefModMakerV3(MAXAPIProductRefModMakerV2):
+    """Same form and outputs, with a decoded input budget for eight full-size photos."""
+
+    ENCODER = _EightSourceEncode

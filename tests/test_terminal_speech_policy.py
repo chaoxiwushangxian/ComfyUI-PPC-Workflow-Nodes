@@ -106,6 +106,35 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
         waveform[0, 1, round(1.47 * rate):round(1.53 * rate)] = 0.2
         self.assertEqual(evaluate(), rejected)
 
+    def test_immediate_filler_cut_requires_authored_end_and_two_clocks(self):
+        import torch
+        node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
+        rate = 24000
+        audio = {"waveform": torch.zeros(1, 2, 3 * rate), "sample_rate": rate}
+        frames = SimpleNamespace(shape=(72,))
+        script = "灯亮了"
+        source = "[Shot 1]\n<d>灯亮了</d>\nThe image ends on that same frame immediately, with no extra hold."
+
+        def record(word_end, filler_start=1600, text="灯亮了嗯"):
+            return json.dumps({"text": text, "timestamp": [[100, 300], [310, 550],
+                               [600, word_end], [filler_start, 1830]]})
+
+        def evaluate(authored=source, alternate=record(1240), fixed=0):
+            return node.evaluate(script, record(1600), audio, frames, 24, 0, fixed,
+                                 detailed_reason=True, allow_isolated_filler_cut=True,
+                                 authored_source=authored, corroborating_asr_json=alternate)
+
+        self.assertEqual(evaluate(), (True, 36, "verified immediate close before isolated filler"))
+        rejected = False, 0, "additional transcription after scripted ending"
+        self.assertEqual(evaluate(authored="<d>灯亮了</d>"), rejected)
+        self.assertEqual(evaluate(authored=source + "\nThen hold another 0.5 seconds."), rejected)
+        self.assertEqual(evaluate(alternate=""), rejected)
+        self.assertEqual(evaluate(alternate=record(1240, 1650)), rejected)
+        self.assertEqual(evaluate(alternate=record(1240, text="灯亮了啊")), rejected)
+        self.assertEqual(evaluate(fixed=72), rejected)
+        audio["waveform"][0, 1, round(1.56 * rate)] = 0.04
+        self.assertEqual(evaluate(), rejected)
+
 
 class TerminalSpeechPolicyTest(unittest.TestCase):
     def compile(

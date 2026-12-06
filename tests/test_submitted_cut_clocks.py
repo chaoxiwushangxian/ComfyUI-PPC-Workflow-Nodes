@@ -783,3 +783,13 @@ Retain the ambient sound.
         self.assertEqual(natural_blocks([0,240,288,576]),(2,3))
         self.assertEqual(natural_blocks([0,240,288,576], {2}),(1,3))
         self.assertFalse(natural_blocks([0,240,481], {1}))
+
+    def test_cut_diagnostic_prefers_the_fewest_dialogue_conflicts(self):
+        bounds = [0, 240, 270, 310, 410, 510, 550, 620, 720, 900]
+        blocked = {1, 2, 3, 7}
+        self.assertEqual(natural_blocks(bounds, authored_clock=True), (3, 7, 9))
+        self.assertEqual(natural_blocks(bounds, blocked, authored_clock=True), ())
+        repair = natural_blocks(bounds, blocked, authored_clock=True, explain_conflicts=True)
+        required_edits = set(repair) & blocked
+        self.assertEqual(len(required_edits), 1)
+        self.assertEqual(natural_blocks(bounds, blocked - required_edits, authored_clock=True), repair)

@@ -32,27 +32,30 @@ def frames(seconds):
 def cue_frame(minute,second):
     return frames(Decimal(minute)*60+Decimal(second))
 
-def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False):
-    """Minimize renders using eligible cuts, then balance around the preferred 17 s."""
+def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, explain_conflicts=False):
+    """Find eligible cuts, or the route with the fewest conflicts for a diagnostic."""
     last=len(bounds)-1
     @lru_cache(None)
     def best(i, minimum):
-        if i==last: return (0,0,())
+        if i==last: return (0,0,0,())
         candidates=[]
         for j in range(i+1,last+1):
             count=bounds[j]-bounds[i]
             if count>480: break
-            if j in blocked_boundaries or (bounds[-1]>480 and count<minimum): continue
+            needs_edit = j in blocked_boundaries
+            if (needs_edit and not explain_conflicts) or (bounds[-1]>480 and count<minimum): continue
             tail=best(j, minimum)
             if tail:
-                candidates.append((tail[0]+1,tail[1]+(count-408)**2,(j,)+tail[2]))
+                candidates.append((tail[0]+needs_edit,tail[1]+1,tail[2]+(count-408)**2,(j,)+tail[3]))
         return min(candidates) if candidates else None
     result=best(0, 240)
-    if not result and authored_clock:
+    if authored_clock and (not result or explain_conflicts):
         # Keep the exact authored cut. A 239-frame delivery still samples
         # 243 frames on H3's grid before trimming.
-        result=best(0, 239)
-    return result[2] if result else ()
+        relaxed=best(0, 239)
+        if relaxed and (not result or relaxed[0]<result[0]):
+            result=relaxed
+    return result[3] if result else ()
 
 def silent_cut_edit(bounds):
     """Find the nearest one-boundary edit that leaves 10–20 s takes."""
@@ -367,7 +370,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     if not ends:
         if diagnostics is not None and bounds[-1] > 480 and (signed or any(ranges)):
             # Distinguish a timing conflict from a cut that would split an utterance.
-            possible = natural_blocks(bounds, authored_clock=True) if blocked else ()
+            possible = natural_blocks(bounds, blocked, authored_clock=True, explain_conflicts=True) if blocked else ()
             conflicting = sorted(set(possible) & blocked)
             shifted_cuts = []
             for index, segment in enumerate(seg[1:], 1):
@@ -384,9 +387,9 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                                   for i in conflicting],
             )
             if conflicting:
-                cut = conflicting[0]
+                transitions = "、".join(f"第{cut}镜到第{cut + 1}镜" for cut in conflicting)
                 diagnostics["message"] = (
-                    f"第{cut}镜到第{cut + 1}镜有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
+                    f"{transitions}有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
             elif (not any(lines) and not units and not BOUNDARY.search(source)
                   and not CLOCK.search(header + sound)):
                 edit = silent_cut_edit(bounds)

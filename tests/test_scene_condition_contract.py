@@ -85,6 +85,36 @@ Return to <Picture 2> as the scene.
         self.assertFalse(actual["authored_insert_enabled"])
         self.assertFalse(any(actual[f"compose_scene_{j}"] for j in range(1, 10)))
 
+    def test_grouped_silent_singleton_requires_native_window(self):
+        inputs = list(self.inputs(1, [1, 2, 3]))
+        inputs[1] = inputs[1].replace('A performer turns.', 'No person is visible.')
+        metadata = json.loads(inputs[2])
+        metadata.update(source_blocks=[], submitted_authored_cut_group=True, keep_count=48,
+                        isolated_silent_reference_slot=3, authored_shot_indices=[1],
+                        authored_shot_windows=[{'start': 0, 'end': 48, 'metadata': {
+                            'shot': 1, 'visual_only': True, 'source_blocks': [],
+                            'authored_visual_delivery_frames': 48,
+                        }}])
+        inputs[2] = json.dumps(metadata)
+        scoped = self.evaluate(*inputs)
+        self.assertEqual([3, 0, 0], [scoped[f'route_slot_{n}'] for n in (1, 2, 3)])
+        self.assertIn('No person is visible.', scoped['prompt'])
+
+        for label, overrides in (
+            ('wrong reference', {'isolated_silent_reference_slot': 2}),
+            ('more than one shot', {'authored_shot_indices': [1, 2]}),
+            ('missing native window', {'authored_shot_windows': []}),
+            ('guide reference', {'guide_enabled': True}),
+        ):
+            with self.subTest(label):
+                modified = list(inputs)
+                test_metadata = dict(metadata, **overrides)
+                modified[2] = json.dumps(test_metadata)
+                retained = self.evaluate(*modified)
+                test_metadata.pop('isolated_silent_reference_slot')
+                modified[2] = json.dumps(test_metadata)
+                self.assertEqual(self.evaluate(*modified), retained)
+
     def test_empty_scene_does_not_replace_later_silent_shot(self):
         source = """detailed_description:
 [Shot 1]

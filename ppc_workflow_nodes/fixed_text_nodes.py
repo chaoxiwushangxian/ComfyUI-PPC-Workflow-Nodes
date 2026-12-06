@@ -1352,7 +1352,17 @@ def _fixed_500044(input_text, input_json=""):
                 original=row.get('source_action',row['action']);action=row['action']
                 action=shot_tokens.sub('[Shot 1]',action)
                 action=refs(action)
-                actions.append(action+row['raw_dialogue'])
+                spoken = p['rows'][row['source_block']]
+                onset = spoken.get('local_beat_onset_seconds')
+                cue = ''
+                if ('local_beat_delivery_frames' in s and spoken.get('offscreen_voiceover')
+                        and type(onset) in (int, float) and 0 <= onset < s['keep_count'] / 24):
+                    # The existing preroll path shifts this timestamp with the scene clock.
+                    milliseconds = round(onset * 1000)
+                    stamp = f'{milliseconds // 60000:02d}:{milliseconds % 60000 / 1000:06.3f}'
+                    cue = (f'Begin the following off-screen line at {stamp}. '
+                           'Continue it naturally across action beats until the written line is complete. ')
+                actions.append(action+cue+row['raw_dialogue'])
                 provenance.append(dict(source_block=row['source_block'],original_action=original,reference_mapped_action=action,raw_dialogue=row['raw_dialogue'],numeric_speech_times_advisory=plan['mode']=='with_voice'))
             if s['visual_only']:
                 action = shot_tokens.sub('[Shot 1]', s.get('duration_action_override', shot['body']))

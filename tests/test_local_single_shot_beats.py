@@ -1,7 +1,12 @@
 import json
+import re
 import unittest
 
-from ppc_workflow_nodes.fixed_text_nodes import PPCFixed500050
+from ppc_workflow_nodes.adapter import build_adapter_result
+from ppc_workflow_nodes.fixed_text_nodes import (
+    PPCFixed500042, PPCFixed500043, PPCFixed500044, PPCFixed500050, PPCFixed762009,
+)
+from ppc_workflow_nodes.parser import build_parser_result
 from ppc_workflow_nodes.measured_clock import build_clock_windows, build_duration_plan
 
 
@@ -102,3 +107,62 @@ class LocalSingleShotBeats(unittest.TestCase):
         window["seconds"] = 5.31
         del shot["local_beat_span_seconds"]
         self.assertEqual(compile_window()["output_frames"], 141)
+
+    def test_offscreen_cues_use_the_authored_beats_and_shift_with_preroll(self):
+        source = (
+            "subject_definitions:\n"
+            "The off-screen female narrator (S2), voice identity referenced by <Audio 1>, never appears on screen.\n"
+            "detailed_description:\n[Shot 1]\n"
+            "Beat 1 — 13.5–14.5 seconds: The cards rest on the table.\n"
+            "Beat 2 — 14.5–15.5 seconds: The hands pick up one card.\n"
+            "The off-screen female narrator (S2) says: <d>[Chinese]第一句</d>\n"
+            "Beat 3 — 15.5–19.2 seconds: The cards remain on the table.\n"
+            "Beat 4 — 19.2–20.5 seconds: The hands lift the stack.\n"
+            "The off-screen female narrator (S2) says: <d>[Chinese]第二句</d>\n"
+            "overall_soundscape:\nQuiet room tone."
+        )
+        env = build_adapter_result(
+            source, "true,true,true,true,true,true,true,true,true|false,true,true|true,true,true|7")
+        parsed = json.dumps(build_parser_result(env["parser_input"], bind_offscreen_narrator=True))
+        projected, _, error = PPCFixed500050().run(parsed, True)
+        self.assertFalse(error, projected)
+        temporal, _, error = PPCFixed500043().run(projected)
+        self.assertFalse(error, temporal)
+        rows = json.loads(temporal)["rows"]
+        self.assertEqual([row["local_beat_onset_seconds"] for row in rows], [1, 5.7])
+        timeline = [dict(row, seconds=2.6) for row in rows]
+        options = build_clock_windows(json.dumps(timeline), temporal)
+        plan = build_duration_plan(temporal, json.dumps(options))
+        bound, _, error = PPCFixed500042().run(json.dumps(plan), temporal)
+        self.assertFalse(error, bound)
+        compiled, _, error = PPCFixed500044().run(bound, temporal)
+        self.assertFalse(error, compiled)
+        segment, = json.loads(compiled)["segments"]
+        tags = ["<d>[Chinese]第一句</d>", "<d>[Chinese]第二句</d>"]
+        cue = r"Begin the following off-screen line at (\d\d:\d\d\.\d{3})\."
+        self.assertEqual(re.findall(cue, segment["prompt"]), ["00:01.000", "00:05.700"])
+        self.assertEqual(re.findall(r"<d>.*?</d>", segment["prompt"]), tags)
+
+        expected_frames = segment["keep_count"]
+        preroll = {
+            "enabled": False,
+            "head_trim": {
+                "enabled": True, "prefix_frames": 24, "prefix_seconds": 1.0,
+                "delivered_frames": expected_frames, "delivered_seconds": expected_frames / 24,
+                "render_frames": 243, "frame_rate": 24,
+            },
+        }
+        result, _, error = PPCFixed762009().run(json.dumps(segment), json.dumps(preroll))
+        self.assertFalse(error, result)
+        shifted = json.loads(result)
+        self.assertEqual(re.findall(cue, shifted["prompt"]), ["00:02.000", "00:06.700"])
+        self.assertEqual(re.findall(r"<d>.*?</d>", shifted["prompt"]), tags)
+        self.assertEqual(shifted["keep_count"], expected_frames)
+        self.assertEqual(shifted["speaker_units"], segment["speaker_units"])
+
+        unmarked_source = json.loads(temporal)
+        for row in unmarked_source["rows"]:
+            row.pop("offscreen_voiceover", None)
+        without_cue, _, error = PPCFixed500044().run(bound, json.dumps(unmarked_source))
+        self.assertFalse(error, without_cue)
+        self.assertNotRegex(json.loads(without_cue)["segments"][0]["prompt"], cue)

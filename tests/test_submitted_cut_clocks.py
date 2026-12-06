@@ -770,6 +770,35 @@ Retain quiet room ambience.
         raw=json.dumps(plan)
         self.assertEqual(PPCSubmittedTakePlan().apply(raw,json.dumps(env),True,True,"自定义时长"),(raw,False))
 
+    def test_silent_reference_isolation_keeps_global_timed_sound_in_one_take(self):
+        actions = [
+            "At 00:00.000, <Subject 1> (S1) says: <d>[Chinese]先看。</d>",
+            "At 00:04.000, Use <Picture 1>. No person is visible. Hold for 2 seconds.",
+            "At 00:06.000, <Subject 1> (S1) says: <d>[Chinese]继续。</d>",
+        ]
+        for direction, expected_shots in (
+            ("Hard cuts.", [[0], [1], [2]]),
+            ("Hard cuts. At 00:05.000 a chime plays.", [[0, 1, 2]]),
+        ):
+            with self.subTest(direction=direction):
+                native, env = request(1, actions, 10, "Store", direction)
+                native["segments"][1]["authored_visual_delivery_frames"] = 48
+                native["duration_estimate"] = {"budget_sufficient": True, "windows": [
+                    {"shot": s["shot"], "source_blocks": s["source_blocks"],
+                     "rows": [{"source_block": b, "start": 0, "speech_seconds": 1}
+                              for b in s["source_blocks"]]}
+                    for s in native["segments"]
+                ]}
+                plan = authored_cut_plan(native, env, "自定义时长", protect_native_speech_clock=True,
+                                         isolate_silent_shot_references=True)
+                segments = plan["segments"]
+                self.assertEqual([s["authored_shot_indices"] for s in segments], expected_shots)
+                if len(segments) == 1:
+                    self.assertNotIn("isolated_silent_reference_slot", segments[0])
+                    self.assertIn("At 00:05.000 a chime plays.", segments[0]["prompt"])
+                else:
+                    self.assertEqual(segments[1]["isolated_silent_reference_slot"], 1)
+
     def test_consumed_native_carry_marker_still_requires_exact_spoken_text(self):
         actions = [
             "The host opens a box. <Subject 1> (S1) says: <d>[Chinese]先看，<scenetrans></d>",

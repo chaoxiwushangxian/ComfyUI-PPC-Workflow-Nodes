@@ -218,13 +218,14 @@ class PPCSubmittedTakePlan:
                 "optional":{"enabled":("BOOLEAN",{"default":False}),"group_authored_cuts":("BOOLEAN",{"default":False}),"duration_mode":("STRING",{"forceInput":True}),"emit_authored_windows":("BOOLEAN",{"default":False}),"preserve_spoken_output":("BOOLEAN",{"default":False}),"unclamped_custom_seconds":("FLOAT",{"forceInput":True}),
                             "group_authored_inserts":("BOOLEAN",{"default":False}),
                             "group_reference_voices":("BOOLEAN",{"default":False}),
-                            "protect_native_speech_clock":("BOOLEAN",{"default":False})}}
+                            "protect_native_speech_clock":("BOOLEAN",{"default":False}),
+                            "isolate_silent_shot_references":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False,protect_native_speech_clock=False):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False,protect_native_speech_clock=False,isolate_silent_shot_references=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
@@ -248,6 +249,8 @@ class PPCSubmittedTakePlan:
                         group_authored_inserts=group_authored_inserts and emit_authored_windows,
                         group_reference_voices=group_reference_voices and emit_authored_windows,
                         protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows,
+                        isolate_silent_shot_references=(isolate_silent_shot_references
+                                                        and protect_native_speech_clock and emit_authored_windows),
                         diagnostics=diagnostics)
                 if candidate is None and group_authored_cuts and emit_authored_windows and group_reference_voices:
                     candidate = same_shot_voice_plan(plan, request, duration_mode)

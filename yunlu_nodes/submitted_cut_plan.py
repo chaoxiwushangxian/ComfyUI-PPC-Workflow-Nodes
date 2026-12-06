@@ -264,7 +264,8 @@ def native_speech_clock_conflicts(plan, bounds):
 
 
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
-                      group_reference_voices=False, protect_native_speech_clock=False, diagnostics=None):
+                      group_reference_voices=False, protect_native_speech_clock=False,
+                      isolate_silent_shot_references=False, diagnostics=None):
     source=json.loads(env["parser_input"])["prompt"]
     source_prose = DIALOGUE.sub("", source)
     if SAME.search(env["source"]): return None
@@ -544,8 +545,20 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         return None
     if BOUNDARY.search("\n".join([header, *bodies, sound]) if inserts else source):
         return None
-    if len(ends)>1 and CLOCK.search(header+sound):
+    global_clock = CLOCK.search(header + sound)
+    if len(ends) > 1 and global_clock:
         return None
+    isolated = {}
+    if isolate_silent_shot_references and exact_native_speech and not inserts and not global_clock:
+        from .shot_scene_conditions import silent_scene_slot
+        for i, segment in enumerate(seg):
+            if (segment.get("visual_only") is True and segment.get("source_blocks") == []
+                    and not segment.get("speaker_units") and not segment.get("text")
+                    and segment.get("authored_visual_delivery_frames") == bounds[i+1]-bounds[i]
+                    and not blocked.intersection((i, i+1))):
+                if (slot := silent_scene_slot(bodies[i], pictures)) is not None:
+                    isolated[i] = slot
+        ends = tuple(sorted(set(ends) | {n for i in isolated for n in (i,i+1) if n > 0}))
     begin=0
     output=[]
     for end in ends:
@@ -616,6 +629,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                  bindings=[],crop_source=0,identity_subjects=[],declared_subjects=[],subject_roles={},
                  authored_shot_indices=list(range(begin,end)),local_cut_frames=[n-start for n in bounds[begin:end]])
         s.update({f"slot_{i}":v for i,v in enumerate(padded,1)})
+        if begin in isolated and end == begin + 1:
+            s["isolated_silent_reference_slot"] = isolated[begin]
         if slots != pictures:
             s["reference_scope"] = {
                 "reason": "explicit_authored_shot",

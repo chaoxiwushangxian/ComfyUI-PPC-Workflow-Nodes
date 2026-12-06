@@ -149,16 +149,22 @@ def narrow_explicit_shot(plan, source, visual, meta):
     return revised
 
 
-def isolate_silent_scene(plan, body, available):
-    """Use the single explicitly named image in an authored no-person shot."""
-    prompt = plan.get("prompt", "")
+def silent_scene_slot(body, available):
+    """Return the explicit image only for an authored no-person, no-dialogue scene."""
     selected = ids(body)
     if (len(selected) != 1 or selected[0] not in available or not NO_VISIBLE_PERSON.search(body)
             or NEGATED_EMPTY.search(body) or NEGATED_NO_PERSON.search(body)
-            or VISUAL_CAST.search(body) or DIALOGUE.search(body) or DIALOGUE.search(prompt)
-            or len(sections(prompt)[1]) != 1 or insert_source(body)):
+            or VISUAL_CAST.search(body) or DIALOGUE.search(body) or insert_source(body)):
         return None
-    slot, = selected
+    return selected[0]
+
+
+def isolate_silent_scene(plan, body, available):
+    """Use the single explicitly named image in an authored no-person shot."""
+    prompt = plan.get("prompt", "")
+    slot = silent_scene_slot(body, available)
+    if slot is None or DIALOGUE.search(prompt) or len(sections(prompt)[1]) != 1:
+        return None
     old = [plan.get(f"route_slot_{i}", 0) for i in range(1, 10)]
     audio = END.search(prompt)
     tail = prompt[audio.start():] if audio else ""
@@ -206,6 +212,41 @@ def scoped(source,body,slots,overlay):
     return "".join(parts)+("\n\n"+source[tail.start():] if tail else "")
 
 
+def isolate_planned_silent_scene(plan, source, meta, inventory):
+    """Trust only a complete native window carried by the single-shot take."""
+    shot = meta.get("shot")
+    slot = meta.get("isolated_silent_reference_slot")
+    windows = meta.get("authored_shot_windows")
+    if (type(shot) is not int or type(slot) is not int
+            or meta.get("submitted_authored_cut_group") is not True
+            or meta.get("authored_shot_indices") != [shot]
+            or not isinstance(windows, list) or len(windows) != 1
+            or not isinstance(windows[0], dict)
+            or meta.get("source_blocks") != [] or meta.get("speaker_units") or meta.get("text")
+            or meta.get("authored_insert_windows")):
+        return None
+    window = windows[0]
+    native = window.get("metadata")
+    if (not isinstance(native, dict) or window.get("start") != 0
+            or type(meta.get("keep_count")) is not int or meta["keep_count"] <= 0
+            or window.get("end") != meta["keep_count"]
+            or window.get("end") != native.get("authored_visual_delivery_frames")
+            or native.get("shot") != shot or native.get("visual_only") is not True
+            or native.get("source_blocks") != [] or native.get("speaker_units") or native.get("text")
+            or any(m.get(key) for m in (meta,native) for key in
+                   ("first_frame_enabled","last_frame_enabled","continuation","guide_enabled","carry_image"))):
+        return None
+    _, shots = sections(source)
+    flags = inventory.lower().split(",")
+    if not 0 <= shot < len(shots) or shots[shot][0] != shot + 1 or len(flags) != 9:
+        return None
+    available = {i for i, value in enumerate(flags, 1) if value.strip() in ("0", "false")}
+    body = END.split(shots[shot][1], 1)[0]
+    if silent_scene_slot(body, available) != slot:
+        return None
+    return isolate_silent_scene(plan, body, available)
+
+
 def contract(plan_text,source,meta_text,inventory):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
@@ -230,6 +271,9 @@ def contract(plan_text,source,meta_text,inventory):
             return finish(plan, plate=slots.pop(), labels=any(
                 window["needs_labels"] for window in meta["authored_insert_windows"]))
         return finish(plan)
+    if "isolated_silent_reference_slot" in meta:
+        if (isolated := isolate_planned_silent_scene(plan,source,meta,inventory)) is not None:
+            return finish(isolated)
     silent_single=False
     if protected(meta):
         # The native planner has no speech source block for a standalone silent shot.

@@ -62,8 +62,24 @@ class TextureLabelTests(unittest.TestCase):
         self.assertIn('and the closing on-screen line “Good tea”.', prompt)
         local = prompt.split("[Shot 2]")[1].split("[Shot 3]")[0]
         self.assertIn("Do not add overprinted packaging lettering", local)
-        self.assertIn("<Picture 2> shows the cut cross-section.", local)
+        self.assertTrue(local.startswith(" At 00:02.000,\n<Picture 2> shows the cut cross-section.\n"))
+        inline = plan["prompt"].replace("At 00:02.000,\n", "At 00:02.000, ")
+        inline_plan = dict(plan, prompt=inline)
+        inline_outcome = json.loads(scope_texture_labels(json.dumps(inline_plan), source, json.dumps(meta)))
+        self.assertIn("[Shot 2] At 00:02.000, <Picture 2> shows the cut cross-section.\n",
+                      inline_outcome["prompt"])
+        self.assertIn("cut surface.\n[Shot 3]", inline_outcome["prompt"])
         self.assertTrue(prompt.endswith(ending.split("[Shot 3]")[1]))
+
+        last_source = source.replace(self.body, "Keep the product centered.").replace(
+            "Use <Picture 6> for the ending.", "<Picture 6> shows the final cross-section.")
+        last_prompt = plan["prompt"].replace("Use <Picture 3> for the ending.",
+                                             "<Picture 3> shows the final cross-section.")
+        last_plan = dict(plan, prompt=last_prompt)
+        last_outcome = json.loads(scope_texture_labels(json.dumps(last_plan), last_source, json.dumps(meta)))
+        self.assertIn("<Picture 3> shows the final cross-section.\nRender the referenced",
+                      last_outcome["prompt"])
+        self.assertTrue(last_outcome["prompt"].endswith("cut surface.\noverall_soundscape:\nSoft wrapper rustle."))
 
         for invalid_plan, invalid_source, invalid_meta in [
             (dict(plan, route_slot_2=4), source, meta),

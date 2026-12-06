@@ -63,8 +63,19 @@ def scope_group(plan_text, source_shots, meta):
     heading = re.sub(rf"(, {wrapper} with {label})(?=,)", rf"\1 {only_where_requested}", heading, count=1)
     note = ("Render the referenced cross-section material in this shot. "
             "Do not add overprinted packaging lettering to the cut surface.")
-    body = SHOT.sub(lambda shot: shot[0].rstrip() + "\n" + note if int(shot[1]) in targets else shot[0], body)
-    plan["prompt"] = heading + body
+    shot_marks = list(SHOT.finditer(body))
+    shot_texts = []
+    for index, shot in enumerate(shot_marks):
+        end = shot_marks[index + 1].start() if index + 1 < len(shot_marks) else len(body)
+        shot_text = body[shot.start():end]
+        if int(shot[1]) in targets:
+            sound = SOUND.search(shot_text)
+            before_sound = shot_text[:sound.start()] if sound else shot_text
+            shot_content = before_sound.rstrip()
+            newline = "\r\n" if "\r\n" in before_sound else "\n"
+            shot_text = shot_content + newline + note + shot_text[len(shot_content):]
+        shot_texts.append(shot_text)
+    plan["prompt"] = heading + "".join(shot_texts)
     return json.dumps(plan, ensure_ascii=False)
 
 

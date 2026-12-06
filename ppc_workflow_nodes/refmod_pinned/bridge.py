@@ -304,7 +304,9 @@ def create_eight(scope, images, vae, core_source, common_source, *, ref_resoluti
         raise ValueError("real native H3 video VAE required")
     scope.checked()
     author = load_pinned_author(core_source)
-    common = _pinned_module(common_source, COMMON_SHA256, "common")
+    if type(common_source) is not bytes or _sha(common_source) != COMMON_SHA256:
+        raise ValueError("pinned author source mismatch: common")
+    from . import common
     latent, bindings, shapes, tokens = _encode_eight(images, vae.encode, common.resize_ref,
                                                     ref_resolution=ref_resolution, max_tokens=max_tokens)
     mod = author.H3RefMod(name="character_" + scope.job_id, kind="video", latent=latent,

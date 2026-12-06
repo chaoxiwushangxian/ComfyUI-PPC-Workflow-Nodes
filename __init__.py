@@ -16,6 +16,7 @@ from .yunlu_nodes import (
     structured_drama,
     drama_exchange,
     product_refmod,
+    character_refmod,
     reference_tools,
     rnnoise_compat,
     same_take_plan,
@@ -57,6 +58,7 @@ for group in (
     wenxi_dialogue_guard,
     wenxi_product_reference,
     product_refmod,
+    character_refmod,
 ):
     duplicates = NODE_CLASS_MAPPINGS.keys() & group.NODE_CLASS_MAPPINGS.keys()
     if duplicates:

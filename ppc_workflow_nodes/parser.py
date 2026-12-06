@@ -186,10 +186,10 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
     masked = re.sub(r"<d>.*?</d>", _blank_dialogue, body, flags=re.S)
     marks = list(_SHOT.finditer(masked))
     if marks:
-        assert [int(m[1]) for m in marks] == list(range(1, len(marks) + 1)), (
-            "shot_order_invalid"
-        )
-    if marks:
+        shot_numbers = [int(mark[1]) for mark in marks]
+        if shot_numbers != list(range(1, len(marks) + 1)):
+            numbers = ",".join(map(str, shot_numbers))
+            raise AssertionError(f"shot_order_invalid: shots={numbers}")
         ranges = [
             (m.start(), marks[i + 1].start() if i + 1 < len(marks) else len(body))
             for i, m in enumerate(marks)

@@ -3,10 +3,11 @@ import unittest
 
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.auto_duration_timing import run_duration_estimate, run_timing_hints
-from ppc_workflow_nodes.parser import build_parser_result
+from ppc_workflow_nodes.parser import build_parser_result, run_parser
 
 from ppc_workflow_nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess, STAGES
+from ppc_workflow_nodes.guard import public_reason
 from ppc_workflow_nodes.fixed_text_nodes import PPCFixed500050
 
 
@@ -153,6 +154,36 @@ class FirstRunnerErrorTest(unittest.TestCase):
             self.assertIn(expected, message)
             self.assertIn("本镜无对白，停留 2 秒", message)
             self.assertNotIn("private detail", message)
+
+    def test_shot_number_errors_name_the_missing_or_standalone_shot(self):
+        for numbers, expected in (
+            ([4], "当前稿件只识别到第 4 镜。若只生成这一镜，请将它改为第 1 镜。"),
+            ([2], "当前稿件只识别到第 2 镜。"),
+            ([1, 3, 5], "当前稿件缺少第 2、4 镜。"),
+            ([1, 1, 2], "当前稿件存在重复镜头编号。"),
+            ([2, 1], "请从镜头 1 开始按顺序连续编号。"),
+        ):
+            with self.subTest(numbers=numbers):
+                source = "detailed_description:\n" + "".join(
+                    f"[Shot {number}]\nThe host shows the product.\n" for number in numbers
+                )
+                result, _, failed = run_parser(json.dumps({"prompt": source}))
+                self.assertTrue(failed, result)
+                with self.assertRaises(ValueError) as raised:
+                    PPCRequireRunnerSuccess().run(result, failed, "500009")
+                self.assertIn(expected, str(raised.exception))
+                self.assertIn(expected, public_reason(result, "parser"))
+
+        result, _, failed = run_parser(json.dumps({
+            "prompt": "detailed_description:\n[Shot 1]\nThe host shows the product."
+        }))
+        self.assertFalse(failed, result)
+        self.assertEqual(len(json.loads(result)["shots"]), 1)
+
+        invalid_detail = "AssertionError: shot_order_invalid: shots=4,private detail"
+        public = public_reason(invalid_detail, "parser")
+        self.assertIn("请从镜头 1 开始按顺序连续编号", public)
+        self.assertNotIn("private detail", public)
 
     def test_reuses_actionable_hints_for_known_input_errors(self):
         node = PPCRequireRunnerSuccess()

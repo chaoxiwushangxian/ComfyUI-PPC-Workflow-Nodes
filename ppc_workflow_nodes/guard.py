@@ -19,6 +19,7 @@ _MISSING_DETAIL = re.compile(
     r"。请上传到对应编号槽位，或将提示词改为已上传的同类素材编号。独立场景槽 scene_1–4 不计入普通参考图 Picture 编号。"
 )
 _SILENT_HOLD_SHOTS = re.compile(r"shot=([1-9][0-9]{0,3}(?:,[1-9][0-9]{0,3}){0,119})")
+_SHOT_ORDER = re.compile(r"shots=([0-9]{1,4}(?:,[0-9]{1,4}){0,119})")
 
 _PARSER_REASONS = {
     "ambiguous_voice_ownership": "请在提示词中明确每个人物绑定的参考音频编号。",
@@ -52,9 +53,32 @@ def _reasons_for(kind: str) -> dict:
     return _PARSER_REASONS
 
 
+def _shot_order_hint(context: str) -> str:
+    instruction = _PARSER_REASONS["shot_order_invalid"]
+    match = _SHOT_ORDER.fullmatch(context)
+    if not match:
+        return instruction
+    numbers = [int(value) for value in match[1].split(",")]
+    if len(numbers) == 1:
+        return (
+            f"当前稿件只识别到第 {numbers[0]} 镜。若只生成这一镜，请将它改为第 1 镜。"
+            "如需生成整段，请补齐其他镜头后从第 1 镜连续编号。"
+        )
+    seen = set(numbers)
+    missing = [number for number in range(1, max(numbers) + 1) if number not in seen]
+    if missing:
+        display = "、".join(map(str, missing[:8])) + ("等" if len(missing) > 8 else "")
+        return f"当前稿件缺少第 {display} 镜。若有遗漏，请先补齐。{instruction}"
+    if len(seen) < len(numbers):
+        return f"当前稿件存在重复镜头编号。{instruction}"
+    return instruction
+
+
 def public_input_hint(detail: str) -> str:
     """Return guidance from known error codes and validated fields only."""
     code, separator, context = detail.partition(": ")
+    if code == "shot_order_invalid":
+        return _shot_order_hint(context)
     if code == "silent_hold_without_duration":
         match = _SILENT_HOLD_SHOTS.fullmatch(context)
         subject = "有一个无对白镜头"
@@ -98,6 +122,8 @@ def public_reason(text, kind: str) -> str:
     if separator and _MISSING_DETAIL.fullmatch(detail):
         return detail
     known = _reasons_for(kind)
+    if separator and detail.startswith("shot_order_invalid: "):
+        return "shot_order_invalid: " + public_input_hint(detail)
     if separator and detail in known:
         return detail + ": " + known[detail]
     return _GENERIC

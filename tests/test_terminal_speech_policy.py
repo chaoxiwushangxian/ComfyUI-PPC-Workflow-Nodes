@@ -78,6 +78,33 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
                          (False, 0, "invalid timestamp order"))
 
 
+    def test_isolated_filler_cut_requires_an_opt_in_and_a_quiet_gap(self):
+        import torch
+        node = NODE_CLASS_MAPPINGS["PPCVerifiedFinalCut"]()
+        frames = SimpleNamespace(shape=(72,))
+        rate = 32000
+        waveform = torch.zeros(1, 2, 3 * rate)
+        audio = {"waveform": waveform, "sample_rate": rate}
+        stamps = [[100, 280], [290, 480], [500, 1000], [1750, 1950]]
+
+        def evaluate(text="灯亮了嗯", clock=stamps, allow=True, fixed=0, **fields):
+            data = {"text": text, "timestamp": clock, **fields}
+            return node.evaluate("灯亮了", json.dumps(data), audio, frames, 24, 0.5, fixed,
+                                 detailed_reason=True, allow_isolated_filler_cut=allow)
+
+        self.assertFalse(node.INPUT_TYPES()["optional"]["allow_isolated_filler_cut"][1]["default"])
+        self.assertEqual(evaluate(), (True, 36, "verified isolated closing filler excluded"))
+        rejected = False, 0, "additional transcription after scripted ending"
+        self.assertEqual(evaluate(allow=False), rejected)
+        self.assertEqual(evaluate(fixed=72), rejected)
+        self.assertEqual(evaluate(text="灯亮了啊"), rejected)
+        self.assertEqual(evaluate(clock=stamps[:3] + [[1520, 1700]]), rejected)
+        self.assertEqual(evaluate(clock=stamps[:2] + [[500, 1950]], tokens=["灯", "亮", "了嗯"]), rejected)
+        self.assertEqual(evaluate(text="灯亮了", clock=stamps[:3]), (True, 36, "verified window fits"))
+        waveform[0, 1, round(1.47 * rate):round(1.53 * rate)] = 0.2
+        self.assertEqual(evaluate(), rejected)
+
+
 class TerminalSpeechPolicyTest(unittest.TestCase):
     def compile(
         self,

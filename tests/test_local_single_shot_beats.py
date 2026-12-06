@@ -72,12 +72,18 @@ class LocalSingleShotBeats(unittest.TestCase):
                      local_beat_onset_seconds=start)
                 for i, (text, start) in enumerate([("first", 1), ("second", 5.7)])]
         plan = json.dumps(dict(schema="rh-native-source-v1", mode="with_voice", shots=[shot], rows=rows))
-        for seconds, expected in [((2.68, 2.62), 200), ((4.05, 1.25), 168)]:
+        for seconds, expected, model_frames in [
+            ((2.68, 2.62), 201, 209),
+            ((4.05, 1.25), 168, 175),
+        ]:
             timeline = [dict(row, seconds=duration) for row, duration in zip(rows, seconds)]
             windows = build_clock_windows(json.dumps(timeline), plan)
             delivery = build_duration_plan(plan, json.dumps(windows))
+            segment, = delivery["segments"]
             self.assertEqual(delivery["output_frames"], expected)
-            self.assertAlmostEqual(delivery["segments"][0]["measured_seconds"], 5.30)
+            self.assertEqual(segment["model_frames"], model_frames)
+            self.assertAlmostEqual(segment["measured_seconds"], 5.30)
+            self.assertEqual(segment["text"], "firstsecond")
 
     def test_delivery_budget_respects_visual_span_and_voice_measurement(self):
         shot = {"authored_start": 0, "authored_end": 7, "local_beat_span_seconds": 7,

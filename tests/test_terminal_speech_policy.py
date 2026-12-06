@@ -135,6 +135,25 @@ class VerifiedFinalCutReasonTest(unittest.TestCase):
         audio["waveform"][0, 1, round(1.56 * rate)] = 0.04
         self.assertEqual(evaluate(), rejected)
 
+    def test_immediate_close_trial_cannot_deliver_without_exact_retained_speech(self):
+        import torch
+        rate = 24000
+        source = "<d>灯亮了</d>\nThe image ends on that same frame immediately."
+        raw = json.dumps({"text": "灯亮了嗯", "timestamp": [[100, 300], [310, 550], [600, 1240], [1600, 1830]]})
+        audio = {"waveform": torch.zeros(1, 2, 2 * rate), "sample_rate": rate}
+        proposer = NODE_CLASS_MAPPINGS["PPCProposeImmediateClose"]()
+        trial, frames, _ = proposer.propose("灯亮了", source, raw, audio, SimpleNamespace(shape=(48,)), 24, 0)
+        self.assertEqual((trial, frames), (True, 36))
+        self.assertFalse(proposer.propose("灯亮了", source, raw, audio, SimpleNamespace(shape=(48,)), 24, 48)[0])
+        review = NODE_CLASS_MAPPINGS["PPCReviewImmediateClose"]()
+        trial_audio = {"waveform": audio["waveform"][..., :round(frames / 24 * rate)], "sample_rate": rate}
+        kept = {"text": "灯亮了"}
+        inputs = (trial, frames, SimpleNamespace(shape=(frames,)), trial_audio, 24, "灯亮了", json.dumps(kept))
+        self.assertTrue(review.review(*inputs, "灯亮了。 ")[0])
+        self.assertFalse(review.review(*inputs, "灯亮")[0])
+        self.assertFalse(review.review(*inputs[:-1], raw, "灯亮了")[0])
+        self.assertFalse(review.review(*inputs[:2], SimpleNamespace(shape=(frames-1,)), *inputs[3:], "灯亮了")[0])
+
 
 class TerminalSpeechPolicyTest(unittest.TestCase):
     def compile(

@@ -27,9 +27,22 @@ _NEGATIVE_HOLD = re.compile(
     r"(?:停留|停顿|静默|保持|\bhold(?: for)?|\bpause(?: for)?)\s*[-−]\s*"
     r"\d+(?:\.\d+)?\s*(?:seconds?\b|s\b|秒)", re.I)
 
+_PROHIBITED_TIMED_HOLD = re.compile(
+    r"(?:(?:不要|不必|无需|不得|禁止)\s*(?:停留|停顿|静默|保持)\s*"
+    r"|\b(?:do not|don['’]t|never|no need to)\s+(?:hold|pause)\s+(?:for\s+|from\s+)?)"
+    r"\d+(?:\.\d+)?(?:\s*(?:to|and|[-–—到至])\s*\d+(?:\.\d+)?)?\s*(?:seconds?\b|s\b|秒)",
+    re.I,
+)
+
+
+def omit_prohibited_holds(text: str) -> str:
+    """Remove negated timing directives from the timing parser's view."""
+    return _PROHIBITED_TIMED_HOLD.sub("", text)
+
 
 def _holds(text: str, *, visual_only: bool = False) -> float:
     clean = re.sub(r"<d>.*?</d>", "", text, flags=re.S)
+    clean = omit_prohibited_holds(clean)
     total = 0.0
     for line in re.split(r"[\n。;；]", clean):
         assert not _NEGATIVE_HOLD.search(line), "invalid_silent_hold"

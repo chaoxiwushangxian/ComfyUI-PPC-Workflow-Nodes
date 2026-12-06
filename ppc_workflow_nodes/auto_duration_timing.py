@@ -6,7 +6,7 @@ import json
 import math
 import re
 
-from .pause_policy import _holds
+from .pause_policy import _holds, omit_prohibited_holds
 from .serialize import pack_error, pack_success
 
 
@@ -102,7 +102,8 @@ def build_timing_hints(plan_text: str, options_text: str):
             elif end_authored is None:
                 later = plan["shots"][index + 1].get("authored_start") if index + 1 < len(plan["shots"]) else total
                 end_authored = later if later and later > start else None
-            duration = end_authored - start if end_authored is not None else explicit(shot["body"])
+            timing_body = omit_prohibited_holds(shot["body"]) if strict_visual else shot["body"]
+            duration = end_authored - start if end_authored is not None else explicit(timing_body)
             rows = []
             for row in shot["parts"]:
                 action = row["action"]
@@ -135,7 +136,7 @@ def build_timing_hints(plan_text: str, options_text: str):
             if shot["visual_only"] and duration <= 0:
                 if require_silent_hold:
                     # Use the same quiet-hold syntax advertised by the first-error hint.
-                    duration = _holds(shot["body"], visual_only=True) if end_authored is None else duration
+                    duration = _holds(timing_body, visual_only=True) if end_authored is None else duration
                     if duration <= 0:
                         untimed_shots.append(str(index + 1))
                 else:

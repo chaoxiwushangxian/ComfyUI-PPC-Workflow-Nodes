@@ -1,6 +1,7 @@
 import json
 import unittest
 
+from ppc_workflow_nodes.auto_duration_timing import build_timing_hints
 from ppc_workflow_nodes.pause_policy import PPCPausePolicy
 
 
@@ -70,6 +71,35 @@ class FinalVisualWindowTest(unittest.TestCase):
         for text in ("不要停留 2 秒。", "<d>停留 2 秒。</d>"):
             result, _, failed = run_policy(text, "")
             self.assertTrue(failed, result)
+
+    def test_prohibited_hold_does_not_supply_the_visual_duration(self):
+        def automatic_visual_seconds(body):
+            plan = {
+                "mode": "without_voice", "source": body, "header": "", "tail": "",
+                "shots": [
+                    {"authored_start": 0, "authored_end": 1, "visual_only": False,
+                     "body": "", "tail": "", "parts": []},
+                    {"visual_only": True, "body": body, "tail": "", "parts": []},
+                ],
+            }
+            options = {"duration_mode": "自动时长", "require_authored_silent_hold": True}
+            hints = build_timing_hints(json.dumps(plan), json.dumps(options))
+            return hints["prompt_timing_hints"]["shots"][-1]["visual_seconds"]
+
+        for body in ("本镜无对白，不要停留 2 秒。", "Do not hold for 2 seconds.",
+                     "Never pause from 2 to 4 seconds."):
+            with self.subTest(body=body):
+                result, _, failed = run_policy(body)
+                self.assertTrue(failed, result)
+                self.assertEqual(result, "AssertionError: silent_hold_without_duration: shot=2")
+                with self.assertRaisesRegex(AssertionError, "silent_hold_without_duration: shot=2"):
+                    automatic_visual_seconds(body)
+
+        valid = "画面停留 3 秒；不要停顿 2 秒。"
+        result, _, failed = run_policy(valid)
+        self.assertFalse(failed, result)
+        self.assertEqual(json.loads(result)["shots"][-1]["hold_seconds"], 3)
+        self.assertEqual(automatic_visual_seconds(valid), 3)
 
     def test_explicit_end_and_hold_take_precedence_and_non_voice_is_unchanged(self):
         header = "summary:\nA 30-second video."

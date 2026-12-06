@@ -35,6 +35,26 @@ class LocalSingleShotBeats(unittest.TestCase):
         self.assertEqual(shot["parts"][0]["local_beat_onset_seconds"], 0)
         self.assertEqual(shot["body"], body)
 
+    def test_leading_unitless_beat_uses_the_full_sequence(self):
+        body = self.body.replace("Hold on the table.\n", "").replace(" seconds:", ":")
+        shot = self.project(body)
+        self.assertEqual((shot["authored_start"], shot["authored_end"]), (0, 2.5))
+        self.assertEqual(shot["local_beat_span_seconds"], 2.5)
+        self.assertEqual(shot["parts"][0]["local_beat_onset_seconds"], 0)
+        self.assertIn("<d>[Chinese]第一句</d>", shot["body"])
+        self.assertIn("Beat 2 — 1.0–2.5: Stop.", shot["tail"])
+        self.assertNotIn("local_beat_span_seconds", self.project(body, enabled=False))
+        self.assertNotIn("local_beat_span_seconds", self.project(body, count=2))
+        offset = body.replace("13.5", "133.5").replace("14.5", "134.5").replace("16.0", "136.0")
+        self.assertEqual(self.project(offset)["body"], shot["body"])
+
+    def test_explicit_shot_window_takes_priority_over_internal_beats(self):
+        body = self.body.replace("Hold on the table.", "13.5 to 18.5 seconds: Hold on the table.")
+        shot = self.project(body)
+        self.assertEqual((shot["authored_start"], shot["authored_end"]), (13.5, 18.5))
+        self.assertEqual(shot["body"], body)
+        self.assertNotIn("local_beat_span_seconds", shot)
+
     def test_skips_ambiguous_and_nonlocal_cases(self):
         for body in (self.body.replace("14.5–16", "14.7–16"),
                      self.body.replace("Beat 2", "Beat 3"),

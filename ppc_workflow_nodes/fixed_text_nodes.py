@@ -1081,7 +1081,7 @@ class PPCFixed500049:
     def run(self, input_text, input_json):
         return _fixed_500049(input_text, input_json)
 
-def _local_single_shot_beats(body):
+def _local_single_shot_beats(body, require_leading_beat=False):
     """Project continuous numbered action beats onto a standalone clip clock."""
     from decimal import Decimal
 
@@ -1089,9 +1089,12 @@ def _local_single_shot_beats(body):
     header = re.compile(
         r"^(?P<label>[ \t]*Beat[ \t]+(?P<index>\d+)[ \t]*[—–:-][ \t]*)"
         r"(?P<start>\d+(?:\.\d+)?)(?P<sep>[ \t]*[–—-][ \t]*)"
-        r"(?P<end>\d+(?:\.\d+)?)(?P<unit>[ \t]+seconds?[ \t]*:)", re.I | re.M)
+        r"(?P<end>\d+(?:\.\d+)?)(?P<unit>(?:[ \t]+seconds?)?[ \t]*:)", re.I | re.M)
     spans = list(header.finditer(body))
     if len(spans) < 2 or len(spans) != len(marker.findall(body)):
+        return None
+    if require_leading_beat and not re.fullmatch(
+            r"\s*(?:\[Shot[ \t]+\d+\]\s*)?", body[:spans[0].start()], re.I):
         return None
     for speech in re.finditer(r"<d>.*?</d>", body, re.I | re.S):
         if marker.search(speech.group()):
@@ -1170,14 +1173,14 @@ def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
             start=None;end=None
             if temporal(found,body):
                 start=clock(found[1]);end=clock(found[2])
-                assert 0<=start<end<=120, 'invalid_authored_clock'
             else:
                 found=re.match(r'^At\s+('+number+r')\s*(?:seconds?\b|s\b|秒)?',body,re.I)
                 found=[found[0],found[1],None,found.end()] if found else None
                 if temporal(found,body):start=clock(found[1])
-            if start is not None:assert 0<=start<=120, 'invalid_authored_clock'
-            if local_single_shot_beats and len(p['shots']) == 1 and start is None:
-                projected = _local_single_shot_beats(shot['body'])
+            if local_single_shot_beats and len(p['shots']) == 1:
+                # A leading unitless Beat is also understood by the legacy
+                # span parser. Prefer the complete sequence over that first beat.
+                projected = _local_single_shot_beats(shot['body'], require_leading_beat=start is not None)
                 if projected is not None:
                     project_headers, end, last_beat_start = projected
                     shot["local_beat_span_seconds"] = end
@@ -1191,6 +1194,10 @@ def _fixed_500050(input_text, input_json="", local_single_shot_beats=False):
                                 row['local_beat_onset_seconds'] = onset
                             row['action'] = project_headers(row['action'])
                     start = 0.0
+            if start is not None:
+                assert 0<=start<=120, 'invalid_authored_clock'
+                if end is not None:
+                    assert start<end<=120, 'invalid_authored_clock'
             shot['authored_start']=start;shot['authored_end']=end
         # These clips are generated separately, one authored shot per call. An edge
         # <scenetrans> belongs to the cross-shot protocol, never to spoken timing text.

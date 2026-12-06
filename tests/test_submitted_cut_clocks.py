@@ -107,6 +107,38 @@ Quiet room tone."""
                     self.assertEqual(second["original_slots"], [1])
                     self.assertEqual([first["keep_count"], second["keep_count"]], [240, 241])
 
+    def test_reference_like_dialogue_keeps_the_clock_and_physical_slots(self):
+        for ending, seconds, expected in (
+            ("20.000", 20, [(480, [1, 2], [1, 2, 0])]),
+            ("20.042", 20.042, [(240, [2], [2, 0, 0]), (241, [1], [1, 0, 0])]),
+        ):
+            source = f"""subject_definitions:
+<Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
+<Subject 2> (S2): The host from <Picture 2>. The voice timbre is from <Audio 2>.
+detailed_description:
+[Shot 1] From 00:00.000 to 00:10.000, show the host from <Picture 2>.
+<Subject 2> (S2) says: <d>[Chinese]请念 <Picture 1>、<Picture 9>、<Video 3>。</d>
+[Shot 2] From 00:10.000 to 00:{ending}, show the guest from <Picture 1>.
+<Subject 1> (S1) says: <d>[Chinese]好的。</d>
+overall_soundscape:
+Quiet room tone."""
+            native, env = compile_reference_speech(source, seconds, [8.9, 8.9])
+            for mode in ("自动时长", "自定义时长"):
+                with self.subTest(seconds=seconds, mode=mode):
+                    packed, active = PPCSubmittedTakePlan().apply(json.dumps(native), json.dumps(env),
+                        True, True, mode, True, True, group_reference_voices=True)
+                    self.assertTrue(active)
+                    takes = json.loads(packed)["segments"]
+                    self.assertEqual(len(takes), len(expected))
+                    self.assertIn("<d>[Chinese]请念 <Picture 1>、<Picture 9>、<Video 3>。</d>", takes[0]["prompt"])
+                    for take, (frames, pictures, audios) in zip(takes, expected):
+                        self.assertEqual((take["keep_count"], take["original_slots"]), (frames, pictures))
+                        ctx = json.dumps({"segment": take, "env": env})
+                        routed, _, failed = route_single_speaker(json.dumps({"prompt": take["prompt"]}), ctx)
+                        self.assertFalse(failed, routed)
+                        data = json.loads(routed)
+                        self.assertEqual([data[f"route_audio_slot_{i}"] for i in (1, 2, 3)], audios)
+
     def test_long_automatic_speech_regroups_only_within_native_budget(self):
         from yunlu_nodes.submitted_take_plan import stamp
 

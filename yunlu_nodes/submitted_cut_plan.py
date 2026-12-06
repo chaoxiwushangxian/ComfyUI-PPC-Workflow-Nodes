@@ -259,6 +259,7 @@ def native_speech_fits_clock(plan, bounds):
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                       group_reference_voices=False, protect_native_speech_clock=False, diagnostics=None):
     source=json.loads(env["parser_input"])["prompt"]
+    source_prose = DIALOGUE.sub("", source)
     if SAME.search(env["source"]): return None
     pictures=env["inventory"]["images"]
     has_reference_voices = bool(env["inventory"]["audios"])
@@ -272,8 +273,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
             or plan.get("mode") != ("with_voice" if has_reference_voices else "without_voice")
             or (has_reference_voices and not group_reference_voices)
             or env["inventory"]["videos"] or not pictures
-            or SAME.search(source) or (not has_reference_voices and AUDIO.search(source))
-            or re.search(r"<Video\s",source,re.I)):
+            or SAME.search(source) or (not has_reference_voices and AUDIO.search(source_prose))
+            or re.search(r"<Video\s",source_prose,re.I)):
         return None
     if not group_authored_inserts and BOUNDARY.search(source):
         return None
@@ -455,11 +456,11 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         protect_native_speech_clock and bool(units) and not has_reference_voices
         and native_speech_fits_clock(plan, bounds)
     )
-    if not all(bodies) or not set(map(int,PIC.findall(source)))<=set(pictures):
+    if not all(bodies) or not set(map(int, PIC.findall(source_prose))) <= set(pictures):
         return None
     for index,(body,s) in enumerate(zip(bodies,seg)):
         local_slots=s["original_slots"]
-        if not set(map(int,PIC.findall(body)))<=set(local_slots):
+        if not set(map(int, PIC.findall(DIALOGUE.sub("", body)))) <= set(local_slots):
             return None
         chunks = DIALOGUE.split(body)
         for pos in range(0, len(chunks), 2):
@@ -586,7 +587,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 chunks[index] = AUDIO.sub(local_audio, chunks[index])
             take_body = "".join(chunks)
         text=take_header+take_body
-        used=set(map(int,PIC.findall(text)))
+        used = set(map(int, PIC.findall(DIALOGUE.sub("", text))))
         slots=[x for x in pictures if x in used]
         if not slots: return None
         text="".join(piece if k%2 else PIC.sub(lambda m:f"<Picture {slots.index(int(m[1]))+1}>",piece)

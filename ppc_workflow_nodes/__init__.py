@@ -34,6 +34,7 @@ from .minimum_delivery import (
     PPCTerminalDeliveryFloorCheck,
     PPCTerminalMinimumDelivery,
 )
+from .opening_clause_projection import PPCOpeningClauseProjection
 from .parser import PPCStoryboardParser
 from .pause_policy import PPCPausePolicy
 from .storyboard_normalize import PPCStoryboardNormalize
@@ -43,6 +44,7 @@ from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS, FIXED_TEXT_DISPLAY
 from .tranche5 import TRANCHE5_CLASS_MAPPINGS, TRANCHE5_DISPLAY
 
 NODE_CLASS_MAPPINGS = {
+    "PPCOpeningClauseProjection": PPCOpeningClauseProjection,
     "PPCClosingReferenceSlot": PPCClosingReferenceSlot,
     "PPCReferenceCaptionBox": PPCReferenceCaptionBox,
     "PPCMediaMissing": PPCMediaMissing,

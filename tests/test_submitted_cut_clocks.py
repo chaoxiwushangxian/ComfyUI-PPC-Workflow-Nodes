@@ -799,6 +799,38 @@ Retain quiet room ambience.
                 else:
                     self.assertEqual(segments[1]["isolated_silent_reference_slot"], 1)
 
+    def test_consumed_silent_hold_requires_the_confirmed_frames_and_exact_scene(self):
+        hold = "本镜无对白，停留 2 秒。"
+        actions = [
+            "The host opens a box. <Subject 1> (S1) says: <d>[Chinese]先看。</d>",
+            hold + "\nUse <Picture 1>. No person is visible.",
+            "She points inside. <Subject 1> (S1) says: <d>[Chinese]继续。</d>",
+        ]
+        native, env = request(1, actions, 14, "Room.", "Hard cuts.")
+        segments = native["segments"]
+        for segment, start, keep, sample in zip(segments, (0, 144, 192), (144, 48, 144), (158, 56, 158)):
+            segment.update(output_start=start, keep_count=keep, model_frames=sample)
+        native.update(output_frames=336, actual_seconds=14)
+        native["duration_estimate"] = {"budget_sufficient": True, "windows": [
+            {"shot": s["shot"], "source_blocks": s["source_blocks"],
+             "rows": [{"source_block": b, "start": 0, "speech_seconds": 1} for b in s["source_blocks"]]}
+            for s in segments
+        ]}
+        silent = segments[1]
+        silent["authored_visual_delivery_frames"] = 48
+        silent["prompt"] = silent["prompt"].replace(hold, "Hold the described action without speech.", 1)
+        options = {"protect_native_speech_clock": True, "isolate_silent_shot_references": True}
+        result = authored_cut_plan(native, env, "自动时长", **options)
+        self.assertEqual([(s["authored_shot_indices"], s["keep_count"]) for s in result["segments"]],
+                         [([0], 144), ([1], 48), ([2], 144)])
+        self.assertEqual(result["segments"][1]["isolated_silent_reference_slot"], 1)
+
+        incorrect_frames = deepcopy(native)
+        incorrect_frames["segments"][1]["authored_visual_delivery_frames"] = 47
+        self.assertIsNone(authored_cut_plan(incorrect_frames, env, "自动时长", **options))
+        silent["prompt"] = silent["prompt"].replace("No person is visible.", "A person is visible.")
+        self.assertIsNone(authored_cut_plan(native, env, "自动时长", **options))
+
     def test_consumed_native_carry_marker_still_requires_exact_spoken_text(self):
         actions = [
             "The host opens a box. <Subject 1> (S1) says: <d>[Chinese]先看，<scenetrans></d>",

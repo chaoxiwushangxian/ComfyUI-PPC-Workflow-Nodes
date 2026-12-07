@@ -25,6 +25,11 @@ DIALOGUE = re.compile(r"(<d>.*?</d>)", re.I | re.S)
 SCENE_TRANSITION = r"<(?:scenetrans|\|scenetrans\|)>"
 CONTINUED_LINE = re.compile(r"<d>\s*(?:\[[^\]\n<>]+\]\s*)?" + SCENE_TRANSITION, re.I)
 CONTINUING_LINE = re.compile(SCENE_TRANSITION + r"\s*</d>\Z", re.I)
+AUTHORED_SILENT_HOLD = re.compile(
+    r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
+    r"[ \t]*(\d+(?:\.\d+)?)[ \t]*秒(?:[。.]|(?=[ \t]*\r?$))", re.M,
+)
+CONFIRMED_SILENT_HOLD_ACTION = "Hold the described action without speech."
 
 def frames(seconds):
     return int((Decimal(str(seconds))*24).to_integral_value(rounding=ROUND_HALF_UP))
@@ -484,6 +489,15 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         if " ".join(native_body.split()) not in compiled:
             if not exact_native_speech:
                 return None
+            hold = AUTHORED_SILENT_HOLD.match(native_body)
+            if (hold and s.get("visual_only") is True and s.get("source_blocks") == []
+                    and not s.get("speaker_units") and not s.get("text") and not DIALOGUE.search(native_body)
+                    and s.get("authored_visual_delivery_frames") == bounds[index + 1] - bounds[index]
+                    and frames(hold[1]) == bounds[index + 1] - bounds[index]):
+                remaining = native_body[hold.end():]
+                projected_hold = CONFIRMED_SILENT_HOLD_ACTION + remaining
+                if remaining.strip() and " ".join(projected_hold.split()) in compiled:
+                    continue
             # The native speech compiler consumes edge carry markers. The cut
             # planner already used them above to keep the utterance together.
             def native_line(match):
@@ -576,17 +590,14 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 if heading and heading.groups() == ranges[i].groups():
                     action = action[heading.end():]
             if seg[i].get("visual_only") and not DIALOGUE.search(action):
-                hold = re.match(
-                    r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
-                    r"[ \t]*(\d+(?:\.\d+)?)[ \t]*秒(?:[。.]|(?=[ \t]*\r?$))", action, re.M,
-                )
+                hold = AUTHORED_SILENT_HOLD.match(action)
                 if hold:
                     # Reference-voice plans record the hold in seconds before padding the model grid.
                     confirmed = seg[i].get("authored_visual_delivery_frames") or (
                         has_reference_voices and seg[i].get("measured_seconds") == float(hold[1])
                     )
                     if confirmed:
-                        action = "Hold the described action without speech." + action[hold.end():]
+                        action = CONFIRMED_SILENT_HOLD_ACTION + action[hold.end():]
             body="".join(piece if k%2 else CLOCK.sub(local,piece)
                          for k,piece in enumerate(DIALOGUE.split(action)))
             lines.append(f"[Shot {i-begin+1}] At {stamp(bounds[i]-start)},\n{body}")

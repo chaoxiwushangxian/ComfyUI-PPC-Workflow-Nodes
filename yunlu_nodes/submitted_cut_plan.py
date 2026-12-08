@@ -38,7 +38,7 @@ def cue_frame(minute,second):
     return frames(Decimal(minute)*60+Decimal(second))
 
 def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, explain_conflicts=False,
-                   maximum=480, minimum=240):
+                   maximum=480, minimum=240, tail_minimum=None):
     """Find eligible cuts, or the route with the fewest conflicts for a diagnostic."""
     last=len(bounds)-1
     @lru_cache(None)
@@ -49,7 +49,8 @@ def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, expla
             count=bounds[j]-bounds[i]
             if count>maximum: break
             needs_edit = j in blocked_boundaries
-            if (needs_edit and not explain_conflicts) or (bounds[-1]>maximum and count<minimum): continue
+            required = tail_minimum if j == last and tail_minimum is not None else minimum
+            if (needs_edit and not explain_conflicts) or (bounds[-1]>maximum and count<required): continue
             tail=best(j, minimum)
             if tail:
                 candidates.append((tail[0]+needs_edit,tail[1]+1,tail[2]+(count-maximum*85//100)**2,(j,)+tail[3]))

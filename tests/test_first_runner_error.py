@@ -65,7 +65,7 @@ class FirstRunnerErrorTest(unittest.TestCase):
         required = node.INPUT_TYPES()["required"]
         self.assertEqual(tuple(required), ("result_text", "has_error", "source_node"))
         self.assertEqual(required["source_node"], (list(STAGES),))
-        self.assertEqual(len(STAGES), 18)
+        self.assertEqual(len(STAGES), 23)
         self.assertIn("720003", STAGES)
         self.assertIn("414013", STAGES)
         self.assertIn("7801602", STAGES)

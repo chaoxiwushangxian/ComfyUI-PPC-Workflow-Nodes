@@ -13,6 +13,7 @@ from .submitted_cut_plan import frames, natural_blocks
 
 MAX_MODEL_FRAMES = 719
 MIN_TAKE_FRAMES = 96
+PREFERRED_MIN_TAKE_FRAMES = 480
 _NORMALIZED_SHOT = re.compile(
     r"(?im)^\[Shot[ \t]+(\d+)\][ \t]+From[ \t]+(\d+(?:\.\d+)?)[ \t]+to[ \t]+"
     r"(\d+(?:\.\d+)?)[ \t]+seconds,[ \t]*\r?$"
@@ -157,7 +158,10 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
     blocked = {index for index, shot in enumerate(shots[:-1], 1) if shot["continues"]}
     ends = (len(shots),)
     if requires_split:
-        ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES, minimum=MIN_TAKE_FRAMES)
+        ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES, minimum=PREFERRED_MIN_TAKE_FRAMES)
+        if not ends:
+            ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES,
+                                  minimum=PREFERRED_MIN_TAKE_FRAMES, tail_minimum=MIN_TAKE_FRAMES)
     if not ends:
         return None
     segments = []

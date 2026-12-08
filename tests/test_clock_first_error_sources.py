@@ -1,0 +1,24 @@
+import json
+import unittest
+
+from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
+from ppc_workflow_nodes.fixed_text_nodes import PPCFixed400289
+
+
+class ClockFirstErrorSourcesTest(unittest.TestCase):
+    def test_measured_clock_rejects_unusable_duration_before_json_parse(self):
+        state = {"queue": [{"text": "原台词"}]}
+        result, _, has_error = PPCFixed400289().run(
+            "0\n" + json.dumps(state), json.dumps({"text": "原台词"}))
+        self.assertTrue(has_error)
+        with self.assertRaisesRegex(ValueError, r"node=400289 type=AssertionError invalid_measured_clock"):
+            PPCRequireRunnerSuccess().run(result, has_error, "400289")
+
+    def test_successful_json_is_returned_byte_for_byte(self):
+        source = '{ "text": "原台词", "speaker": 2 }'
+        for stage in ("400275", "400457", "400501", "400478", "400289"):
+            self.assertEqual(PPCRequireRunnerSuccess().run(source, False, stage), (source,))
+
+    def test_safe_error_does_not_echo_turn_content(self):
+        with self.assertRaisesRegex(ValueError, r"node=400478 type=ValueError$"):
+            PPCRequireRunnerSuccess().run("ValueError: private voice data", True, "400478")

@@ -87,6 +87,23 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
         self.assertIn("exact elapsed times in seconds: 10.000.", first["prompt"])
         self.assertIn("exact elapsed times in seconds: 9.000.", second["prompt"])
 
+    def test_explicit_speech_cue_preserves_action_order_inside_the_camera_window(self):
+        _, _, native, envelope = compile_case((5, 8, 7))
+        marker = '台词旁白（摊主，画外同期对白）："台词2。"'
+        for cue in ("她开口说明，", "她暂不许开口说明，"):
+            with self.subTest(cue=cue):
+                source = envelope["raw"].replace(marker, f"人物动作：拉开活结。{cue}再把桂花倒进碟里。\n{marker}")
+                result = plan_text_only_authored_takes(native, {**envelope, "raw": source}, "自定义时长")
+                [take] = result["segments"]
+                prompt = take["prompt"]
+                spoken = "<d>[Chinese]台词2。</d>"
+                self.assertEqual(prompt.count(spoken), 1)
+                self.assertLess(prompt.index("拉开活结"), prompt.index(spoken))
+                if cue == "她开口说明，":
+                    self.assertLess(prompt.index(spoken), prompt.index("再把桂花倒进碟里"))
+                else:
+                    self.assertLess(prompt.index("再把桂花倒进碟里"), prompt.index(spoken))
+
     def test_post_line_silence_is_scoped_to_shots_without_authored_carryover(self):
         result, _, _, _ = compile_case((5, 8, 7), extra="\u53f0\u8bcd\u5ef6\u7eed\u5230\u4e0b\u4e00\u955c\u3002")
         prompt = result["segments"][0]["prompt"]

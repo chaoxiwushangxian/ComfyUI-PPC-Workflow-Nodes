@@ -25,6 +25,11 @@ _DIALOGUE = re.compile(
 )
 _DIALOGUE_FIELD = re.compile(r"^(?:台词旁白|台词|对白|旁白)[（(：:]")
 _SILENT_FIELD = re.compile(r"^(?:台词旁白|台词|对白|旁白)\s*[：:]\s*(?:无|无台词|无对白|无旁白)[。.]?$")
+_ACTION_FIELD = re.compile(r"^(?:人物动作|动作)[：:]")
+_SPEAK_CUE = re.compile(
+    r"(?:[：:。；，,;])\s*(?:她|他)?(?:这时|此时|随后|接着|再|才|随即)?"
+    r"开口(?:说明|解释|回答|询问|回应|说话)?[，,。.]"
+)
 _OFFSCREEN = re.compile(r"画外|旁白|不入镜")
 _ONSCREEN = re.compile(r"画内|同期对白")
 _CARRY = re.compile(r"跨镜(?:对白|继续说)|这句话(?:跨镜|未说完)|(?:台词|对白)延续到下一镜|同一连续镜头|一镜到底")
@@ -48,6 +53,26 @@ def _clock(frame):
 def _sampler_frames(delivery_frames):
     # H3 accepts 5 + 17k frames. Keep the exact delivery length after the crop.
     return 5 + 17 * max(0, (delivery_frames - 5 + 16) // 17)
+
+
+def _order_spoken_action(entries, turns):
+    # Keep a single marked line at the writer's explicit point in the action.
+    if len(turns) != 1:
+        return entries
+    cues = [(index, match) for index, entry in enumerate(entries) if _ACTION_FIELD.match(entry)
+            for match in _SPEAK_CUE.finditer(entry)]
+    if len(cues) != 1:
+        return entries
+    index, cue = cues[0]
+    before, after = entries[index][:cue.end()], entries[index][cue.end():].strip()
+    if not after:
+        return entries
+    line_index = next(i for i, entry in enumerate(entries) if entry.startswith("<Subject ") and "<d>" in entry)
+    if index >= line_index:
+        return entries
+    label = _ACTION_FIELD.match(before)[0]
+    return (entries[:index] + [before, entries[line_index], label + after]
+            + entries[index + 1:line_index] + entries[line_index + 1:])
 
 
 def _parse(source):
@@ -105,6 +130,7 @@ def _parse(source):
                     continuity = line.split("：", 1)[1].strip()
         if not body or (explicitly_silent and turns):
             return None
+        entries = _order_spoken_action(entries, turns)
         shots.append({"number": index + 1, "start": frames(start), "end": frames(finish),
                       "source": body, "body": "\n".join(entries), "turns": turns,
                       "continuity": continuity, "continues": bool(_CARRY.search(body)),

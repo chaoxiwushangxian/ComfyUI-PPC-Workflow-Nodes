@@ -112,7 +112,11 @@ def _prompt(selected, cast, header, postscript, previous_state):
     for position, shot in enumerate(selected, 1):
         left = _clock(shot["start"] - start)
         right = _clock(shot["end"] - start)
-        detail.append(f"[Shot {position}] From {left} to {right} seconds,\n{shot['body']}")
+        body = shot["body"]
+        if shot["turns"] and not shot["continues"]:
+            body += ("\nPlay each marked line once in this shot. Once its last marked line is spoken, "
+                     "leave the remaining action and the transition free of dialogue until the next marked line.")
+        detail.append(f"[Shot {position}] From {left} to {right} seconds,\n{body}")
     if postscript:
         detail.append(postscript)
     natural_audio = "\n".join(

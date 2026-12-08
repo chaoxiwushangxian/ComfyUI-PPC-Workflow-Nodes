@@ -70,6 +70,14 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
         self.assertIn("exact elapsed times in seconds: 10.000.", first["prompt"])
         self.assertIn("exact elapsed times in seconds: 9.000.", second["prompt"])
 
+    def test_post_line_silence_is_scoped_to_shots_without_authored_carryover(self):
+        result, _, _, _ = compile_case((5, 8, 7), extra="\u53f0\u8bcd\u5ef6\u7eed\u5230\u4e0b\u4e00\u955c\u3002")
+        prompt = result["segments"][0]["prompt"]
+        first, later = prompt.partition("[Shot 2]")[::2]
+        self.assertNotIn("leave the remaining action", first)
+        self.assertEqual(later.count("leave the remaining action"), 2)
+        self.assertEqual(prompt.count("<d>"), 3)
+
     def test_long_uses_authored_cuts_and_keeps_only_assigned_turns(self):
         for lengths in ((10, 10, 10), (12, 10, 8.042), (10, 10, 10, 10)):
             with self.subTest(lengths=lengths):

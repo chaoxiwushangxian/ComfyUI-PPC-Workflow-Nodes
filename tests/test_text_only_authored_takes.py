@@ -139,6 +139,17 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(plan["output_frames"], sum(expected))
                 self.assertTrue(all(segment["model_frames"] <= 719 for segment in plan["segments"]))
 
+    def test_unsplittable_frame_budget_keeps_the_native_plan_with_a_diagnostic(self):
+        for lengths, frames in (((30,), 720), ((30.042,), 721), ((31, 9), 960)):
+            with self.subTest(lengths=lengths):
+                result, active, native, _ = compile_case(lengths)
+                self.assertFalse(active)
+                diagnostic = result.pop("submitted_cut_diagnostic")
+                self.assertEqual(result, native)
+                self.assertEqual(diagnostic["reason"], "no_safe_duration_cut")
+                self.assertEqual(diagnostic["authored_frames"], frames)
+                self.assertEqual(diagnostic["max_sample_frames"], 719)
+
     def test_silent_segment_does_not_request_spoken_lines(self):
         _, _, native, envelope = compile_case((10, 10, 10, 10))
         source = envelope["raw"].splitlines()

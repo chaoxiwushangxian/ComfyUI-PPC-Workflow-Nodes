@@ -188,7 +188,7 @@ def _prompt(selected, cast, header, postscript, previous_state):
             + "\n\nnon_diegetic_music:\n" + music)
 
 
-def plan_text_only_authored_takes(plan, envelope, duration_mode):
+def plan_text_only_authored_takes(plan, envelope, duration_mode, *, diagnostics=None):
     """Return a candidate only for a precise, reference-free, authored custom timeline."""
     inventory = envelope.get("inventory") or {}
     if (duration_mode != "自定义时长" or plan.get("schema") != "rh-native-plan-v1"
@@ -212,6 +212,12 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
     blocked = {index for index, shot in enumerate(shots[:-1], 1) if shot["continues"] or shot["action_carries"]}
     ends = full_authored_budget_blocks(bounds, blocked)
     if not ends:
+        if diagnostics is not None:
+            diagnostics.update(
+                reason="no_safe_duration_cut", fps=24, authored_frames=bounds[-1],
+                max_sample_frames=MAX_AUTHORED_SAMPLE_FRAMES, cut_frames=bounds[1:-1],
+                message="原稿超过已验证的单段采样帧数，现有镜头时码无法在动作或整句对白结束后安全分段。",
+            )
         return None
     segments = []
     first = 0

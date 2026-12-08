@@ -241,15 +241,18 @@ class PPCSubmittedTakePlan:
                 )
                 if short_custom:
                     request["selected_seconds"] = unclamped_custom_seconds
+                diagnostics = {}
                 if plan_text_only_authored_30:
                     from .text_only_authored_takes import plan_text_only_authored_takes
-                    text_only = plan_text_only_authored_takes(plan, request, duration_mode)
+                    text_only = plan_text_only_authored_takes(plan, request, duration_mode, diagnostics=diagnostics)
                     if text_only is not None:
                         return json.dumps(text_only, ensure_ascii=False), True
                     if not group_authored_cuts or duration_mode != "自定义时长":
+                        if diagnostics:
+                            plan["submitted_cut_diagnostic"] = diagnostics
+                            return json.dumps(plan, ensure_ascii=False), False
                         return native_plan, False
                 candidate = None if plan_text_only_authored_30 else grouped_plan(plan,request,duration_mode)
-                diagnostics = {}
                 if candidate is None and group_authored_cuts:
                     from .submitted_cut_plan import authored_cut_plan
                     candidate=authored_cut_plan(

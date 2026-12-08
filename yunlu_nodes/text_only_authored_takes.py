@@ -108,7 +108,9 @@ def _prompt(selected, cast, header, postscript, previous_state):
     character_labels = "\n".join(f"<Subject {number}> (S{number}): {actor}" for actor, number in cast.items())
     detail = []
     if previous_state:
-        detail.append(f"At the opening, carry forward this authored state: {previous_state}")
+        detail.append(f"At the opening, carry forward this authored state: {previous_state} "
+                      "These are the results of actions already completed. Start in the new shot's "
+                      "framing with that state in place. Do not replay earlier actions or lines.")
     for position, shot in enumerate(selected, 1):
         left = _clock(shot["start"] - start)
         right = _clock(shot["end"] - start)

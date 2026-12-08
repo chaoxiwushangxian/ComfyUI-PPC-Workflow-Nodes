@@ -87,6 +87,8 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(sum(take["keep_count"] for take in result["segments"]), result["output_frames"])
                 self.assertTrue(all(take["model_frames"] <= 719 for take in result["segments"]))
                 self.assertIn("carry forward this authored state", result["segments"][1]["prompt"])
+                self.assertIn("Do not replay earlier actions or lines.", result["segments"][1]["prompt"])
+                self.assertNotIn("Do not replay earlier actions", result["segments"][0]["prompt"])
                 for index in range(1, len(lengths) + 1):
                     marker = f"<d>[Chinese]台词{index}。</d>"
                     self.assertEqual(sum(take["prompt"].count(marker) for take in result["segments"]), 1)

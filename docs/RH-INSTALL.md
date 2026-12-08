@@ -43,3 +43,17 @@ These are third-party or host-pack nodes. This package does not invent their sch
 - A file-mode character pack that passes the v4 latent checks, then one joint person+product encode.
 - The third-party nodes listed above.
 - Dotted loop ids inside those third-party nodes. This package normalizes `UNIQUE_ID` only on its own entries. It does not patch `builtins.int`.
+
+## Single-scene narration on RunningHub Standard
+
+The private single-scene application uses PPCSingleSceneAudioPlan, PPCSingleSceneSegment,
+PPCSingleSceneFragment, PPCSingleScenePacketMux, PPCSingleSceneVoiceRoute and
+PPCSingleSceneQuality. Importing the package does not start a video task.
+Verify these six classes and their input schema on the domestic enterprise
+exclusive Standard worker. Install the optional `single-scene-mux` extra for
+the PyAV packet mux. Keep the host Torch and NumPy versions.
+
+The app passes `max_video_seconds=90` and `max_segment_seconds=30` explicitly.
+Callers of the earlier planner can still omit both. The workflow must preserve
+one continuous narration at 24 kHz, and return one 24 fps MP4. Verify both
+the preset and reference-voice branches through the actual application entry.

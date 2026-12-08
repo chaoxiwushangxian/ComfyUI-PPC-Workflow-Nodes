@@ -16,6 +16,10 @@ Install this repository as one folder under ComfyUI/custom_nodes and restart Com
 
 The existing ComfyUI class IDs and display names are preserved. RunningHub must install and register the relevant classes in the target runtime before a workflow can use them.
 
+## Standalone dependencies
+
+The [MiniMax H3 Head-Group QKV package](docs/h3-head-group-qkv.md) is mirrored here at a fixed upstream revision for RunningHub deployment. Install its package folder separately when a workflow uses `MiniMaxH3HeadGroupQKV`.
+
 ## PPC Workflow Nodes
 
 **PRE_RH_VALIDATION / PARTIAL / NOT DEPLOYABLE.** 211 classes replace 224 executor instances in the private 539-node workflow. No GPU inference has been run. RunningHub has not accepted this package. Importing these nodes is not a finished film render and is not RunningHub usability.

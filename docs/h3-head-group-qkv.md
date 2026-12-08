@@ -1,0 +1,7 @@
+# MiniMax H3 Head-Group QKV
+
+The Wenxi native full-take H3 workflow uses the `MiniMaxH3HeadGroupQKV` node to split Q/K/V projection by attention-head groups. The [standalone package](../third_party/ComfyUI-H3-HeadGroupQKV/) mirrors [Bartimaeous777/ComfyUI-H3-HeadGroupQKV at 3f80e0dffc0db79eb07367bc8469606f831411b0](https://github.com/Bartimaeous777/ComfyUI-H3-HeadGroupQKV/tree/3f80e0dffc0db79eb07367bc8469606f831411b0) and retains its [GPLv3 license](../third_party/ComfyUI-H3-HeadGroupQKV/LICENSE).
+
+For RunningHub EXCLUSIVE Standard, take the package directory from the chosen revision of this repository and place it directly under the worker's `ComfyUI/custom_nodes` directory. Use one copy of the package per worker. The main Yunlu node package and the standalone dependency have separate entry points. The standalone package uses the worker's ComfyUI, PyTorch, and, for supported quantized weights, Comfy Kitchen. See the [upstream package instructions](../third_party/ComfyUI-H3-HeadGroupQKV/README.md) for host requirements and fallback behavior.
+
+After restarting the worker, verify that its node catalog exposes `MiniMaxH3HeadGroupQKV` with a `MODEL` output. For the Wenxi 20-second native test, check the worker logs for the grouped projection path on the target model, then confirm complete audio and video output. Catalog visibility and a successful import do not establish GPU behavior, runtime, or production readiness.

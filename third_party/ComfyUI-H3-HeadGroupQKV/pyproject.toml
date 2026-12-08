@@ -1,0 +1,14 @@
+[project]
+name = "comfyui-h3-headgroupqkv"
+description = "Low-VRAM MiniMax H3 blocks for ComfyUI: q|k|v per head group, recomputed attention input, chunked out_proj, feed-forward and output layer. Same math as stock."
+version = "1.0.0"
+license = { file = "LICENSE" }
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/Bartimaeous777/ComfyUI-H3-HeadGroupQKV"
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "MiniMax H3 Head-Group QKV (Low VRAM)"
+Icon = ""

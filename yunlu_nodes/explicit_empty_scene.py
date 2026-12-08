@@ -1,6 +1,6 @@
 """Honor an explicit empty-scene shot with its own declared visual reference list."""
 import json,re
-from .shot_reference_scene_route import has_grouped_shots
+from .shot_group_metadata import has_grouped_shots
 SHOTS=re.compile(r"(?im)^\s*\[Shot\s+(\d+)\][^\n]*$")
 BIND=re.compile(r"(?im)^[ \t*]*(?:参考图绑定|本镜参考图|visual references|shot references)[* \t]*[:：]([^\n]+)")
 PIC=re.compile(r"<Picture\s+(\d+)>|(?:参考图|图片|图)\s*(\d+)",re.I)

@@ -2,6 +2,8 @@
 import json
 import re
 
+from .shot_group_metadata import has_grouped_shots
+
 PIC = re.compile(r"<Picture\s*([1-9])>|(?:参考图|图片|图)\s*([1-9])(?!\d)", re.I)
 TAG = re.compile(r"<Picture\s*([1-9])>", re.I)
 SHOT = re.compile(r"(?im)^[ \t]*\[Shot[ \t]+(\d+)\](?:[ \t]+At[ \t]+\d+:[0-5]\d(?:\.\d+)?[ \t]*[,，])?[ \t]*")
@@ -21,10 +23,6 @@ def sections(text):
     return text[:marks[0].start()],[(int(m[1]),text[m.end():marks[i+1].start() if i+1<len(marks) else None]) for i,m in enumerate(marks)]
 def clauses(text):
     return re.split(r"[\n。；;]|(?<=[.!?])\s+",text)
-
-def has_grouped_shots(meta):
-    indices = meta.get("authored_shot_indices")
-    return isinstance(indices, list) and len(indices) > 1
 
 SCENE_CATALOG = re.compile(r"^(?:\s*\**)(?:场景设定|场景清单|scene settings|location list)\**\s*[:：]",re.I)
 def scope_scene_catalog(text, mapping):

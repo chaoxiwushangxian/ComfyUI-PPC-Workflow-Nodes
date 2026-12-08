@@ -1,5 +1,11 @@
+import importlib.util
 import json
+import sys
+import types
 import unittest
+from unittest.mock import patch
+
+from yunlu_nodes import shot_reference_scene_route, shot_scene_conditions
 from yunlu_nodes.explicit_empty_scene import scope as scope_empty_scene
 from yunlu_nodes.authored_still_presentation import PPCAuthoredStillPresentation
 from yunlu_nodes.shot_reference_scene_route import PPCShotReferenceSceneRoute, route
@@ -54,6 +60,20 @@ class SceneContract(unittest.TestCase):
         self.assertTrue(actual["compose_scene_1"])
         self.assertIn("<d>[Chinese]你好。</d>",actual["prompt"])
         self.assertEqual(actual["route_audio_slot_1"],2)
+
+    def test_scene_conditions_load_with_a_router_without_grouping_helper(self):
+        old_router = types.ModuleType(shot_reference_scene_route.__name__)
+        old_router.__dict__.update(shot_reference_scene_route.__dict__)
+        del old_router.has_grouped_shots
+        spec = importlib.util.spec_from_file_location(
+            "yunlu_nodes._older_router_scene_contract", shot_scene_conditions.__file__
+        )
+        contract_module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {old_router.__name__: old_router}):
+            spec.loader.exec_module(contract_module)
+            plan, source, meta, flags = self.inputs(0, [1, 2])
+            actual = json.loads(contract_module.contract(route(plan, source, meta, flags), source, meta, flags))
+        self.assertEqual(actual["scene_condition_slot"], 2)
 
     def test_scene_override(self):
         self.assertEqual(self.evaluate(*self.inputs(1,[1,3]))["scene_condition_slot"],3)

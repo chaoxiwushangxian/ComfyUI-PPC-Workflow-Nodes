@@ -80,7 +80,8 @@ def scope_group(plan_text, source_shots, meta):
 
 
 def scope_texture_labels(plan_text, source, metadata):
-    from .shot_reference_scene_route import clauses, has_grouped_shots, ids, sections
+    from .shot_group_metadata import has_grouped_shots
+    from .shot_reference_scene_route import clauses, ids, sections
 
     meta = json.loads(metadata)
     if any(meta.get(k) for k in ("first_frame_enabled", "last_frame_enabled",

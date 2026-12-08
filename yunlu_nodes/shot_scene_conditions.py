@@ -2,7 +2,8 @@
 import json
 import re
 from copy import deepcopy
-from .shot_reference_scene_route import clauses, has_grouped_shots, ids, PIC, SCENE, SHARED, NO_SCENE, NEG
+from .shot_group_metadata import has_grouped_shots
+from .shot_reference_scene_route import clauses, ids, PIC, SCENE, SHARED, NO_SCENE, NEG
 from .shot_cast_scope import authored_sections as sections,cast_scope
 from .explicit_empty_scene import EMPTY, OFF, NEGATED_EMPTY
 

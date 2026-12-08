@@ -91,6 +91,17 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                     marker = f"<d>[Chinese]台词{index}。</d>"
                     self.assertEqual(sum(take["prompt"].count(marker) for take in result["segments"]), 1)
 
+    def test_safe_shorter_groups_preserve_exact_thirty_second_boundary(self):
+        for lengths, expected in (((15, 15), [360, 360]),
+                                  ((15, 15.042), [360, 361]),
+                                  ((18, 18), [432, 432])):
+            with self.subTest(lengths=lengths):
+                plan, active, _, _ = compile_case(lengths)
+                self.assertTrue(active)
+                self.assertEqual([segment["keep_count"] for segment in plan["segments"]], expected)
+                self.assertEqual(plan["output_frames"], sum(expected))
+                self.assertTrue(all(segment["model_frames"] <= 719 for segment in plan["segments"]))
+
     def test_normalized_official_envelope_retains_named_dialogue(self):
         _, _, native, env = compile_case((5, 8, 7))
         source = env["raw"]

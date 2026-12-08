@@ -172,6 +172,10 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
         if not ends:
             ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES,
                                   minimum=PREFERRED_MIN_TAKE_FRAMES, tail_minimum=MIN_TAKE_FRAMES)
+        if not ends:
+            # An exact authored cut can be shorter than the preferred range,
+            # especially at the 30-second limit where the next H3 grid is too large.
+            ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES, minimum=MIN_TAKE_FRAMES)
     if not ends:
         return None
     segments = []

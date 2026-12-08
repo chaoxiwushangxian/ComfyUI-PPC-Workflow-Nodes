@@ -316,6 +316,8 @@ def _on_camera_cue(action, has_previous_line):
 
 def build_clip_timing(segment_text: str, plan_text: str, *, preserve_on_camera_order: bool = False):
     segment = json.loads(segment_text)
+    if segment.get("text_only_authored_take") is True and segment.get("raw_passthrough") is True:
+        return segment
     plan = json.loads(plan_text)
     grouped = _owns_local_shot_clock(segment)
     if "timing_projection_pending" in segment:

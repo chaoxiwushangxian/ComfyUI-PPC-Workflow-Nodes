@@ -2,7 +2,7 @@ import json
 import unittest
 
 from ppc_workflow_nodes.adapter import build_adapter_result
-from ppc_workflow_nodes.auto_duration_text import build_duration_projection
+from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
 from ppc_workflow_nodes.fixed_text_nodes import PPCFixed762001, _fixed_414013
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
@@ -51,6 +51,7 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 planned = json.dumps({"mode": "without_voice",
                                       "duration_estimate": {"budget_sufficient": True}})
                 self.assertEqual(build_duration_projection(encoded, planned), take)
+                self.assertEqual(build_clip_timing(encoded, planned, preserve_on_camera_order=True), take)
                 text, _, error = PPCFixed762001().run(encoded, "{}")
                 self.assertFalse(error)
                 delivery = json.loads(text)

@@ -4,6 +4,7 @@ from copy import deepcopy
 import torch
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.audio_route import GROUPED_VOICE_CUE, route_single_speaker
+from ppc_workflow_nodes.auto_duration_plan import build_without_voice_plan
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
 from ppc_workflow_nodes.fixed_text_nodes import (
     _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500050, _fixed_500116,
@@ -36,6 +37,30 @@ def compile_reference_speech(source, seconds, line_seconds, audio_flags="false,f
 
 
 class CutClock(unittest.TestCase):
+    def test_shared_full_budget_keeps_picture_slots_and_exact_authored_cuts(self):
+        for clocks, expected in (((0, 7, 15, 26), [624]), ((0, 9, 20, 29, 44), [480, 576])):
+            with self.subTest(clocks=clocks):
+                actions = [
+                    f"From 00:{left:06.3f} to 00:{right:06.3f}, Show the table from angle {index}."
+                    for index, (left, right) in enumerate(zip(clocks, clocks[1:]), 1)
+                ]
+                native, env = request(1, actions, clocks[-1], "Indoor room.", direction="Hard cuts.",
+                                      planner=build_without_voice_plan)
+                payload, active = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(env), enabled=True, group_authored_cuts=True,
+                    duration_mode="自定义时长", emit_authored_windows=True, plan_text_only_authored_30=True)
+                self.assertTrue(active)
+                result = json.loads(payload)
+                self.assertEqual([segment["delivered_frames"] for segment in result["segments"]], expected)
+                for segment in result["segments"]:
+                    self.assertEqual(segment["original_slots"], [1])
+                    self.assertEqual(segment["slot_1"], 1)
+                    self.assertLessEqual(segment["model_frames"], 719)
+                    self.assertEqual(
+                        segment["local_cut_frames"],
+                        [24 * clocks[index] - segment["output_start"] for index in segment["authored_shot_indices"]],
+                    )
+
     def test_reference_voice_silent_tail_uses_measured_hold(self):
         source = """subject_definitions:
 <Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.
@@ -460,6 +485,28 @@ detailed_description:
 overall_soundscape:
 Retain quiet room ambience.
 """
+        longer_source = source.replace("00:06.000", "00:09.000").replace(
+            "00:12.000", "00:20.000").replace("00:18.000", "00:29.000")
+        for script, seconds, expected in ((source, 26, [[1, 2]]), (longer_source, 44, [[2], [1]])):
+            with self.subTest(seconds=seconds):
+                authored, envelope = compile_reference_speech(script, seconds, (4, 4, 4, 4))
+                packed, active = PPCSubmittedTakePlan().apply(
+                    json.dumps(authored), json.dumps(envelope), enabled=True, group_authored_cuts=True,
+                    duration_mode="自定义时长", emit_authored_windows=True, preserve_spoken_output=True,
+                    group_reference_voices=True, plan_text_only_authored_30=True)
+                self.assertTrue(active)
+                takes = json.loads(packed)["segments"]
+                self.assertEqual([take["delivered_frames"] for take in takes],
+                                 [624] if seconds == 26 else [480, 576])
+                self.assertEqual([take["confirmed_group_voice_slots"] for take in takes], expected)
+                self.assertEqual([unit for take in takes for unit in take["speaker_units"]],
+                                 [unit for shot in authored["segments"] for unit in shot["speaker_units"]])
+                for take, slots in zip(takes, expected):
+                    routed, _, error = route_single_speaker(
+                        json.dumps({"prompt": take["prompt"]}), json.dumps({"segment": take, "env": envelope}))
+                    self.assertFalse(error, routed)
+                    self.assertEqual([json.loads(routed)[f"route_audio_slot_{i}"] for i in (1, 2, 3)],
+                                     slots + [0] * (3 - len(slots)))
         native, env = compile_reference_speech(source, 24, (4, 4, 4, 4))
         node = PPCSubmittedTakePlan()
         packed, active = node.apply(json.dumps(native), json.dumps(env), enabled=True,

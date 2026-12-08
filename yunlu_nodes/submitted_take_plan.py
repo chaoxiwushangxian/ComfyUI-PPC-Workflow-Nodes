@@ -246,7 +246,8 @@ class PPCSubmittedTakePlan:
                     text_only = plan_text_only_authored_takes(plan, request, duration_mode)
                     if text_only is not None:
                         return json.dumps(text_only, ensure_ascii=False), True
-                    return native_plan, False
+                    if not group_authored_cuts:
+                        return native_plan, False
                 candidate=grouped_plan(plan,request,duration_mode)
                 diagnostics = {}
                 if candidate is None and group_authored_cuts:
@@ -258,6 +259,7 @@ class PPCSubmittedTakePlan:
                         protect_native_speech_clock=protect_native_speech_clock and emit_authored_windows,
                         isolate_silent_shot_references=(isolate_silent_shot_references
                                                         and protect_native_speech_clock and emit_authored_windows),
+                        use_full_authored_budget=plan_text_only_authored_30,
                         diagnostics=diagnostics)
                 if candidate is None and group_authored_cuts and emit_authored_windows and group_reference_voices:
                     candidate = same_shot_voice_plan(plan, request, duration_mode)

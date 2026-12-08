@@ -64,6 +64,25 @@ def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, expla
             result=relaxed
     return result[3] if result else ()
 
+MAX_AUTHORED_SAMPLE_FRAMES = 719
+MIN_AUTHORED_TAKE_FRAMES = 96
+PREFERRED_MIN_AUTHORED_TAKE_FRAMES = 480
+
+
+def full_authored_budget_blocks(bounds, blocked, *, explain_conflicts=False):
+    """Prefer whole 20–30s takes, then a short tail, then other safe authored cuts."""
+    for minimum, tail in (
+        (PREFERRED_MIN_AUTHORED_TAKE_FRAMES, None),
+        (PREFERRED_MIN_AUTHORED_TAKE_FRAMES, MIN_AUTHORED_TAKE_FRAMES),
+        (MIN_AUTHORED_TAKE_FRAMES, None),
+    ):
+        ends = natural_blocks(bounds, blocked, maximum=MAX_AUTHORED_SAMPLE_FRAMES,
+                              minimum=minimum, tail_minimum=tail, explain_conflicts=explain_conflicts)
+        if ends:
+            return ends
+    return ()
+
+
 def silent_cut_edit(bounds):
     """Find the nearest one-boundary edit that leaves 10–20 s takes."""
     def reachable(points):
@@ -272,7 +291,7 @@ def native_speech_clock_conflicts(plan, bounds):
 
 def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                       group_reference_voices=False, protect_native_speech_clock=False,
-                      isolate_silent_shot_references=False, diagnostics=None):
+                      isolate_silent_shot_references=False, use_full_authored_budget=False, diagnostics=None):
     source=json.loads(env["parser_input"])["prompt"]
     source_prose = DIALOGUE.sub("", source)
     if SAME.search(env["source"]): return None
@@ -378,11 +397,19 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         index for index, (before, after) in enumerate(zip(lines, lines[1:]), 1)
         if (before and CONTINUING_LINE.search(before[-1])) or (after and CONTINUED_LINE.match(after[0]))
     }
-    ends = natural_blocks(bounds, blocked, authored_clock=bool(signed or any(ranges)))
+    authored_clock = bool(signed or any(ranges))
+    full_budget = use_full_authored_budget and authored_clock and duration_mode == "自定义时长"
+    if full_budget and bounds[-1] < MIN_AUTHORED_TAKE_FRAMES:
+        return None
+    ends = (full_authored_budget_blocks(bounds, blocked) if full_budget
+            else natural_blocks(bounds, blocked, authored_clock=authored_clock))
     if not ends:
         if diagnostics is not None and bounds[-1] > 480 and (signed or any(ranges)):
             # Distinguish a timing conflict from a cut that would split an utterance.
-            possible = natural_blocks(bounds, blocked, authored_clock=True, explain_conflicts=True) if blocked else ()
+            possible = ()
+            if blocked:
+                possible = (full_authored_budget_blocks(bounds, blocked, explain_conflicts=True) if full_budget
+                            else natural_blocks(bounds, blocked, authored_clock=True, explain_conflicts=True))
             conflicting = sorted(set(possible) & blocked)
             shifted_cuts = []
             for index, segment in enumerate(seg[1:], 1):
@@ -402,7 +429,7 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                 transitions = "、".join(f"第{cut}镜到第{cut + 1}镜" for cut in conflicting)
                 diagnostics["message"] = (
                     f"{transitions}有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
-            elif (not any(lines) and not units and not BOUNDARY.search(source)
+            elif (not full_budget and not any(lines) and not units and not BOUNDARY.search(source)
                   and not CLOCK.search(header + sound)):
                 edit = silent_cut_edit(bounds)
                 if edit:
@@ -412,7 +439,9 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                         f"调至{edit['to_frame'] / 24:.3f}秒，同时调整上一镜结束时间。这样可按{len(edit['take_frames'])}个"
                         "10至20秒的生成段安排原稿，总时长不变。")
             if "message" not in diagnostics:
-                diagnostics["message"] = "现有切点无法安全分段。请在完整动作或整句对白结束处安排切点，使每个生成段为10至20秒。"
+                diagnostics["message"] = (
+                    "现有切点无法安全分段。请在完整动作或整句对白结束处安排切点，"
+                    + ("优先使生成段为20至30秒。" if full_budget else "使每个生成段为10至20秒。"))
             if shifted_cuts:
                 largest = max(shifted_cuts, key=lambda cut: abs(cut["delta_frames"]))
                 diagnostics["message"] = (

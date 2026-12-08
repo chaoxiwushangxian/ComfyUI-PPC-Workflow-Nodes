@@ -9,11 +9,10 @@ if __package__ and "." in __package__:
 else:
     from ppc_workflow_nodes.storyboard_normalize import _SHOT as CHINESE_SHOT
 
-from .submitted_cut_plan import frames, natural_blocks
+from .submitted_cut_plan import (
+    MAX_AUTHORED_SAMPLE_FRAMES, MIN_AUTHORED_TAKE_FRAMES, frames, full_authored_budget_blocks,
+)
 
-MAX_MODEL_FRAMES = 719
-MIN_TAKE_FRAMES = 96
-PREFERRED_MIN_TAKE_FRAMES = 480
 _NORMALIZED_SHOT = re.compile(
     r"(?im)^\[Shot[ \t]+(\d+)\][ \t]+From[ \t]+(\d+(?:\.\d+)?)[ \t]+to[ \t]+"
     r"(\d+(?:\.\d+)?)[ \t]+seconds,[ \t]*\r?$"
@@ -183,18 +182,8 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
     if not plan["segments"] or not (cast or all(shot["explicitly_silent"] for shot in shots)):
         return None
     bounds = [0, *(shot["end"] for shot in shots)]
-    requires_split = _sampler_frames(bounds[-1]) > MAX_MODEL_FRAMES
     blocked = {index for index, shot in enumerate(shots[:-1], 1) if shot["continues"]}
-    ends = (len(shots),)
-    if requires_split:
-        ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES, minimum=PREFERRED_MIN_TAKE_FRAMES)
-        if not ends:
-            ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES,
-                                  minimum=PREFERRED_MIN_TAKE_FRAMES, tail_minimum=MIN_TAKE_FRAMES)
-        if not ends:
-            # An exact authored cut can be shorter than the preferred range,
-            # especially at the 30-second limit where the next H3 grid is too large.
-            ends = natural_blocks(bounds, blocked, maximum=MAX_MODEL_FRAMES, minimum=MIN_TAKE_FRAMES)
+    ends = full_authored_budget_blocks(bounds, blocked)
     if not ends:
         return None
     segments = []
@@ -204,7 +193,7 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
         selected = shots[first:end]
         start, finish = bounds[first], bounds[end]
         delivery = finish - start
-        if not MIN_TAKE_FRAMES <= delivery <= MAX_MODEL_FRAMES:
+        if not MIN_AUTHORED_TAKE_FRAMES <= delivery <= MAX_AUTHORED_SAMPLE_FRAMES:
             return None
         segment = deepcopy(template)
         segment.update(

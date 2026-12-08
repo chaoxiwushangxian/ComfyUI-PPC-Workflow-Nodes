@@ -8,7 +8,7 @@ from ppc_workflow_nodes.fixed_text_nodes import _fixed_409612, _fixed_414013, _f
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan, stamp
 
 
-def request(slot,actions,seconds,environment,direction='One continuous take.'):
+def request(slot,actions,seconds,environment,direction='One continuous take.', *, planner=build_duration_plan):
     source=("subject_definitions:\nsummary:\n"+direction+" "+environment+
             f" with <Picture {slot}> as the single setting.\ndetailed_description:\n"+
             "\n".join(f"[Shot {i}] {action}" for i,action in enumerate(actions,1))+
@@ -16,7 +16,7 @@ def request(slot,actions,seconds,environment,direction='One continuous take.'):
     flags=",".join(str(n!=slot).lower() for n in range(1,10))+"|true,true,true|true,true,true|"+str(seconds)
     env=build_adapter_result(source,flags)
     parsed=build_parser_result(env["parser_input"])
-    native=build_duration_plan(json.dumps(parsed),json.dumps(dict(selected_seconds=seconds)))
+    native=planner(json.dumps(parsed),json.dumps(dict(selected_seconds=seconds)))
     for native_node in (_fixed_500042,_fixed_500044):
         payload=native_node(json.dumps(native),json.dumps(parsed))
         native=json.loads(payload[0])

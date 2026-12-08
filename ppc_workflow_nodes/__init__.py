@@ -37,6 +37,10 @@ from .minimum_delivery import (
 from .opening_clause_projection import PPCOpeningClauseProjection
 from .parser import PPCStoryboardParser
 from .pause_policy import PPCPausePolicy
+from .single_scene_mux import PPCSingleScenePacketMux
+from .single_scene_quality import PPCSingleSceneQuality
+from .single_scene_segments import PPCSingleSceneAudioPlan, PPCSingleSceneFragment, PPCSingleSceneSegment
+from .single_scene_voice import PPCSingleSceneVoiceRoute
 from .storyboard_normalize import PPCStoryboardNormalize
 from .video_inventory import PPCVideoInventory
 from .voice import PPCVoiceRoute
@@ -44,6 +48,12 @@ from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS, FIXED_TEXT_DISPLAY
 from .tranche5 import TRANCHE5_CLASS_MAPPINGS, TRANCHE5_DISPLAY
 
 NODE_CLASS_MAPPINGS = {
+    "PPCSingleSceneAudioPlan": PPCSingleSceneAudioPlan,
+    "PPCSingleSceneSegment": PPCSingleSceneSegment,
+    "PPCSingleSceneFragment": PPCSingleSceneFragment,
+    "PPCSingleScenePacketMux": PPCSingleScenePacketMux,
+    "PPCSingleSceneQuality": PPCSingleSceneQuality,
+    "PPCSingleSceneVoiceRoute": PPCSingleSceneVoiceRoute,
     "PPCOpeningClauseProjection": PPCOpeningClauseProjection,
     "PPCClosingReferenceSlot": PPCClosingReferenceSlot,
     "PPCReferenceCaptionBox": PPCReferenceCaptionBox,
@@ -85,6 +95,12 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCSingleSceneAudioPlan": "PPC Single Scene Audio Plan",
+    "PPCSingleSceneSegment": "PPC Single Scene Segment",
+    "PPCSingleSceneFragment": "PPC Single Scene Fragment",
+    "PPCSingleScenePacketMux": "PPC Single Scene Packet Mux",
+    "PPCSingleSceneQuality": "PPC Single Scene Quality",
+    "PPCSingleSceneVoiceRoute": "PPC Single Scene Voice Route",
     "PPCClosingReferenceSlot": "PPC Closing Reference Slot",
     "PPCReferenceCaptionBox": "PPC Reference Caption Box",
     "PPCMediaMissing": "PPC Media Missing",

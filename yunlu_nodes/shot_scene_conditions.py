@@ -24,8 +24,9 @@ NEGATED_NO_PERSON = re.compile(r"\b(?:not|never|avoid)\s+(?:showing\s+)?no\s+(?:
 VISUAL_CAST = re.compile(r"<Subject\s+\d+>|\b(?:enters|walks into|steps into) the frame\b|人物入画", re.I)
 EXPLICIT_OFFSCREEN = re.compile(r"\b(?:off[- ]screen (?:voiceover|narration|voice)|voice[- ]over)\b|画外旁白|画外音", re.I)
 VISIBLE_BODY = re.compile(
-    r"\b(?:hands?|fingers?|forearms?|torso|mouth|lips)\b"
-    r"|\b(?:his|her|their|the speaker's|the presenter's) face\b|手部|手指|手臂|露脸|面部|上半身", re.I)
+    r"\b(?:hands?|fingers?|forearms?|torso|lips)\b"
+    r"|\b(?:his|her|their|the speaker's|the presenter's) (?:face|mouth)\b"
+    r"|\b(?:face|mouth) (?:is visible|moves|opens|closes)\b|手部|手指|手臂|露脸|面部|上半身", re.I)
 GLOBAL_VISIBLE_PRESENTER = re.compile(
     r"\b(?:"
     r"(?:the )?same (?:female |male )?(?:presenter|host) (?:demonstrates|shows|appears|is visible)"
@@ -35,6 +36,12 @@ GLOBAL_VISIBLE_PRESENTER = re.compile(
     r"|compare all references assigned to each identity together"
     r"|maintain the same person and a consistent identity throughout"
     r")\b|(?:保留|保持|统一)(?:同一)?(?:主播|主持人|人物)的(?:外貌|五官|面容|服装|穿着)",
+    re.I,
+)
+VISUAL_SUBJECT_DEFINITION = re.compile(
+    r"^\s*<Subject\s+\d+>(?:\s+\([^\n)]{1,32}\))?(?:\s+is\s+|\s*:\s*)"
+    r"(?:the )?(?:(?:visiting|female|male)\s+)?(?:presenter|host|woman|man)\b"
+    r"[^.。\n]*\b(?:hair|glasses|clothing|trousers|wardrobe|gloves|outfit)\b",
     re.I,
 )
 PROMPT_FIELD = re.compile(
@@ -254,9 +261,14 @@ def scope_offscreen_narration(plan, body, metadata):
                 head, tail = field[:local.start()], field[local.start():]
             # Scope inherited context, leaving the actual local shot and original dialogue intact.
             pieces = re.split(r"(?<=[.!?。！？])(?=\s)|(?<=\n)", head)
-            field = "".join(
-                part for part in pieces if not GLOBAL_VISIBLE_PRESENTER.search(part) or "<Audio " in part
-            ) + tail
+            kept = []
+            for part in pieces:
+                visual_identity = GLOBAL_VISIBLE_PRESENTER.search(part)
+                if name == "subject_definitions" and not visual_identity:
+                    visual_identity = VISUAL_SUBJECT_DEFINITION.search(part)
+                if not visual_identity or "<Audio " in part:
+                    kept.append(part)
+            field = "".join(kept) + tail
         if name == "overall_soundscape":
             field = field.replace(NATIVE_MOUTH, NATIVE_OFFSCREEN_VOICE)
         revised.extend((match[0], field))

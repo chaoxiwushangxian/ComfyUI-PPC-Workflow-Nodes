@@ -10,7 +10,8 @@ else:
     from ppc_workflow_nodes.storyboard_normalize import _SHOT as CHINESE_SHOT
 
 from .submitted_cut_plan import (
-    MAX_AUTHORED_SAMPLE_FRAMES, MIN_AUTHORED_TAKE_FRAMES, frames, full_authored_budget_blocks,
+    ACTION_CARRIES_TO_NEXT_SHOT, MAX_AUTHORED_SAMPLE_FRAMES, MIN_AUTHORED_TAKE_FRAMES,
+    frames, full_authored_budget_blocks,
 )
 
 _NORMALIZED_SHOT = re.compile(
@@ -26,7 +27,7 @@ _DIALOGUE_FIELD = re.compile(r"^(?:台词旁白|台词|对白|旁白)[（(：:]"
 _SILENT_FIELD = re.compile(r"^(?:台词旁白|台词|对白|旁白)\s*[：:]\s*(?:无|无台词|无对白|无旁白)[。.]?$")
 _OFFSCREEN = re.compile(r"画外|旁白|不入镜")
 _ONSCREEN = re.compile(r"画内|同期对白")
-_CARRY = re.compile(r"跨镜(?:对白|继续说)|这句话(?:跨镜|未说完)|(?:台词|对白)延续到下一镜|动作延续到下一镜|同一连续镜头|一镜到底")
+_CARRY = re.compile(r"跨镜(?:对白|继续说)|这句话(?:跨镜|未说完)|(?:台词|对白)延续到下一镜|同一连续镜头|一镜到底")
 _POSTSCRIPT = re.compile(r"(?m)^【(?:版权处理|排除项|保留项)】")
 _VOICE_DIRECTION_SECTION = re.compile(
     r"(?ms)^【(?:音色|语气情绪)】[ \t]*\r?\n.*?(?=^【[^\r\n】]+】|\Z)"
@@ -107,6 +108,7 @@ def _parse(source):
         shots.append({"number": index + 1, "start": frames(start), "end": frames(finish),
                       "source": body, "body": "\n".join(entries), "turns": turns,
                       "continuity": continuity, "continues": bool(_CARRY.search(body)),
+                      "action_carries": any(ACTION_CARRIES_TO_NEXT_SHOT.search(line) for line in entries if "<d>" not in line),
                       "explicitly_silent": explicitly_silent})
     return shots, cast, header, source[last:end_of_source].strip(), cursor
 
@@ -182,7 +184,7 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
     if not plan["segments"] or not (cast or all(shot["explicitly_silent"] for shot in shots)):
         return None
     bounds = [0, *(shot["end"] for shot in shots)]
-    blocked = {index for index, shot in enumerate(shots[:-1], 1) if shot["continues"]}
+    blocked = {index for index, shot in enumerate(shots[:-1], 1) if shot["continues"] or shot["action_carries"]}
     ends = full_authored_budget_blocks(bounds, blocked)
     if not ends:
         return None

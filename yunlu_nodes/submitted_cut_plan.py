@@ -25,6 +25,9 @@ DIALOGUE = re.compile(r"(<d>.*?</d>)", re.I | re.S)
 SCENE_TRANSITION = r"<(?:scenetrans|\|scenetrans\|)>"
 CONTINUED_LINE = re.compile(r"<d>\s*(?:\[[^\]\n<>]+\]\s*)?" + SCENE_TRANSITION, re.I)
 CONTINUING_LINE = re.compile(SCENE_TRANSITION + r"\s*</d>\Z", re.I)
+ACTION_CARRIES_TO_NEXT_SHOT = re.compile(
+    r"动作(?:继续|延续)到下一镜|\b(?:the|this|same) action continues (?:into|in) the next shot\b", re.I
+)
 AUTHORED_SILENT_HOLD = re.compile(
     r"\A(?:本镜头?|该镜头?)(?:无对白|无台词)[，,；;][ \t]*(?:画面|镜头)?停留"
     r"[ \t]*(\d+(?:\.\d+)?)[ \t]*秒(?:[。.]|(?=[ \t]*\r?$))", re.M,
@@ -403,16 +406,22 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
     full_budget = use_full_authored_budget and authored_clock and duration_mode == "自定义时长"
     if full_budget and bounds[-1] < MIN_AUTHORED_TAKE_FRAMES:
         return None
-    ends = (full_authored_budget_blocks(bounds, blocked) if full_budget
+    action_blocked = {
+        index for index, body in enumerate(bodies[:-1], 1)
+        if full_budget and ACTION_CARRIES_TO_NEXT_SHOT.search(DIALOGUE.sub("", body))
+    }
+    cut_blocked = blocked | action_blocked
+    ends = (full_authored_budget_blocks(bounds, cut_blocked) if full_budget
             else natural_blocks(bounds, blocked, authored_clock=authored_clock))
     if not ends:
         if diagnostics is not None and bounds[-1] > 480 and (signed or any(ranges)):
             # Distinguish a timing conflict from a cut that would split an utterance.
             possible = ()
-            if blocked:
-                possible = (full_authored_budget_blocks(bounds, blocked, explain_conflicts=True) if full_budget
+            if cut_blocked:
+                possible = (full_authored_budget_blocks(bounds, cut_blocked, explain_conflicts=True) if full_budget
                             else natural_blocks(bounds, blocked, authored_clock=True, explain_conflicts=True))
-            conflicting = sorted(set(possible) & blocked)
+            conflicting = sorted(set(possible) & cut_blocked)
+            action_conflict = bool(set(conflicting) & action_blocked)
             shifted_cuts = []
             for index, segment in enumerate(seg[1:], 1):
                 planned = segment.get("output_start")
@@ -422,15 +431,20 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                                          "fallback_frame": planned, "delta_frames": planned - authored})
             diagnostics.update(
                 fallback_cut_shifts=shifted_cuts, fps=24,
-                reason="dialogue_crosses_cut" if conflicting else "no_safe_duration_cut",
+                reason=("action_crosses_cut" if action_conflict else
+                        "dialogue_crosses_cut" if conflicting else "no_safe_duration_cut"),
                 authored_frames=bounds[-1], cut_frames=bounds[1:-1],
                 conflicting_cuts=[{"after_shot": i, "before_shot": i + 1, "frame": bounds[i]}
                                   for i in conflicting],
             )
             if conflicting:
                 transitions = "、".join(f"第{cut}镜到第{cut + 1}镜" for cut in conflicting)
-                diagnostics["message"] = (
-                    f"{transitions}有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
+                if action_conflict:
+                    diagnostics["message"] = (
+                        f"{transitions}有跨镜动作或对白。请在动作完成或整句对白结束后安排生成段切点。")
+                else:
+                    diagnostics["message"] = (
+                        f"{transitions}有跨镜对白。请把整句对白放在同一生成段内，再在句末安排切点。")
             elif (not full_budget and not any(lines) and not units and not BOUNDARY.search(source)
                   and not CLOCK.search(header + sound)):
                 edit = silent_cut_edit(bounds)

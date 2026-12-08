@@ -38,6 +38,27 @@ def compile_reference_speech(source, seconds, line_seconds, audio_flags="false,f
 
 
 class CutClock(unittest.TestCase):
+    def test_full_budget_keeps_continuing_action_inside_one_reference_take(self):
+        for cue in ("The action continues into the next shot.", "动作延续到下一镜。"):
+            with self.subTest(cue=cue):
+                actions = [
+                    "From 00:00.000 to 00:09.000, Show the bowl.",
+                    f"From 00:09.000 to 00:20.000, Begin pouring. {cue}",
+                    "From 00:20.000 to 00:26.000, Show the end of the pour from above.",
+                    "From 00:26.000 to 00:44.000, Show the filled bowl.",
+                ]
+                native, env = request(1, actions, 44, "Indoor room.", direction="Hard cuts.",
+                                      planner=build_without_voice_plan)
+                payload, active = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(env), enabled=True, group_authored_cuts=True,
+                    duration_mode="自定义时长", emit_authored_windows=True, plan_text_only_authored_30=True)
+                self.assertTrue(active)
+                first, second = json.loads(payload)["segments"]
+                self.assertEqual([first["delivered_frames"], second["delivered_frames"]], [624, 432])
+                self.assertEqual(first["local_cut_frames"], [0, 216, 480])
+                self.assertIn(cue, first["prompt"])
+                self.assertNotIn(cue, second["prompt"])
+
     def test_shared_full_budget_keeps_picture_slots_and_exact_authored_cuts(self):
         for clocks, expected in (((0, 7, 15, 26), [624]), ((0, 9, 20, 29, 44), [480, 576])):
             with self.subTest(clocks=clocks):

@@ -1,6 +1,7 @@
 import json
 import unittest
 
+from ppc_workflow_nodes.duration_adjust import PPCSpeechEdgeTrim
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
 from ppc_workflow_nodes.fixed_text_nodes import PPCFixed400289
 from ppc_workflow_nodes.measured_clock import PPCExactLine
@@ -29,6 +30,28 @@ class ClockFirstErrorSourcesTest(unittest.TestCase):
         source = '{ "text": "原台词", "speaker": 2 }'
         for stage in ("400275", "400457", "400501", "400478", "400289"):
             self.assertEqual(PPCRequireRunnerSuccess().run(source, False, stage), (source,))
+
+    def test_400478_exposes_conflicting_measurement_without_discarding_valid_speech(self):
+        measurement = {"duration_seconds": 1.8, "sample_rate": 32000,
+                       "leading_silence_seconds": 0.25, "trailing_silence_seconds": 0.35,
+                       "active_seconds": 1.2}
+        row = {"auto": True, "voice": 2, "text": "keep the authored dialogue"}
+        runner = PPCSpeechEdgeTrim()
+
+        def run(fields):
+            return runner.run(json.dumps({"original": fields}), json.dumps(row))
+
+        payload, _, error = run(measurement)
+        self.assertFalse(error)
+        [passed] = PPCRequireRunnerSuccess().run(payload, error, "400478")
+        trim = json.loads(passed)
+        self.assertEqual({k: trim[k] for k in row}, row)
+        self.assertGreater(trim["trim_duration"], 0)
+
+        payload, _, error = run({**measurement, "active_seconds": 0})
+        self.assertTrue(error)
+        with self.assertRaisesRegex(ValueError, r"node=400478 type=ValueError unreliable_speech_measurement_edges$"):
+            PPCRequireRunnerSuccess().run(payload, error, "400478")
 
     def test_safe_error_does_not_echo_turn_content(self):
         with self.assertRaisesRegex(ValueError, r"node=400478 type=ValueError$"):

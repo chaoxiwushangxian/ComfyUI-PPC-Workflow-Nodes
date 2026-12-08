@@ -62,7 +62,7 @@ def build_speech_edge(measurement_text: str, row_text: str):
     try:
         total = float(measurement["duration_seconds"])
         if not math.isfinite(total) or total <= 0:
-            raise ValueError("时长无效")
+            raise ValueError("invalid_speech_measurement_duration")
         start = 0.0
         duration = total + 0.001
         head_est = 0.0
@@ -80,22 +80,25 @@ def build_speech_edge(measurement_text: str, row_text: str):
                 or not 0 < active <= total
                 or raw_head + raw_tail >= total
             ):
-                raise ValueError("未取得可靠的人声边界")
-            frame = round(sample_rate * 0.03) / sample_rate
+                raise ValueError("unreliable_speech_measurement_edges")
+            analysis_samples = round(sample_rate * 0.03)
+            if analysis_samples <= 0:
+                raise ValueError("unreliable_speech_measurement_edges")
+            frame = analysis_samples / sample_rate
             factor = frame / 0.03
             head = raw_head * factor
             tail = max(0.0, total - (total - raw_tail) * factor)
             start = math.floor(max(0.0, head - 0.1) / frame) * frame
             excess = max(0.0, tail - 0.1)
             duration = total + 0.001 - start - excess
-            if duration <= 0:
-                raise ValueError("保留时长无效")
+            if not math.isfinite(duration) or duration <= 0:
+                raise ValueError("invalid_speech_trim_duration")
             head_est = min(duration, head - start + frame / 2)
             tail_est = min(duration, tail - excess + (0.001 if excess else 0.0) + frame / 2)
         row.update(trim_start=start, trim_duration=duration, edge_head=head_est, edge_tail=tail_est)
         return row
-    except Exception as exc:
-        raise ValueError("配音首尾检查未通过；已保留原始配音，停止画面生成：" + str(exc)) from exc
+    except (KeyError, TypeError, OverflowError) as exc:
+        raise ValueError("invalid_speech_measurement_fields") from exc
 
 
 def run_custom_duration(input_text, input_json):

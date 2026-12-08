@@ -104,13 +104,13 @@ def _parse(source):
 def _prompt(selected, cast, header, postscript, previous_state):
     start = selected[0]["start"]
     character_labels = "\n".join(f"<Subject {number}> (S{number}): {actor}" for actor, number in cast.items())
-    detail = [header, character_labels]
+    detail = []
     if previous_state:
         detail.append(f"At the opening, carry forward this authored state: {previous_state}")
-    for shot in selected:
+    for position, shot in enumerate(selected, 1):
         left = _clock(shot["start"] - start)
         right = _clock(shot["end"] - start)
-        detail.append(f"[Shot {shot['number']}] From {left} to {right} seconds,\n{shot['body']}")
+        detail.append(f"[Shot {position}] From {left} to {right} seconds,\n{shot['body']}")
     if postscript:
         detail.append(postscript)
     natural_audio = "\n".join(
@@ -122,7 +122,12 @@ def _prompt(selected, cast, header, postscript, previous_state):
                    "shot and speaker order. Scene and action notes are not spoken dialogue.")
     music = ("No non-diegetic music." if natural_audio and _NO_MUSIC.search(natural_audio)
              else "Use only background music explicitly requested in these shots.")
-    return ("integrated_multimodal_description:\n" + "\n\n".join(value for value in detail if value)
+    duration = _clock(selected[-1]["end"] - start)
+    definitions = "\n".join(value for value in (character_labels, header) if value)
+    return (f"subject_definitions:\n{definitions}\n\nsummary:\nGenerate one {duration}-second audiovisual take. "
+            "Follow the listed internal camera cuts and scene timeline.\n\n"
+            "retention_analysis:\nMaintain authored characters, scene details, prop positions, and continuity.\n\n"
+            "detailed_description:\n" + "\n\n".join(value for value in detail if value)
             + "\n\noverall_soundscape:\n" + sound_rules + ("\n" + natural_audio if natural_audio else "")
             + "\n\nnon_diegetic_music:\n" + music)
 
@@ -169,7 +174,7 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
             segment_index=index, shot=first, source_blocks=[], text="", speaker_units=[],
             identity_subjects=[], declared_subjects=[], subject_roles=[], source_metadata={},
             prompt=_prompt(selected, cast, header, postscript, shots[first - 1]["continuity"] if first else ""),
-            original_slots=[], bindings=[], native_audio=True, visual_only=False, raw_passthrough=True,
+            original_slots=[], bindings=[], native_audio=True, visual_only=False, raw_passthrough=True, text_only_authored_take=True,
             continuation=False, guide_enabled=False, crop_source=0, keep_start=0,
             model_frames=_sampler_frames(delivery), keep_count=delivery, delivered_frames=delivery,
             output_start=start, measured_seconds=delivery / 24, slot_indices=[0] * 9,

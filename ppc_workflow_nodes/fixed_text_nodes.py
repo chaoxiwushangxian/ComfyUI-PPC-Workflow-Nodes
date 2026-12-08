@@ -2111,6 +2111,13 @@ def _fixed_762001(input_text, input_json=""):
                 and s.get("keep_count") in (96, 120) and s["keep_count"] <= frames):
             result.update(crop_enabled=True, delivered_frames=s["keep_count"],
                           delivered_seconds=s["keep_count"] / 24)
+        if (s.get("text_only_authored_take") is True and s.get("raw_passthrough") is True
+                and not result["crop_enabled"] and s.get("keep_start") == 0
+                and s.get("keep_count") == s.get("delivered_frames")
+                and 0 < s["keep_count"] <= frames):
+            keep = s["keep_count"]
+            result.update(crop_enabled=keep < frames, delivered_frames=keep, delivered_seconds=keep / 24)
+            result["head_trim"].update(delivered_frames=keep, delivered_seconds=keep / 24)
         keep = s.get("authored_visual_delivery_frames")
         spoken_keep = s.get("local_beat_delivery_frames")
         if (spoken_keep is not None and s.get("source_blocks") and not s.get("visual_only")

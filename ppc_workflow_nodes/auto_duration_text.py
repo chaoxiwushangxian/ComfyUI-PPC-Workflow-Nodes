@@ -219,6 +219,8 @@ def _authored_group_rows(segment, info):
 
 def build_duration_projection(segment_text: str, plan_text: str):
     segment = json.loads(segment_text)
+    if segment.get("text_only_authored_take") is True and segment.get("raw_passthrough") is True:
+        return segment
     if _owns_local_shot_clock(segment):
         return segment
     plan = json.loads(plan_text)

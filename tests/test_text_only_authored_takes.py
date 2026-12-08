@@ -2,6 +2,8 @@ import json
 import unittest
 
 from ppc_workflow_nodes.adapter import build_adapter_result
+from ppc_workflow_nodes.auto_duration_text import build_duration_projection
+from ppc_workflow_nodes.fixed_text_nodes import PPCFixed762001
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 from yunlu_nodes.text_only_authored_takes import plan_text_only_authored_takes
 
@@ -44,6 +46,16 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual([x["dialogue"][0]["placement"] for x in take["authored_shots"]],
                                  ["on-screen", "off-screen", "on-screen"])
                 self.assertEqual(take["prompt"].count("<d>[Chinese]台词2。</d>"), 1)
+                encoded = json.dumps(take)
+                planned = json.dumps({"mode": "without_voice",
+                                      "duration_estimate": {"budget_sufficient": True}})
+                self.assertEqual(build_duration_projection(encoded, planned), take)
+                text, _, error = PPCFixed762001().run(encoded, "{}")
+                self.assertFalse(error)
+                delivery = json.loads(text)
+                self.assertEqual(delivery["render_frames"], expected[1])
+                self.assertEqual(delivery["delivered_frames"], expected[0])
+                self.assertEqual(delivery["crop_enabled"], expected[0] != expected[1])
 
     def test_long_uses_authored_cuts_and_keeps_only_assigned_turns(self):
         for lengths in ((10, 10, 10), (12, 10, 8.042), (10, 10, 10, 10)):

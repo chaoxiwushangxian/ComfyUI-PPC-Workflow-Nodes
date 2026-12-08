@@ -72,14 +72,15 @@ MIN_AUTHORED_TAKE_FRAMES = 96
 PREFERRED_MIN_AUTHORED_TAKE_FRAMES = 480
 
 
-def full_authored_budget_blocks(bounds, blocked, *, explain_conflicts=False):
+def full_authored_budget_blocks(bounds, blocked, *, explain_conflicts=False,
+                                maximum=MAX_AUTHORED_SAMPLE_FRAMES):
     """Prefer whole 20–30s takes, then a short tail, then other safe authored cuts."""
     for minimum, tail in (
         (PREFERRED_MIN_AUTHORED_TAKE_FRAMES, None),
         (PREFERRED_MIN_AUTHORED_TAKE_FRAMES, MIN_AUTHORED_TAKE_FRAMES),
         (MIN_AUTHORED_TAKE_FRAMES, None),
     ):
-        ends = natural_blocks(bounds, blocked, maximum=MAX_AUTHORED_SAMPLE_FRAMES,
+        ends = natural_blocks(bounds, blocked, maximum=maximum,
                               minimum=minimum, tail_minimum=tail, explain_conflicts=explain_conflicts)
         if ends:
             return ends

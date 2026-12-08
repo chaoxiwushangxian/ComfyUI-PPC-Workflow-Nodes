@@ -45,6 +45,8 @@ _PREVIOUS_SHOT_ACTION = re.compile(r"(?:发生|完成)在本镜(?:头)?|本镜(?
 _MUSIC_FIELD = ("音效BGM：", "背景音乐：", "配乐：", "BGM：")
 _NO_MUSIC = re.compile(r"无配乐|无背景音乐|不加配乐|不配乐")
 _EXPLICIT_REFERENCE = re.compile(r"<(?:Picture|Audio|Video)\s+\d+>", re.I)
+_EXACT_30S_DELIVERY_FRAMES = 720
+_VERIFIED_TEXT_ONLY_MEGAPIXELS = 0.79
 
 
 def _clock(frame):
@@ -192,7 +194,8 @@ def _prompt(selected, cast, header, postscript, previous_state):
             + "\n\nnon_diegetic_music:\n" + music)
 
 
-def plan_text_only_authored_takes(plan, envelope, duration_mode, *, diagnostics=None):
+def plan_text_only_authored_takes(plan, envelope, duration_mode, *, diagnostics=None,
+                                  sampling_megapixels=0.0):
     """Return a candidate only for a precise, reference-free, authored custom timeline."""
     inventory = envelope.get("inventory") or {}
     if (duration_mode != "自定义时长" or plan.get("schema") != "rh-native-plan-v1"
@@ -214,7 +217,12 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode, *, diagnostics=
         return None
     bounds = [0, *(shot["end"] for shot in shots)]
     blocked = {index for index, shot in enumerate(shots[:-1], 1) if shot["continues"] or shot["action_carries"]}
-    ends = full_authored_budget_blocks(bounds, blocked)
+    # The current text-only Standard sampler delivered 720 frames from a
+    # 736-frame take at this canvas budget. Keep longer requests on authored cuts.
+    verified_exact_30 = (bounds[-1] == _EXACT_30S_DELIVERY_FRAMES
+                         and 0 < sampling_megapixels <= _VERIFIED_TEXT_ONLY_MEGAPIXELS)
+    maximum = _EXACT_30S_DELIVERY_FRAMES if verified_exact_30 else MAX_AUTHORED_SAMPLE_FRAMES
+    ends = full_authored_budget_blocks(bounds, blocked, maximum=maximum)
     if not ends:
         if diagnostics is not None:
             diagnostics.update(
@@ -230,7 +238,7 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode, *, diagnostics=
         selected = shots[first:end]
         start, finish = bounds[first], bounds[end]
         delivery = finish - start
-        if not MIN_AUTHORED_TAKE_FRAMES <= delivery <= MAX_AUTHORED_SAMPLE_FRAMES:
+        if not MIN_AUTHORED_TAKE_FRAMES <= delivery <= maximum:
             return None
         sample = _sampler_frames(delivery)
         segment = deepcopy(template)

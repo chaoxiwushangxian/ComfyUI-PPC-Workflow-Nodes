@@ -150,6 +150,26 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(plan["output_frames"], sum(expected))
                 self.assertTrue(all(segment["model_frames"] <= 719 for segment in plan["segments"]))
 
+    def test_allow_single_thirty_seconds_only_at_verified_canvas_budget(self):
+        for lengths, megapixels, expected in (
+                ((15, 15), 0.79, [(736, 720)]),
+                ((15, 15), 1.2, [(362, 360), (362, 360)]),
+                ((15, 15.042), 0.79, [(362, 360), (362, 361)])):
+            with self.subTest(lengths=lengths, megapixels=megapixels):
+                _, _, native, envelope = compile_case(lengths)
+                result, active = PPCSubmittedTakePlan().apply(
+                    json.dumps(native), json.dumps(envelope), enabled=True,
+                    duration_mode="自定义时长", plan_text_only_authored_30=True,
+                    sampling_megapixels=megapixels)
+                self.assertTrue(active)
+                takes = json.loads(result)["segments"]
+                self.assertEqual([(take["model_frames"], take["keep_count"]) for take in takes], expected)
+                for take in takes:
+                    result, _, error = PPCFixed762001().run(json.dumps(take), "{}")
+                    self.assertFalse(error)
+                    delivery = json.loads(result)
+                    self.assertEqual(delivery["delivered_frames"], take["keep_count"])
+
     def test_unsplittable_frame_budget_keeps_the_native_plan_with_a_diagnostic(self):
         for lengths, frames in (((30,), 720), ((30.042,), 721), ((31, 9), 960)):
             with self.subTest(lengths=lengths):

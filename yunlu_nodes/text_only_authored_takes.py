@@ -29,6 +29,12 @@ _OFFSCREEN = re.compile(r"画外|旁白|不入镜")
 _ONSCREEN = re.compile(r"画内|同期对白")
 _CARRY = re.compile(r"跨镜(?:对白|继续说)|这句话(?:跨镜|未说完)|(?:台词|对白)延续到下一镜|动作延续到下一镜|同一连续镜头|一镜到底")
 _POSTSCRIPT = re.compile(r"(?m)^【(?:版权处理|排除项|保留项)】")
+_VOICE_DIRECTION_SECTION = re.compile(
+    r"(?ms)^【(?:音色|语气情绪)】[ \t]*\r?\n.*?(?=^【[^\r\n】]+】|\Z)"
+)
+_PRODUCTION_CREDIT = re.compile(
+    r"(?m)^【版权处理】[ \t]*\r?\n使用本次原创剧情与商品示例设定[。.]?[ \t]*(?:\r?\n|$)"
+)
 _CONTINUITY = ("与原视频一致性：", "连续性：", "衔接：")
 _MUSIC_FIELD = ("音效BGM：", "背景音乐：", "配乐：", "BGM：")
 _NO_MUSIC = re.compile(r"无配乐|无背景音乐|不加配乐|不配乐")
@@ -119,6 +125,7 @@ def _prompt(selected, cast, header, postscript, previous_state):
             body += ("\nPlay each marked line once in this shot. Once its last marked line is spoken, "
                      "leave the remaining action and the transition free of dialogue until the next marked line.")
         detail.append(f"[Shot {position}] From {left} to {right} seconds,\n{body}")
+    postscript = _PRODUCTION_CREDIT.sub("", postscript).strip()
     if postscript:
         detail.append(postscript)
     natural_audio = "\n".join(
@@ -131,6 +138,7 @@ def _prompt(selected, cast, header, postscript, previous_state):
         sound_rules += (" Say the marked lines once, in their assigned shot and speaker order. "
                         "Scene and action notes are not spoken dialogue.")
     else:
+        header = _VOICE_DIRECTION_SECTION.sub("", header).strip()
         sound_rules += (" No spoken dialogue or narration occurs in this segment. "
                         "Treat the story context and action descriptions as silent production directions.")
     music = ("No non-diegetic music." if natural_audio and _NO_MUSIC.search(natural_audio)

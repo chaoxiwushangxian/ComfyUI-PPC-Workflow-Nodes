@@ -110,7 +110,10 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
         dialogue_rows = [index for index, line in enumerate(source) if line.startswith("\u53f0\u8bcd\u65c1\u767d")]
         for index in dialogue_rows[2:]:
             source[index] = "\u5bf9\u767d\uff1a\u65e0"
-        envelope["raw"] = "\n".join(source)
+        envelope["raw"] = ("【角色形象设定】\n保留原衣着。\n【音色】\n声音平稳。\n"
+                           "【语气情绪】\n先说完再动手。\n" + "\n".join(source)
+                           + "\n【版权处理】\n使用本次原创剧情与商品示例设定。\n"
+                             "【排除项】\n不新增字幕。")
         result = plan_text_only_authored_takes(native, envelope, "\u81ea\u5b9a\u4e49\u65f6\u957f")
         spoken, silent = result["segments"]
         self.assertEqual(spoken["prompt"].count("<d>"), 2)
@@ -118,6 +121,13 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
         self.assertIn("No spoken dialogue or narration occurs in this segment", silent["prompt"])
         self.assertNotIn("Say the marked lines", silent["prompt"])
         self.assertNotIn("<d>", silent["prompt"])
+        self.assertIn("声音平稳", spoken["prompt"])
+        self.assertNotIn("声音平稳", silent["prompt"])
+        self.assertNotIn("先说完再动手", silent["prompt"])
+        for take in (spoken, silent):
+            self.assertIn("保留原衣着", take["prompt"])
+            self.assertIn("不新增字幕", take["prompt"])
+            self.assertNotIn("使用本次原创剧情", take["prompt"])
 
     def test_normalized_official_envelope_retains_named_dialogue(self):
         _, _, native, env = compile_case((5, 8, 7))

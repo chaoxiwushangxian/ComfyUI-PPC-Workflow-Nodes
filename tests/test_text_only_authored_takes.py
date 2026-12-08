@@ -3,7 +3,8 @@ import unittest
 
 from ppc_workflow_nodes.adapter import build_adapter_result
 from ppc_workflow_nodes.auto_duration_text import build_duration_projection
-from ppc_workflow_nodes.fixed_text_nodes import PPCFixed762001
+from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
+from ppc_workflow_nodes.fixed_text_nodes import PPCFixed762001, _fixed_414013
 from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
 from yunlu_nodes.text_only_authored_takes import plan_text_only_authored_takes
 
@@ -56,6 +57,22 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(delivery["render_frames"], expected[1])
                 self.assertEqual(delivery["delivered_frames"], expected[0])
                 self.assertEqual(delivery["crop_enabled"], expected[0] != expected[1])
+                self.assertEqual(take["protect_group_audio_crop"], expected[0] != expected[1])
+
+    def test_spoken_text_only_crop_requires_safe_raw_audio_boundary(self):
+        result, _, _, _ = compile_case((5, 8, 7))
+        [take] = result["segments"]
+        self.assertTrue(take["exact_group_delivery_clock"])
+        args = (json.dumps([480, 20, 32000]), json.dumps(take))
+        _, _, failed = _fixed_414013(*args, raw_group_vad="1-2,8-9,16-19.75")
+        self.assertFalse(failed)
+        for vad, reason in (("", "grouped_speech_boundary_unverified"),
+                            ("1-2,8-9,16-20.04", "grouped_speech_near_cut")):
+            with self.subTest(vad=vad):
+                text, _, failed = _fixed_414013(*args, raw_group_vad=vad)
+                self.assertTrue(failed)
+                with self.assertRaisesRegex(ValueError, f"node=414013 type=ValueError {reason}"):
+                    PPCRequireRunnerSuccess().run(text, failed, "414013")
 
     def test_camera_edit_times_are_local_to_each_generated_segment(self):
         short, _, _, _ = compile_case((5, 8, 7))
@@ -142,6 +159,7 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(result["output_frames"], sum(expected))
                 self.assertEqual([take["keep_count"] for take in result["segments"]], expected)
                 for take in result["segments"]:
+                    self.assertFalse(take["protect_group_audio_crop"])
                     self.assertTrue(all(not shot["dialogue"] for shot in take["authored_shots"]))
                     self.assertIn("保留柜台背景和开袋声", take["prompt"])
                     self.assertIn("No non-diegetic music.", take["prompt"])

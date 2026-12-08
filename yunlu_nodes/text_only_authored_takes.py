@@ -196,6 +196,7 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
         delivery = finish - start
         if not MIN_AUTHORED_TAKE_FRAMES <= delivery <= MAX_AUTHORED_SAMPLE_FRAMES:
             return None
+        sample = _sampler_frames(delivery)
         segment = deepcopy(template)
         segment.update(
             segment_index=index, shot=first, source_blocks=[], text="", speaker_units=[],
@@ -203,7 +204,9 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
             prompt=_prompt(selected, cast, header, postscript, shots[first - 1]["continuity"] if first else ""),
             original_slots=[], bindings=[], native_audio=True, visual_only=False, raw_passthrough=True, text_only_authored_take=True,
             continuation=False, guide_enabled=False, crop_source=0, keep_start=0,
-            model_frames=_sampler_frames(delivery), keep_count=delivery, delivered_frames=delivery,
+            model_frames=sample, keep_count=delivery, delivered_frames=delivery,
+            exact_group_delivery_clock=True,
+            protect_group_audio_crop=sample > delivery and any(shot["turns"] for shot in selected),
             output_start=start, measured_seconds=delivery / 24, slot_indices=[0] * 9,
             authored_shots=[{"number": shot["number"], "start_frame": shot["start"] - start,
                              "end_frame": shot["end"] - start, "dialogue": shot["turns"]} for shot in selected],

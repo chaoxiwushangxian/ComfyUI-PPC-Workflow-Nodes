@@ -102,6 +102,21 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(plan["output_frames"], sum(expected))
                 self.assertTrue(all(segment["model_frames"] <= 719 for segment in plan["segments"]))
 
+    def test_silent_segment_does_not_request_spoken_lines(self):
+        _, _, native, envelope = compile_case((10, 10, 10, 10))
+        source = envelope["raw"].splitlines()
+        dialogue_rows = [index for index, line in enumerate(source) if line.startswith("\u53f0\u8bcd\u65c1\u767d")]
+        for index in dialogue_rows[2:]:
+            source[index] = "\u5bf9\u767d\uff1a\u65e0"
+        envelope["raw"] = "\n".join(source)
+        result = plan_text_only_authored_takes(native, envelope, "\u81ea\u5b9a\u4e49\u65f6\u957f")
+        spoken, silent = result["segments"]
+        self.assertEqual(spoken["prompt"].count("<d>"), 2)
+        self.assertIn("Say the marked lines once", spoken["prompt"])
+        self.assertIn("No spoken dialogue or narration occurs in this segment", silent["prompt"])
+        self.assertNotIn("Say the marked lines", silent["prompt"])
+        self.assertNotIn("<d>", silent["prompt"])
+
     def test_normalized_official_envelope_retains_named_dialogue(self):
         _, _, native, env = compile_case((5, 8, 7))
         source = env["raw"]

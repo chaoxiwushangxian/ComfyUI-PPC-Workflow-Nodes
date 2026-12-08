@@ -124,8 +124,13 @@ def _prompt(selected, cast, header, postscript, previous_state):
         for shot in selected for line in shot["source"].splitlines()
         if line.strip().startswith(_MUSIC_FIELD)
     )
-    sound_rules = ("Use the authored ambience and synchronized physical sounds. Say the marked lines once, in their assigned "
-                   "shot and speaker order. Scene and action notes are not spoken dialogue.")
+    sound_rules = "Use the authored ambience and synchronized physical sounds."
+    if any(shot["turns"] for shot in selected):
+        sound_rules += (" Say the marked lines once, in their assigned shot and speaker order. "
+                        "Scene and action notes are not spoken dialogue.")
+    else:
+        sound_rules += (" No spoken dialogue or narration occurs in this segment. "
+                        "Treat the story context and action descriptions as silent production directions.")
     music = ("No non-diegetic music." if natural_audio and _NO_MUSIC.search(natural_audio)
              else "Use only background music explicitly requested in these shots.")
     duration = _clock(selected[-1]["end"] - start)

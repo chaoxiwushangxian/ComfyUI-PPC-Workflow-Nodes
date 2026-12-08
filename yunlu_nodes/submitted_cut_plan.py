@@ -671,6 +671,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
                  bindings=[],crop_source=0,identity_subjects=[],declared_subjects=[],subject_roles={},
                  authored_shot_indices=list(range(begin,end)),local_cut_frames=[n-start for n in bounds[begin:end]])
         s.update({f"slot_{i}":v for i,v in enumerate(padded,1)})
+        if full_budget:
+            s["full_authored_budget"] = True
         if begin in isolated and end == begin + 1:
             s["isolated_silent_reference_slot"] = isolated[begin]
         if slots != pictures:

@@ -268,7 +268,8 @@ class PPCSubmittedTakePlan:
                     add_delivery_windows(candidate,plan)
                 if candidate:
                     # Insert windows and verified reference voices keep the authored clock.
-                    exact_clock = any(s.get("authored_insert_windows") or s.get("confirmed_group_voice_slots")
+                    exact_clock = any(s.get("full_authored_budget") or s.get("authored_insert_windows")
+                                      or s.get("confirmed_group_voice_slots")
                                       or s.get("native_speech_clock_verified")
                                       for s in candidate["segments"])
                     if (preserve_spoken_output and not exact_clock and duration_mode != "自动时长"

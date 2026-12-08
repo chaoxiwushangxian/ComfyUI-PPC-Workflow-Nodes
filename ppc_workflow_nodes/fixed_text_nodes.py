@@ -2111,7 +2111,8 @@ def _fixed_762001(input_text, input_json=""):
                 and s.get("keep_count") in (96, 120) and s["keep_count"] <= frames):
             result.update(crop_enabled=True, delivered_frames=s["keep_count"],
                           delivered_seconds=s["keep_count"] / 24)
-        if (s.get("text_only_authored_take") is True and s.get("raw_passthrough") is True
+        if ((s.get("text_only_authored_take") is True or s.get("full_authored_budget") is True)
+                and s.get("raw_passthrough") is True
                 and not result["crop_enabled"] and s.get("keep_start") == 0
                 and s.get("keep_count") == s.get("delivered_frames")
                 and 0 < s["keep_count"] <= frames):

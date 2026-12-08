@@ -8,6 +8,7 @@ from ppc_workflow_nodes.auto_duration_plan import build_without_voice_plan
 from ppc_workflow_nodes.auto_duration_text import build_clip_timing, build_duration_projection
 from ppc_workflow_nodes.fixed_text_nodes import (
     _fixed_409612, _fixed_414013, _fixed_500042, _fixed_500043, _fixed_500044, _fixed_500050, _fixed_500116,
+    _fixed_762001,
 )
 from ppc_workflow_nodes.first_error import PPCRequireRunnerSuccess
 from ppc_workflow_nodes.measured_clock import build_duration_plan
@@ -56,6 +57,12 @@ class CutClock(unittest.TestCase):
                     self.assertEqual(segment["original_slots"], [1])
                     self.assertEqual(segment["slot_1"], 1)
                     self.assertLessEqual(segment["model_frames"], 719)
+                    payload, _, failed = _fixed_762001(json.dumps(segment), "{}")
+                    self.assertFalse(failed, payload)
+                    crop = json.loads(payload)
+                    self.assertEqual(crop["delivered_frames"], segment["delivered_frames"])
+                    self.assertEqual(crop["render_frames"], segment["model_frames"])
+                    self.assertEqual(crop["crop_enabled"], crop["render_frames"] != crop["delivered_frames"])
                     self.assertEqual(
                         segment["local_cut_frames"],
                         [24 * clocks[index] - segment["output_start"] for index in segment["authored_shot_indices"]],

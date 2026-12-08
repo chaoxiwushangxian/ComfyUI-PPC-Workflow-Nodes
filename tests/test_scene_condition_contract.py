@@ -78,6 +78,48 @@ class SceneContract(unittest.TestCase):
     def test_scene_override(self):
         self.assertEqual(self.evaluate(*self.inputs(1,[1,3]))["scene_condition_slot"],3)
 
+    def test_explicit_offscreen_narration_keeps_product_and_audio_scope(self):
+        line = "<d>[Chinese]看看这款。</d>"
+        body = (
+            "The printed product labels from <Picture 2> face camera. No person is in frame.\n"
+            "<Subject 1> says in an off-screen voiceover: " + line
+        )
+        plan_text, _, metadata, flags = self.inputs(0, [2])
+        plan = json.loads(plan_text)
+        scoped_body = body.replace("<Picture 2>", "<Picture 1>")
+        plan.update(prompt=(
+            "subject_definitions:\nVoice timbre follows <Audio 1>.\n"
+            "summary:\nThe same female presenter demonstrates the item. Keep the original product colors.\n"
+            "retention_analysis:\nThe presenter's identity and black jacket are retained. "
+            "Preserve the same person, facial proportions, and hair. Product labels stay legible.\n"
+            "detailed_description:\n[Shot 1]\n" + scoped_body + "\n"
+            "overall_soundscape:\n" + shot_scene_conditions.NATIVE_MOUTH + " Preserve room tone.\n"
+            "non_diegetic_music:\nNo music.\n"
+        ))
+        source = "detailed_description:\n[Shot 1]\n" + body + "\n"
+        inherited = self.evaluate(json.dumps(plan), source, metadata, flags)
+        self.assertEqual(inherited["prompt"], plan["prompt"])
+        metadata = json.dumps(dict(json.loads(metadata), protect_explicit_offscreen_narration=True))
+        actual = self.evaluate(json.dumps(plan), source, metadata, flags)
+        prompt = actual["prompt"]
+        for conflicting in ("same female presenter", "black jacket", "facial proportions", "mouth motion"):
+            self.assertNotIn(conflicting, prompt)
+        for preserved in ("original product colors", "Product labels stay legible", scoped_body,
+                          "<Audio 1>", "Preserve room tone", "No music"):
+            self.assertIn(preserved, prompt)
+        for key in set(plan) - {"prompt"}:
+            self.assertEqual(actual[key], plan[key], key)
+
+        for untouched_body in (
+            body.replace("No person is in frame.", "The presenter is visible."),
+            body.replace("off-screen voiceover", "natural on-camera delivery"),
+            body.replace("No person is in frame.", "No person is in frame until her hands enter."),
+            body.replace("No person is in frame.", "Avoid showing no person in frame."),
+        ):
+            with self.subTest(untouched_body=untouched_body):
+                self.assertIs(shot_scene_conditions.scope_offscreen_narration(plan, untouched_body, {}), plan)
+        self.assertIs(shot_scene_conditions.scope_offscreen_narration(plan, body, {"raw_passthrough": True}), plan)
+
     def test_group_preserves_later_scene_crop_and_voice_references(self):
         source = """subject_definitions:
 <Picture 1> is the actor identity.

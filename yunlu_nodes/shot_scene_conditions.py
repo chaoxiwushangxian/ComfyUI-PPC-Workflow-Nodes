@@ -22,6 +22,32 @@ NO_VISIBLE_PERSON = re.compile(
     r"\bno (?:person|one) (?:is )?(?:visible|in (?:the )?frame)\b|画面无人|无人出镜", re.I)
 NEGATED_NO_PERSON = re.compile(r"\b(?:not|never|avoid)\s+(?:showing\s+)?no\s+(?:person|one)\b", re.I)
 VISUAL_CAST = re.compile(r"<Subject\s+\d+>|\b(?:enters|walks into|steps into) the frame\b|人物入画", re.I)
+EXPLICIT_OFFSCREEN = re.compile(r"\b(?:off[- ]screen (?:voiceover|narration|voice)|voice[- ]over)\b|画外旁白|画外音", re.I)
+VISIBLE_BODY = re.compile(
+    r"\b(?:hands?|fingers?|forearms?|torso|mouth|lips)\b"
+    r"|\b(?:his|her|their|the speaker's|the presenter's) face\b|手部|手指|手臂|露脸|面部|上半身", re.I)
+GLOBAL_VISIBLE_PRESENTER = re.compile(
+    r"\b(?:"
+    r"(?:the )?same (?:female |male )?(?:presenter|host) (?:demonstrates|shows|appears|is visible)"
+    r"|(?:the )?(?:presenter|host|speaker)['’]s identity"
+    r"|(?:the )?(?:female |male )?(?:presenter|host), identity"
+    r"|preserve the same person, facial proportions"
+    r"|compare all references assigned to each identity together"
+    r"|maintain the same person and a consistent identity throughout"
+    r")\b|(?:保留|保持|统一)(?:同一)?(?:主播|主持人|人物)的(?:外貌|五官|面容|服装|穿着)",
+    re.I,
+)
+PROMPT_FIELD = re.compile(
+    r"(?im)^(subject_definitions|summary|retention_analysis|detailed_description|"
+    r"overall_soundscape|non_diegetic_music):[^\S\n]*\n")
+NATIVE_MOUTH = (
+    "Generate synchronized native voice and mouth motion using the same speaker identity "
+    "and natural delivery as the uploaded voice reference."
+)
+NATIVE_OFFSCREEN_VOICE = (
+    "Generate the specified off-screen voiceover using the same vocal identity and natural "
+    "delivery as the uploaded voice reference."
+)
 
 
 def choose(source, meta, plan):
@@ -185,6 +211,61 @@ def isolate_silent_scene(plan, body, available):
     return revised
 
 
+def scope_offscreen_narration(plan, body, metadata):
+    """Keep an explicitly off-screen narration out of the visual identity instructions."""
+    dialogue = list(DIALOGUE.finditer(body))
+    if metadata.get("raw_passthrough") or not dialogue:
+        return plan
+    visual = []
+    cursor = 0
+    for line in dialogue:
+        lead, _, speaker = body[cursor:line.start()].rpartition("\n")
+        if not EXPLICIT_OFFSCREEN.search(speaker):
+            return plan
+        visual.append(lead)
+        cursor = line.end()
+    visual.append(body[cursor:])
+    visual_text = "\n".join(visual)
+    if (not NO_VISIBLE_PERSON.search(visual_text) or NEGATED_NO_PERSON.search(visual_text)
+            or NEGATED_EMPTY.search(visual_text) or VISUAL_CAST.search(visual_text)
+            or VISIBLE_BODY.search(visual_text)):
+        return plan
+
+    prompt = plan.get("prompt", "")
+    matches = list(PROMPT_FIELD.finditer(prompt))
+    names = [match[1].lower() for match in matches]
+    if (names != ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                  "overall_soundscape", "non_diegetic_music"]
+            or DIALOGUE.findall(prompt) != [line[0] for line in dialogue]
+            or len(sections(prompt)[1]) != 1):
+        return plan
+
+    revised = [prompt[:matches[0].start()]]
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(prompt)
+        field = prompt[match.end():end]
+        name = names[index]
+        if name in {"subject_definitions", "summary", "retention_analysis", "detailed_description"}:
+            head, tail = field, ""
+            if name == "detailed_description":
+                local = re.search(r"(?im)^[ \t]*\[Shot[ \t]+1\]", field)
+                if local is None:
+                    return plan
+                head, tail = field[:local.start()], field[local.start():]
+            # Scope inherited context, leaving the actual local shot and original dialogue intact.
+            pieces = re.split(r"(?<=[.!?。！？])(?=\s)|(?<=\n)", head)
+            field = "".join(
+                part for part in pieces if not GLOBAL_VISIBLE_PRESENTER.search(part) or "<Audio " in part
+            ) + tail
+        if name == "overall_soundscape":
+            field = field.replace(NATIVE_MOUTH, NATIVE_OFFSCREEN_VOICE)
+        revised.extend((match[0], field))
+    result = "".join(revised)
+    if DIALOGUE.findall(result) != DIALOGUE.findall(prompt):
+        return plan
+    return dict(plan, prompt=result)
+
+
 def scoped(source,body,slots,overlay):
     """Scope visual context and remap only the image tags. Preserve the original dialogue spans."""
     header=re.split(r"(?im)^summary:|^retention_analysis:|^detailed_description:|^\[Shot\s+\d+\]",source,maxsplit=1)[0]
@@ -325,6 +406,8 @@ def contract(plan_text,source,meta_text,inventory):
         if isolated is not None:
             return finish(isolated)
     plan=narrow_explicit_shot(plan,source,visual,meta)
+    if meta.get("protect_explicit_offscreen_narration") is True:
+        plan=scope_offscreen_narration(plan,bodies[idx],meta)
     empty=(EMPTY.search(visual) or OFF.search(visual)) and not NEGATED_EMPTY.search(visual)
     location=None if empty else location_anchor(header,bodies,plates,idx,meta)
     if location:

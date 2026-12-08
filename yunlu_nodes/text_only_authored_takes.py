@@ -76,6 +76,7 @@ def _parse(source):
         body = source[mark.end():end].strip()
         entries, turns = [], []
         continuity = ""
+        explicitly_silent = False
         for raw in body.splitlines():
             line = raw.strip()
             turn = _DIALOGUE.fullmatch(line)
@@ -94,6 +95,7 @@ def _parse(source):
                 entries.append(f"<Subject {number}> (S{number}) {direction}: <d>[Chinese]{words}</d>")
                 turns.append({"speaker": actor, "subject": number, "placement": screen, "text": words})
             elif _SILENT_FIELD.fullmatch(line):
+                explicitly_silent = True
                 entries.append("No spoken dialogue in this shot. Preserve its natural sound.")
             elif _DIALOGUE_FIELD.match(line):
                 return None
@@ -101,11 +103,12 @@ def _parse(source):
                 entries.append(raw)
                 if line.startswith(_CONTINUITY):
                     continuity = line.split("：", 1)[1].strip()
-        if not body:
+        if not body or (explicitly_silent and turns):
             return None
         shots.append({"number": index + 1, "start": frames(start), "end": frames(finish),
                       "source": body, "body": "\n".join(entries), "turns": turns,
-                      "continuity": continuity, "continues": bool(_CARRY.search(body))})
+                      "continuity": continuity, "continues": bool(_CARRY.search(body)),
+                      "explicitly_silent": explicitly_silent})
     return shots, cast, header, source[last:end_of_source].strip(), cursor
 
 
@@ -177,7 +180,7 @@ def plan_text_only_authored_takes(plan, envelope, duration_mode):
             or not Decimal("4") <= source_seconds <= Decimal(str(plan.get("max_seconds", 60)))
             or Decimal(str(requested)) != source_seconds):
         return None
-    if not cast or not plan["segments"]:
+    if not plan["segments"] or not (cast or all(shot["explicitly_silent"] for shot in shots)):
         return None
     bounds = [0, *(shot["end"] for shot in shots)]
     requires_split = _sampler_frames(bounds[-1]) > MAX_MODEL_FRAMES

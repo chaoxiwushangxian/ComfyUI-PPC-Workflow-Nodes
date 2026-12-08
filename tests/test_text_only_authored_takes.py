@@ -132,6 +132,26 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
             self.assertIn("不新增字幕", take["prompt"])
             self.assertNotIn("使用本次原创剧情", take["prompt"])
 
+    def test_explicitly_silent_storyboard_uses_the_same_frame_budget(self):
+        for lengths, expected in (((5, 8, 7), [480]), ((9, 11, 9, 15), [480, 576])):
+            with self.subTest(lengths=lengths):
+                _, _, native, envelope = compile_case(lengths)
+                lines = envelope["raw"].splitlines()
+                envelope["raw"] = "\n".join(
+                    "对白：无\n音效BGM：保留柜台背景和开袋声，无配乐。"
+                    if line.startswith("台词旁白") else line for line in lines
+                )
+                result = plan_text_only_authored_takes(native, envelope, "自定义时长")
+                self.assertEqual(result["output_frames"], sum(expected))
+                self.assertEqual([take["keep_count"] for take in result["segments"]], expected)
+                for take in result["segments"]:
+                    self.assertTrue(all(not shot["dialogue"] for shot in take["authored_shots"]))
+                    self.assertIn("保留柜台背景和开袋声", take["prompt"])
+                    self.assertIn("No non-diegetic music.", take["prompt"])
+                    self.assertNotIn("<d>", take["prompt"])
+                unmarked = {**envelope, "raw": envelope["raw"].replace("对白：无\n", "", 1)}
+                self.assertIsNone(plan_text_only_authored_takes(native, unmarked, "自定义时长"))
+
     def test_normalized_official_envelope_retains_named_dialogue(self):
         _, _, native, env = compile_case((5, 8, 7))
         source = env["raw"]

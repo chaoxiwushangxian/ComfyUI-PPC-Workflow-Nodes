@@ -219,13 +219,14 @@ class PPCSubmittedTakePlan:
                             "group_authored_inserts":("BOOLEAN",{"default":False}),
                             "group_reference_voices":("BOOLEAN",{"default":False}),
                             "protect_native_speech_clock":("BOOLEAN",{"default":False}),
-                            "isolate_silent_shot_references":("BOOLEAN",{"default":False})}}
+                            "isolate_silent_shot_references":("BOOLEAN",{"default":False}),
+                            "plan_text_only_authored_30":("BOOLEAN",{"default":False})}}
     RETURN_TYPES=("STRING","BOOLEAN")
     RETURN_NAMES=("plan","grouped")
     FUNCTION="apply"
     CATEGORY="PPC/Workflow"
 
-    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False,protect_native_speech_clock=False,isolate_silent_shot_references=False):
+    def apply(self,native_plan,current_request,enabled=False,group_authored_cuts=False,duration_mode="",emit_authored_windows=False,preserve_spoken_output=False,unclamped_custom_seconds=None,group_authored_inserts=False,group_reference_voices=False,protect_native_speech_clock=False,isolate_silent_shot_references=False,plan_text_only_authored_30=False):
         if enabled:
             try:
                 plan=json.loads(native_plan)
@@ -240,6 +241,12 @@ class PPCSubmittedTakePlan:
                 )
                 if short_custom:
                     request["selected_seconds"] = unclamped_custom_seconds
+                if plan_text_only_authored_30:
+                    from .text_only_authored_takes import plan_text_only_authored_takes
+                    text_only = plan_text_only_authored_takes(plan, request, duration_mode)
+                    if text_only is not None:
+                        return json.dumps(text_only, ensure_ascii=False), True
+                    return native_plan, False
                 candidate=grouped_plan(plan,request,duration_mode)
                 diagnostics = {}
                 if candidate is None and group_authored_cuts:

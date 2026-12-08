@@ -1,0 +1,88 @@
+import json
+import unittest
+
+from ppc_workflow_nodes.adapter import build_adapter_result
+from yunlu_nodes.submitted_take_plan import PPCSubmittedTakePlan
+from yunlu_nodes.text_only_authored_takes import plan_text_only_authored_takes
+
+
+def compile_case(lengths, *, enable=True, mode="自定义时长", extra="", with_image=False):
+    starts = [0]
+    for length in lengths:
+        starts.append(starts[-1] + length)
+    rows = ["【设定】两人隔着柜台站立，同一只碟子全程保留。"]
+    for index, (left, right) in enumerate(zip(starts, starts[1:]), 1):
+        role = "摊主，画外同期对白" if index == 2 else "女客，画内对白"
+        rows.append(
+            f"镜头{index}｜时长：{left}–{right}秒\n"
+            f"台词旁白（{role}）：\"台词{index}。\"\n"
+            "与原视频一致性：碟子留在柜台。\n"
+            + (extra if index == 1 else "")
+        )
+    source = "\n\n".join(rows)
+    total = starts[-1]
+    image_flags = ("False," if with_image else "True,") + ",".join(["True"] * 8)
+    envelope = build_adapter_result(source, f"{image_flags}|true,true,true|true,true,true|{total}")
+    native = {"schema": "rh-native-plan-v1", "mode": "without_voice", "max_seconds": 60,
+              "count": 1, "segments": [{"prompt": "formal fallback", "native_audio": True}],
+              "requested_seconds": total}
+    result, active = PPCSubmittedTakePlan().apply(
+        json.dumps(native), json.dumps(envelope), enabled=True,
+        duration_mode=mode, plan_text_only_authored_30=enable)
+    return json.loads(result), active, native, envelope
+
+
+class AuthoredTextOnlyTakesTest(unittest.TestCase):
+    def test_short_and_exact_boundary(self):
+        for lengths, expected in (((5, 8, 7), (480, 481)), ((10, 10, 9.958), (719, 719))):
+            with self.subTest(lengths=lengths):
+                result, active, _, _ = compile_case(lengths)
+                self.assertTrue(active)
+                self.assertEqual(result["count"], 1)
+                [take] = result["segments"]
+                self.assertEqual((take["keep_count"], take["model_frames"]), expected)
+                self.assertEqual([x["dialogue"][0]["placement"] for x in take["authored_shots"]],
+                                 ["on-screen", "off-screen", "on-screen"])
+                self.assertEqual(take["prompt"].count("<d>[Chinese]台词2。</d>"), 1)
+
+    def test_long_uses_authored_cuts_and_keeps_only_assigned_turns(self):
+        for lengths in ((10, 10, 10), (12, 10, 8.042), (10, 10, 10, 10)):
+            with self.subTest(lengths=lengths):
+                result, active, _, _ = compile_case(lengths)
+                self.assertTrue(active)
+                self.assertEqual(result["count"], 2)
+                self.assertEqual(sum(take["keep_count"] for take in result["segments"]), result["output_frames"])
+                self.assertTrue(all(take["model_frames"] <= 719 for take in result["segments"]))
+                self.assertIn("carry forward this authored state", result["segments"][1]["prompt"])
+                for index in range(1, len(lengths) + 1):
+                    marker = f"<d>[Chinese]台词{index}。</d>"
+                    self.assertEqual(sum(take["prompt"].count(marker) for take in result["segments"]), 1)
+
+    def test_normalized_official_envelope_retains_named_dialogue(self):
+        _, _, native, env = compile_case((5, 8, 7))
+        source = env["raw"]
+        for number, (start, finish) in enumerate(((0, 5), (5, 13), (13, 20)), 1):
+            source = source.replace(f"镜头{number}｜时长：{start}–{finish}秒",
+                                    f"[Shot {number}] From {start}.0 to {finish}.0 seconds,")
+        env["raw"] = ("subject_definitions:\n" + source.partition("[Shot 1]")[0]
+                      + "summary:\nGenerated summary\ndetailed_description:\n[Shot 1]"
+                      + source.partition("[Shot 1]")[2] + "\noverall_soundscape:\nGenerated footer.")
+        plan = plan_text_only_authored_takes(native, env, "自定义时长")
+        [take] = plan["segments"]
+        self.assertEqual(take["keep_count"], 480)
+        self.assertEqual(take["prompt"].count("overall_soundscape:"), 1)
+        self.assertIn("speaks off screen", take["prompt"])
+        self.assertNotIn("Generated footer", take["prompt"])
+
+    def test_original_paths_and_unresolved_boundaries(self):
+        for options in ({"enable": False}, {"mode": "自动时长"}, {"with_image": True}):
+            result, active, native, _ = compile_case((10, 10, 10, 10), **options)
+            self.assertFalse(active)
+            self.assertEqual(result, native)
+        for lengths, extra in (((20, 20), "台词延续到下一镜"), ((31, 9), "")):
+            _, _, native, env = compile_case(lengths, extra=extra)
+            self.assertIsNone(plan_text_only_authored_takes(native, env, "自定义时长"))
+
+
+if __name__ == "__main__":
+    unittest.main()

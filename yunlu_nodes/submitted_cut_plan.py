@@ -37,7 +37,8 @@ def frames(seconds):
 def cue_frame(minute,second):
     return frames(Decimal(minute)*60+Decimal(second))
 
-def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, explain_conflicts=False):
+def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, explain_conflicts=False,
+                   maximum=480, minimum=240):
     """Find eligible cuts, or the route with the fewest conflicts for a diagnostic."""
     last=len(bounds)-1
     @lru_cache(None)
@@ -46,15 +47,15 @@ def natural_blocks(bounds, blocked_boundaries=(), *, authored_clock=False, expla
         candidates=[]
         for j in range(i+1,last+1):
             count=bounds[j]-bounds[i]
-            if count>480: break
+            if count>maximum: break
             needs_edit = j in blocked_boundaries
-            if (needs_edit and not explain_conflicts) or (bounds[-1]>480 and count<minimum): continue
+            if (needs_edit and not explain_conflicts) or (bounds[-1]>maximum and count<minimum): continue
             tail=best(j, minimum)
             if tail:
-                candidates.append((tail[0]+needs_edit,tail[1]+1,tail[2]+(count-408)**2,(j,)+tail[3]))
+                candidates.append((tail[0]+needs_edit,tail[1]+1,tail[2]+(count-maximum*85//100)**2,(j,)+tail[3]))
         return min(candidates) if candidates else None
-    result=best(0, 240)
-    if authored_clock and (not result or explain_conflicts):
+    result=best(0, minimum)
+    if authored_clock and minimum == 240 and (not result or explain_conflicts):
         # Keep the exact authored cut. A 239-frame delivery still samples
         # 243 frames on H3's grid before trimming.
         relaxed=best(0, 239)

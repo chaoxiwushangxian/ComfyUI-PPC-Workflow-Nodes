@@ -17,13 +17,25 @@ class ClockFirstErrorSourcesTest(unittest.TestCase):
             PPCRequireRunnerSuccess().run(result, has_error, "400289")
 
     def test_400275_reports_invalid_or_exhausted_measurement_queue(self):
-        cases = {"1": "invalid_measurement_queue",
+        cases = {"": "invalid_measurement_queue", "invalid json": "invalid_measurement_queue",
+                 "1": "invalid_measurement_queue",
                  '{"queue": [], "timeline": []}': "empty_measurement_queue"}
         for queue, reason in cases.items():
             with self.subTest(reason=reason):
                 result, _, has_error = PPCExactLine().run(queue, "{}")
                 self.assertTrue(has_error)
                 with self.assertRaisesRegex(ValueError, rf"node=400275 type=ValueError {reason}$"):
+                    PPCRequireRunnerSuccess().run(result, has_error, "400275")
+
+    def test_400275_separates_reference_window_failure_from_queue_failure(self):
+        queue = json.dumps({"queue": [{"voice": 1}], "timeline": []})
+        for windows in ("", "invalid json", "1"):
+            with self.subTest(windows=windows):
+                result, _, has_error = PPCExactLine().run(queue, windows)
+                self.assertTrue(has_error)
+                with self.assertRaisesRegex(
+                    ValueError, r"node=400275 type=ValueError invalid_measurement_reference_windows$"
+                ):
                     PPCRequireRunnerSuccess().run(result, has_error, "400275")
 
     def test_successful_json_is_returned_byte_for_byte(self):

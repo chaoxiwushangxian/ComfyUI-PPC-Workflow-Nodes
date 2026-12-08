@@ -272,13 +272,21 @@ def build_measured_bind(queue_text: str, plan_text: str):
 
 
 def build_exact_line(queue_text: str, windows_text: str):
-    queue = json.loads(queue_text)
-    windows = json.loads(windows_text)
+    try:
+        queue = json.loads(queue_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid_measurement_queue") from exc
     if (not isinstance(queue, dict) or not isinstance(queue.get("queue"), list)
             or not isinstance(queue.get("timeline"), list)):
         raise ValueError("invalid_measurement_queue")
     if not queue["queue"]:
         raise ValueError("empty_measurement_queue")
+    try:
+        windows = json.loads(windows_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid_measurement_reference_windows") from exc
+    if not isinstance(windows, dict):
+        raise ValueError("invalid_measurement_reference_windows")
     row = queue["queue"][0].copy()
     index = len(queue["timeline"])
     row.update(

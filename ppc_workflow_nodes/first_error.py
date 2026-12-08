@@ -20,6 +20,7 @@ SAFE_REASONS = frozenset({
     "grouped_reference_voice_mismatch",
     "unwritten_final_line_repeat",
     "invalid_measured_clock", "clock_queue_mismatch", "invalid_speech_edges",
+    "invalid_measurement_queue", "empty_measurement_queue",
     "clock_queue_progress_limit", "authored_single_pause_requires_separate_visual_window",
     "unsplittable_spoken_token_over30", "total_over120",
 })

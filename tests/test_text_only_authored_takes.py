@@ -57,6 +57,19 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                 self.assertEqual(delivery["delivered_frames"], expected[0])
                 self.assertEqual(delivery["crop_enabled"], expected[0] != expected[1])
 
+    def test_camera_edit_times_are_local_to_each_generated_segment(self):
+        short, _, _, _ = compile_case((5, 8, 7))
+        [take] = short["segments"]
+        self.assertIn("exact elapsed times in seconds: 5.000, 13.000.", take["prompt"])
+        self.assertIn("keep the speaker's face and mouth outside the frame", take["prompt"])
+        one_shot, _, _, _ = compile_case((20,))
+        self.assertNotIn("Edit between", one_shot["segments"][0]["prompt"])
+
+        long, _, _, _ = compile_case((10, 10, 9, 11))
+        first, second = long["segments"]
+        self.assertIn("exact elapsed times in seconds: 10.000.", first["prompt"])
+        self.assertIn("exact elapsed times in seconds: 9.000.", second["prompt"])
+
     def test_long_uses_authored_cuts_and_keeps_only_assigned_turns(self):
         for lengths in ((10, 10, 10), (12, 10, 8.042), (10, 10, 10, 10)):
             with self.subTest(lengths=lengths):

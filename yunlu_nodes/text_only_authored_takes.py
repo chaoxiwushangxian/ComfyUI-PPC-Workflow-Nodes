@@ -82,7 +82,8 @@ def _parse(source):
                     return None
                 number = cast.setdefault(actor, len(cast) + 1)
                 screen = "off-screen" if _OFFSCREEN.search(placement) else "on-screen"
-                direction = ("speaks off screen from the established location; keep this speaker out of view"
+                direction = ("speaks off screen from the established location; keep the speaker's face "
+                             "and mouth outside the frame and show only body details requested in this shot"
                              if screen == "off-screen" else "speaks visibly on camera")
                 entries.append(f"<Subject {number}> (S{number}) {direction}: <d>[Chinese]{words}</d>")
                 turns.append({"speaker": actor, "subject": number, "placement": screen, "text": words})
@@ -125,8 +126,13 @@ def _prompt(selected, cast, header, postscript, previous_state):
              else "Use only background music explicitly requested in these shots.")
     duration = _clock(selected[-1]["end"] - start)
     definitions = "\n".join(value for value in (character_labels, header) if value)
-    return (f"subject_definitions:\n{definitions}\n\nsummary:\nGenerate one {duration}-second audiovisual take. "
-            "Follow the listed internal camera cuts and scene timeline.\n\n"
+    summary = f"Generate a {duration}-second audiovisual sequence."
+    if len(selected) > 1:
+        cuts = ", ".join(_clock(shot["start"] - start) for shot in selected[1:])
+        summary += (f" Edit between the listed camera setups at these exact elapsed times in seconds: {cuts}. "
+                    "Time actions and lines within their assigned shots and preserve explicitly authored carryovers. "
+                    "Carry ambient sound through each cut unless the script specifies a sound change.")
+    return (f"subject_definitions:\n{definitions}\n\nsummary:\n{summary}\n\n"
             "retention_analysis:\nMaintain authored characters, scene details, prop positions, and continuity.\n\n"
             "detailed_description:\n" + "\n\n".join(value for value in detail if value)
             + "\n\noverall_soundscape:\n" + sound_rules + ("\n" + natural_audio if natural_audio else "")

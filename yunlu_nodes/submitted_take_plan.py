@@ -246,9 +246,9 @@ class PPCSubmittedTakePlan:
                     text_only = plan_text_only_authored_takes(plan, request, duration_mode)
                     if text_only is not None:
                         return json.dumps(text_only, ensure_ascii=False), True
-                    if not group_authored_cuts:
+                    if not group_authored_cuts or duration_mode != "自定义时长":
                         return native_plan, False
-                candidate=grouped_plan(plan,request,duration_mode)
+                candidate = None if plan_text_only_authored_30 else grouped_plan(plan,request,duration_mode)
                 diagnostics = {}
                 if candidate is None and group_authored_cuts:
                     from .submitted_cut_plan import authored_cut_plan
@@ -261,7 +261,8 @@ class PPCSubmittedTakePlan:
                                                         and protect_native_speech_clock and emit_authored_windows),
                         use_full_authored_budget=plan_text_only_authored_30,
                         diagnostics=diagnostics)
-                if candidate is None and group_authored_cuts and emit_authored_windows and group_reference_voices:
+                if (candidate is None and not plan_text_only_authored_30 and group_authored_cuts
+                        and emit_authored_windows and group_reference_voices):
                     candidate = same_shot_voice_plan(plan, request, duration_mode)
                 if candidate and emit_authored_windows:
                     from .submitted_cut_plan import add_delivery_windows

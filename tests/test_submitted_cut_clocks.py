@@ -68,6 +68,22 @@ class CutClock(unittest.TestCase):
                         [24 * clocks[index] - segment["output_start"] for index in segment["authored_shot_indices"]],
                     )
 
+    def test_full_budget_keeps_automatic_untimed_and_one_take_routes(self):
+        cases = (
+            (["Show the table.", "Show the door."], "Hard cuts.", "自定义时长"),
+            (["At 00:00.000, Show the table.", "At 00:08.000, Show the door."], "Hard cuts.", "自动时长"),
+            (["At 00:00.000, Show the table.", "At 00:08.000, Show the door."],
+             "One continuous take.", "自定义时长"),
+        )
+        for actions, direction, mode in cases:
+            with self.subTest(direction=direction, mode=mode):
+                native, env = request(1, actions, 16, "Indoor room.", direction=direction)
+                serialized = json.dumps(native)
+                result = PPCSubmittedTakePlan().apply(
+                    serialized, json.dumps(env), enabled=True, group_authored_cuts=True,
+                    duration_mode=mode, emit_authored_windows=True, plan_text_only_authored_30=True)
+                self.assertEqual(result, (serialized, False))
+
     def test_reference_voice_silent_tail_uses_measured_hold(self):
         source = """subject_definitions:
 <Subject 1> (S1): The guest from <Picture 1>. The voice timbre is from <Audio 1>.

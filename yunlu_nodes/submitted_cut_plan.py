@@ -322,6 +322,8 @@ def authored_cut_plan(plan,env,duration_mode,*,group_authored_inserts=False,
         return None
     signed=sum(bool(m[2]) for m in marks)
     ranges = [SHOT_RANGE.match(source, mark.end()) for mark in marks]
+    if use_full_authored_budget and (duration_mode != "自定义时长" or not (signed or any(ranges))):
+        return None
     if signed and any(ranges):
         return None
     if signed:

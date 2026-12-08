@@ -73,7 +73,7 @@ class PPCSingleSceneVoiceRoute:
         if not text.strip():
             raise ValueError("请在口播内容中填写要念出的台词，再生成。")
         if not use_preset and not is_link(reference_audio):
-            raise ValueError("参考音频无法读取，请重新上传或留空使用默认配音。")
+            raise ValueError("请上传一段清楚的参考录音，再生成。")
         graph = GraphBuilder()
         if use_preset:
             speaker = PRESET_VOICES.get(preset_voice)

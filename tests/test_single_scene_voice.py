@@ -58,5 +58,5 @@ class SingleSceneVoiceTest(unittest.TestCase):
     def test_rejects_unknown_preset_or_missing_requested_reference(self):
         with self.assertRaisesRegex(ValueError, "配音音色"):
             self.node.route("原台词", True, preset_voice="unknown")
-        with self.assertRaisesRegex(ValueError, "重新上传"):
+        with self.assertRaisesRegex(ValueError, "参考录音"):
             self.node.route("原台词", False)

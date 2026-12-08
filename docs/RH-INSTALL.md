@@ -56,9 +56,10 @@ the PyAV packet mux. Keep the host Torch and NumPy versions.
 The app passes `max_video_seconds=90` and `max_segment_seconds=30` explicitly.
 Callers of the earlier planner can still omit both. The workflow must preserve
 one continuous narration at 24 kHz, and return one 24 fps MP4. Verify both
-the preset and reference-voice branches through the actual application entry.
+the reference-voice branch through the actual application entry.
 
-Expose the VoiceRoute `preset_voice` dropdown as 口播音色. Its default keeps
-existing workflows on Xiaohe. When an uploaded recording selects the reference
-branch, the preset selection is ignored. Read back the field and verify each
-available preset before publishing the application.
+Set VoiceRoute `use_preset` to false and expose the audio upload as a required
+参考录音 field for this application. Verify that a missing upload is rejected
+before speech synthesis and that a valid recording drives the reference-voice
+branch. Other workflows can still use the optional `preset_voice` dropdown,
+which preserves Xiaohe as the default for those callers.

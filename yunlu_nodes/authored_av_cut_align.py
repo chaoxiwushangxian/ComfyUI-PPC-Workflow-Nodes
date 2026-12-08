@@ -7,6 +7,8 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
+from .decoded_speech_clock import decoded_speech_clock
+from .spoken_cut_timing import plan_spoken_cut_timing
 from .visual_opening_guard import AUTHORED_SCREEN, silent_shot_body
 
 
@@ -15,6 +17,11 @@ MIN_TEMPO = Fraction(17, 20)
 MAX_TEMPO = Fraction(23, 20)
 MAX_ANCHORED_PREFIX_TEMPO = Fraction(7, 6)
 SYNC_TAG = re.compile(r"<(?:d\b|audio\s|video\s)|<\|(?:singing|lyrics)|sing\s+the\s+lyrics|口播|歌词", re.I)
+PROTECTED_SPOKEN_SOURCES = (
+    "source_blocks", "speaker_units", "original_slots", "guide_enabled",
+    "continuation", "carry_image", "first_frame_enabled", "last_frame_enabled",
+    "authored_insert_windows",
+)
 
 
 def requested_boundaries(segment, count):
@@ -122,7 +129,26 @@ def tempo(samples, rate, speed):
     return torch.frombuffer(bytearray(result.stdout), dtype=torch.float32).reshape(-1, channels).T
 
 
-def align(images, audio, intervals):
+def tempo_between_lines(samples, rate, speed, count):
+    """Give atempo enough trailing audio to flush even very short gaps."""
+    size = samples.shape[-1]
+    tail_size = min(size, rate // 8)
+    tail = samples[:, -tail_size:].flip(-1)
+    repeats = (rate // 8 + tail_size - 1) // tail_size
+    extended = torch.cat((samples, tail.repeat(1, repeats)), dim=-1)
+    retimed = tempo(extended, rate, speed)
+    if retimed.shape[-1] < count:
+        return None
+    retimed = retimed[:, :count].clone()
+    # Anchor the gap endpoint on its original waveform before joining the
+    # next interval. The crossfade lies entirely outside protected speech.
+    blend = min(count, size, rate // 200)
+    weights = torch.linspace(0, 1, blend, dtype=retimed.dtype)
+    retimed[:, -blend:] = torch.lerp(retimed[:, -blend:], samples[:, -blend:], weights)
+    return retimed
+
+
+def align(images, audio, intervals, *, preserve_spoken_intervals=False):
     waveform = audio.get("waveform")
     rate = audio.get("sample_rate")
     if (not isinstance(waveform, torch.Tensor) or waveform.ndim != 3 or waveform.shape[0] != 1
@@ -140,8 +166,13 @@ def align(images, audio, intervals):
     for start, end, before, after in intervals:
         speed = Fraction(end - start, after - before)
         source = pcm[:, at(start):at(end)]
-        retimed = tempo(source, rate, speed) if speed != 1 else source
         count = at(after) - at(before)
+        if preserve_spoken_intervals and speed != 1:
+            retimed = tempo_between_lines(source, rate, speed, count)
+            if retimed is None:
+                return None
+        else:
+            retimed = tempo(source, rate, speed) if speed != 1 else source
         residual = count - retimed.shape[-1]
         tolerance = min(round(rate / FPS), round(count * 0.02))
         if speed != 1 and tolerance < abs(residual) <= round(rate / FPS):
@@ -155,6 +186,14 @@ def align(images, audio, intervals):
         # before a small exact-length resample instead of adding silence.
         if abs(residual) > tolerance or not torch.isfinite(retimed).all():
             return None
+        if preserve_spoken_intervals and speed == 1 and residual:
+            # Frame-to-sample rounding can disagree by one sample after shifting
+            # an interval. Keep all existing speech samples in their own order.
+            if abs(residual) != 1:
+                return None
+            retimed = (torch.cat((retimed, retimed[:, -1:]), dim=-1) if residual > 0
+                       else retimed[:, :count])
+            residual = 0
         if residual:
             retimed = F.interpolate(retimed.unsqueeze(0), size=count, mode="linear", align_corners=False)[0]
         chunks.append(retimed)
@@ -185,30 +224,50 @@ class PPCAuthoredAVCutAlign:
         return {"required": {"images": ("IMAGE",), "audio": ("AUDIO",),
                              "segment_json": ("STRING", {"forceInput": True})},
                 "optional": {"enabled": ("BOOLEAN", {"default": False}),
-                             "align_verified_prefix": ("BOOLEAN", {"default": False})}}
+                             "align_verified_prefix": ("BOOLEAN", {"default": False}),
+                             "align_spoken": ("BOOLEAN", {"default": False}),
+                             "spoken_vad": ("STRING", {"default": "", "forceInput": True})}}
 
-    def apply(self, images, audio, segment_json, enabled=False, align_verified_prefix=False):
+    def apply(self, images, audio, segment_json, enabled=False, align_verified_prefix=False,
+              align_spoken=False, spoken_vad=""):
         def skipped(reason, **extra):
             return images, audio, json.dumps({"applied": False, "reason": reason, **extra})
 
         if not enabled:
             return skipped("disabled")
         try:
-            target = requested_boundaries(json.loads(segment_json), len(images))
+            segment = json.loads(segment_json)
+            spoken = align_spoken and segment.get("text_only_authored_take") is True
+            if spoken:
+                if (segment.get("keep_count") != len(images) or segment.get("keep_start") != 0
+                        or segment.get("raw_passthrough") is not True
+                        or any(segment.get(key) for key in PROTECTED_SPOKEN_SOURCES)):
+                    return skipped("incompatible_spoken_cut_group")
+                clock = decoded_speech_clock(audio, spoken_vad, len(images), FPS)
+                if clock is None:
+                    return skipped("speech_clock_unverified")
+                shots = segment["authored_shots"]
+                target = [shot["start_frame"] for shot in shots] + [len(images)]
+            else:
+                target = requested_boundaries(segment, len(images))
             if not target:
                 return skipped("not_a_protected_silent_cut_group")
             observed = detected_cuts(images)
             if observed == target[1:-1]:
                 return skipped("already_aligned", observed=observed)
-            intervals = verified_intervals(observed, target)
-            if not intervals and align_verified_prefix:
-                intervals = verified_prefix_intervals(observed, target)
+            if spoken:
+                intervals = plan_spoken_cut_timing(shots, observed, clock[2], len(images))
+            else:
+                intervals = verified_intervals(observed, target)
+                if not intervals and align_verified_prefix:
+                    intervals = verified_prefix_intervals(observed, target)
             if not intervals:
                 return skipped("ambiguous_or_excessive_cut_shift", observed=observed, planned=target[1:-1])
-            output = align(images, audio, intervals)
+            output = (align(images, audio, intervals, preserve_spoken_intervals=True)
+                      if spoken else align(images, audio, intervals))
             if output is None:
                 return skipped("audio_alignment_unverified", observed=observed, planned=target[1:-1])
-        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError):
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError, KeyError):
             return skipped("alignment_unavailable")
         updated_images, updated_audio, residuals = output
         return updated_images, updated_audio, json.dumps({

@@ -1,8 +1,17 @@
 """Select only one fixed narration recipe at execution time."""
 
-def _preset(graph, text):
+PRESET_VOICES = {
+    "小何（女声）": "zh_female_xiaohe_uranus_bigtts",
+    "Vivi（女声）": "zh_female_vv_uranus_bigtts",
+    "云舟（男声）": "zh_male_m191_uranus_bigtts",
+    "小天（男声）": "zh_male_taocheng_uranus_bigtts",
+}
+DEFAULT_PRESET_VOICE = "小何（女声）"
+
+
+def _preset(graph, text, speaker):
     return graph.node(
-        "RH_BytedanceDoubaoSeedTts20", text=text, model="", speaker="zh_female_xiaohe_uranus_bigtts",
+        "RH_BytedanceDoubaoSeedTts20", text=text, model="", speaker=speaker,
         format="wav", speech_rate=10, pitch=0, loudness_rate=0, silence_duration=0,
         sample_rate="", explicit_language="", explicit_dialect="", ssml="", section_id="",
         context_texts="像真人口播一样自然地说，语调有起伏、有抑扬顿挫，按标点自然停顿，感叹句和问句要带出情绪，不要平铺直叙。",
@@ -52,10 +61,13 @@ class PPCSingleSceneVoiceRoute:
     def INPUT_TYPES(cls):
         return {
             "required": {"text": ("STRING", {"forceInput": True}), "use_preset": ("BOOLEAN", {"forceInput": True})},
-            "optional": {"reference_audio": ("AUDIO", {"rawLink": True})},
+            "optional": {
+                "reference_audio": ("AUDIO", {"rawLink": True}),
+                "preset_voice": (list(PRESET_VOICES), {"default": DEFAULT_PRESET_VOICE}),
+            },
         }
 
-    def route(self, text, use_preset, reference_audio=None):
+    def route(self, text, use_preset, reference_audio=None, preset_voice=DEFAULT_PRESET_VOICE):
         from comfy_execution.graph_utils import GraphBuilder, is_link
 
         if not text.strip():
@@ -63,5 +75,11 @@ class PPCSingleSceneVoiceRoute:
         if not use_preset and not is_link(reference_audio):
             raise ValueError("参考音频无法读取，请重新上传或留空使用默认配音。")
         graph = GraphBuilder()
-        audio = _preset(graph, text) if use_preset else _reference(graph, text, reference_audio)
+        if use_preset:
+            speaker = PRESET_VOICES.get(preset_voice)
+            if speaker is None:
+                raise ValueError("请选择页面提供的配音音色，或上传参考录音。")
+            audio = _preset(graph, text, speaker)
+        else:
+            audio = _reference(graph, text, reference_audio)
         return {"result": (audio,), "expand": graph.finalize()}

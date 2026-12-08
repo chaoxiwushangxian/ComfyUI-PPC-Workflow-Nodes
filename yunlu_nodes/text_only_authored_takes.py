@@ -126,8 +126,7 @@ def _prompt(selected, cast, header, postscript, previous_state):
         right = _clock(shot["end"] - start)
         body = shot["body"]
         if shot["turns"] and not shot["continues"]:
-            body += (f"\nPlay each marked line once in this shot. Finish the final syllable before "
-                     f"{right} seconds elapsed in this segment. Once its last marked line is spoken, "
+            body += ("\nPlay each marked line once in this shot. Once its last marked line is spoken, "
                      "leave the remaining action and the transition free of dialogue until the next marked line.")
         detail.append(f"[Shot {position}] From {left} to {right} seconds,\n{body}")
     postscript = _PRODUCTION_CREDIT.sub("", postscript).strip()

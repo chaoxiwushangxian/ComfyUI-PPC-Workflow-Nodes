@@ -61,8 +61,6 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
         short, _, _, _ = compile_case((5, 8, 7))
         [take] = short["segments"]
         self.assertIn("exact elapsed times in seconds: 5.000, 13.000.", take["prompt"])
-        for boundary in ("5.000", "13.000", "20.000"):
-            self.assertIn(f"Finish the final syllable before {boundary} seconds elapsed", take["prompt"])
         self.assertIn("keep the speaker's face and mouth outside the frame", take["prompt"])
         one_shot, _, _, _ = compile_case((20,))
         self.assertNotIn("Edit between", one_shot["segments"][0]["prompt"])
@@ -77,7 +75,6 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
         prompt = result["segments"][0]["prompt"]
         first, later = prompt.partition("[Shot 2]")[::2]
         self.assertNotIn("leave the remaining action", first)
-        self.assertNotIn("Finish the final syllable", first)
         self.assertEqual(later.count("leave the remaining action"), 2)
         self.assertEqual(prompt.count("<d>"), 3)
 

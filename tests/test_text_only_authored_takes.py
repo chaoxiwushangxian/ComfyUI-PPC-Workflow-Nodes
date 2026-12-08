@@ -128,6 +128,17 @@ class AuthoredTextOnlyTakesTest(unittest.TestCase):
                     marker = f"<d>[Chinese]台词{index}。</d>"
                     self.assertEqual(sum(take["prompt"].count(marker) for take in result["segments"]), 1)
 
+    def test_carryover_retains_completed_state_without_repeating_previous_shot_actions(self):
+        _, _, native, env = compile_case((10, 10, 9, 11))
+        env["raw"] = env["raw"].replace(
+            "与原视频一致性：碟子留在柜台。", "与原视频一致性：桂花留在碟中；第二只布袋的移动发生在本镜。")
+        result = plan_text_only_authored_takes(native, env, "自定义时长")
+        first, second = result["segments"]
+        opening = second["prompt"].split("[Shot 1]", 1)[0]
+        self.assertIn("桂花留在碟中", opening)
+        self.assertNotIn("第二只布袋的移动发生在本镜", opening)
+        self.assertIn("第二只布袋的移动发生在本镜", first["prompt"])
+
     def test_safe_shorter_groups_preserve_exact_thirty_second_boundary(self):
         for lengths, expected in (((15, 15), [360, 360]),
                                   ((15, 15.042), [360, 361]),

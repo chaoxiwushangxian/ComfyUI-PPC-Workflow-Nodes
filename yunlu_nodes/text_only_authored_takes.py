@@ -41,6 +41,7 @@ _PRODUCTION_CREDIT = re.compile(
     r"(?m)^【版权处理】[ \t]*\r?\n使用本次原创剧情与商品示例设定[。.]?[ \t]*(?:\r?\n|$)"
 )
 _CONTINUITY = ("与原视频一致性：", "连续性：", "衔接：")
+_PREVIOUS_SHOT_ACTION = re.compile(r"(?:发生|完成)在本镜(?:头)?|本镜(?:头)?(?:内)?(?:完成|发生)")
 _MUSIC_FIELD = ("音效BGM：", "背景音乐：", "配乐：", "BGM：")
 _NO_MUSIC = re.compile(r"无配乐|无背景音乐|不加配乐|不配乐")
 _EXPLICIT_REFERENCE = re.compile(r"<(?:Picture|Audio|Video)\s+\d+>", re.I)
@@ -143,8 +144,11 @@ def _prompt(selected, cast, header, postscript, previous_state):
     start = selected[0]["start"]
     character_labels = "\n".join(f"<Subject {number}> (S{number}): {actor}" for actor, number in cast.items())
     detail = []
-    if previous_state:
-        detail.append(f"At the opening, carry forward this authored state: {previous_state} "
+    # A completed action explicitly scoped to the previous shot is not an opening state.
+    state = "".join(clause for clause in re.split(r"(?<=[；;。])", previous_state)
+                    if not _PREVIOUS_SHOT_ACTION.search(clause)).strip().rstrip("；;")
+    if state:
+        detail.append(f"At the opening, carry forward this authored state: {state} "
                       "These are the results of actions already completed. Start in the new shot's "
                       "framing with that state in place. Do not replay earlier actions or lines.")
     for position, shot in enumerate(selected, 1):

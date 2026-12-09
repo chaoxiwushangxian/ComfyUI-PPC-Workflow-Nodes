@@ -7,8 +7,8 @@ import subprocess
 import torch
 import torch.nn.functional as F
 
-from .decoded_speech_clock import decoded_speech_clock
-from .spoken_cut_timing import plan_spoken_cut_timing
+from .decoded_speech_clock import decoded_speech_clock, quiet_frame_region
+from .spoken_cut_timing import SPEECH_MARGIN, plan_spoken_cut_timing
 from .visual_opening_guard import AUTHORED_SCREEN, silent_shot_body
 
 
@@ -16,6 +16,8 @@ FPS = 24
 MIN_TEMPO = Fraction(17, 20)
 MAX_TEMPO = Fraction(23, 20)
 MAX_ANCHORED_PREFIX_TEMPO = Fraction(7, 6)
+MAX_FINAL_QUIET_HOLD = 2
+MAX_FINAL_QUIET_MOTION = 0.015
 SYNC_TAG = re.compile(r"<(?:d\b|audio\s|video\s)|<\|(?:singing|lyrics)|sing\s+the\s+lyrics|口播|歌词", re.I)
 PROTECTED_SPOKEN_SOURCES = (
     "source_blocks", "speaker_units", "original_slots", "guide_enabled",
@@ -213,6 +215,41 @@ def align(images, audio, intervals, *, preserve_spoken_intervals=False):
     )
 
 
+def final_quiet_hold_intervals(images, clock, shots, observed):
+    """Make up a small remaining duration with a verified quiet ending."""
+    count = len(images)
+    if not observed or len(observed) != len(shots) - 1:
+        return None, 0
+    waveform, rate, speech = clock
+    start = max(end for _, end in speech) + SPEECH_MARGIN
+    if (start < observed[-1] or count - start < 2 * MAX_FINAL_QUIET_HOLD
+            or not quiet_frame_region(waveform, rate, FPS, start, count)):
+        return None, 0
+    tail = images[start:, ::8, ::8, :3].float()
+    motion = (tail[1:] - tail[:-1]).abs().mean(dim=(1, 2, 3))
+    if not bool(torch.isfinite(motion).all()) or float(motion.max()) > MAX_FINAL_QUIET_MOTION:
+        return None, 0
+    for hold in range(1, MAX_FINAL_QUIET_HOLD + 1):
+        target = count - hold
+        trimmed_shots = [*shots[:-1], {**shots[-1], "end_frame": target}]
+        intervals = plan_spoken_cut_timing(trimmed_shots, observed, speech, count, output_frames=target)
+        if intervals:
+            return intervals, hold
+    return None, 0
+
+
+def extend_quiet_ending(images, audio, hold):
+    waveform = audio["waveform"]
+    expected_samples = round(Fraction((len(images) + hold) * audio["sample_rate"], FPS))
+    remaining = expected_samples - waveform.shape[-1]
+    if not 0 < remaining <= min(waveform.shape[-1], -(-hold * audio["sample_rate"] // FPS)):
+        return None
+    # Reflect only verified quiet audio, starting at the existing end sample.
+    tail = waveform[..., -remaining:].flip(-1)
+    last_images = images[-1:].expand(hold, *images.shape[1:])
+    return torch.cat((images, last_images)), {**audio, "waveform": torch.cat((waveform, tail), dim=-1)}
+
+
 class PPCAuthoredAVCutAlign:
     CATEGORY = "PPC/Shot isolation"
     FUNCTION = "apply"
@@ -255,8 +292,11 @@ class PPCAuthoredAVCutAlign:
             observed = detected_cuts(images)
             if observed == target[1:-1]:
                 return skipped("already_aligned", observed=observed)
+            final_hold = 0
             if spoken:
                 intervals = plan_spoken_cut_timing(shots, observed, clock[2], len(images))
+                if not intervals:
+                    intervals, final_hold = final_quiet_hold_intervals(images, clock, shots, observed)
             else:
                 intervals = verified_intervals(observed, target)
                 if not intervals and align_verified_prefix:
@@ -270,11 +310,18 @@ class PPCAuthoredAVCutAlign:
         except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError, RuntimeError, KeyError):
             return skipped("alignment_unavailable")
         updated_images, updated_audio, residuals = output
-        return updated_images, updated_audio, json.dumps({
+        report = {
             "applied": True, "observed": observed, "planned": target[1:-1],
             "aligned_until_frame": intervals[-1][1],
             "audio_residual_samples": residuals, "frames": len(updated_images),
-        })
+        }
+        if final_hold:
+            extended = extend_quiet_ending(updated_images, updated_audio, final_hold)
+            if extended is None:
+                return skipped("audio_alignment_unverified", observed=observed, planned=target[1:-1])
+            updated_images, updated_audio = extended
+            report.update(final_quiet_hold_frames=final_hold, frames=len(updated_images))
+        return updated_images, updated_audio, json.dumps(report)
 
 
 NODE_CLASS_MAPPINGS = {"PPCAuthoredAVCutAlign": PPCAuthoredAVCutAlign}

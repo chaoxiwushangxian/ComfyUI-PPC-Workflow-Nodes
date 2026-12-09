@@ -10,8 +10,12 @@ MIN_QUIET_TEMPO = Fraction(2, 3)
 MAX_QUIET_TEMPO = Fraction(3, 2)
 
 
-def plan_spoken_cut_timing(authored_shots, observed_cuts, speech_frames, frame_count):
+def plan_spoken_cut_timing(authored_shots, observed_cuts, speech_frames, frame_count, *, output_frames=None):
     """Return source/output frame intervals, or None if a safe map is unavailable."""
+    if output_frames is None:
+        output_frames = frame_count
+    if type(output_frames) is not int or not 0 < output_frames <= frame_count:
+        return None
     if len(authored_shots) < 2 or len(observed_cuts) != len(authored_shots) - 1:
         return None
     if not speech_frames or any(type(frame) is not int for frame in observed_cuts):
@@ -23,7 +27,7 @@ def plan_spoken_cut_timing(authored_shots, observed_cuts, speech_frames, frame_c
     expected_left = 0
     for shot, left, right in zip(authored_shots, observed, observed[1:]):
         target_left, target_right = shot["start_frame"], shot["end_frame"]
-        if (target_left != expected_left or not target_left < target_right <= frame_count
+        if (target_left != expected_left or not target_left < target_right <= output_frames
                 or right - left < 2 or len(shot["dialogue"]) > 1):
             return None
         expected_left = target_right
@@ -55,4 +59,4 @@ def plan_spoken_cut_timing(authored_shots, observed_cuts, speech_frames, frame_c
             intervals.append((left, left + source_size, target_left, target_left + target_size))
             left += source_size
             target_left += target_size
-    return intervals if expected_left == frame_count else None
+    return intervals if expected_left == output_frames else None

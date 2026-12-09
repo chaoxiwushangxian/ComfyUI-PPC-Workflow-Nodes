@@ -119,6 +119,60 @@ class AuthoredAVCutAlignTest(unittest.TestCase):
                 if accepted:
                     self.assertEqual(result[1]["waveform"].shape[-1], 24000)
 
+
+    def test_last_two_frames_can_hold_only_after_verified_quiet_speech(self):
+        edges = [0, 120, 312, 480]
+        group = {
+            "text_only_authored_take": True, "keep_count": 480, "keep_start": 0, "raw_passthrough": True,
+            "authored_shots": [
+                {"start_frame": a, "end_frame": b, "dialogue": ["line"]}
+                for a, b in zip(edges, edges[1:])
+            ],
+        }
+        video = torch.zeros(480, 8, 8, 3)
+        video[118:340] = 0.2
+        video[340:] = 0.4
+        waveform = torch.linspace(0.001, 0.01, 640000).reshape(1, 1, -1)
+        audio = {"sample_rate": 32000, "waveform": waveform}
+        clock = "2.560-3.460,3.980-4.705,10.280-11.165,13.030-13.975,16.270-17.110,17.630-18.530,18.770-19.675"
+        detector = "yunlu_nodes.authored_av_cut_align.detected_cuts"
+        quiet_tempo = "yunlu_nodes.authored_av_cut_align.tempo_between_lines"
+
+        def stretch_quiet(wave, rate, speed, count):
+            self.assertGreaterEqual(float(speed), 2 / 3)
+            return wave[:, :1].expand(-1, count)
+
+        with patch(detector, return_value=[118, 340]), patch(quiet_tempo, side_effect=stretch_quiet):
+            frames, sound, raw = self.node.apply(video, audio, json.dumps(group), True, align_spoken=True,
+                                                   spoken_vad=clock)
+        report = json.loads(raw)
+        self.assertEqual(report["final_quiet_hold_frames"], 2)
+        self.assertEqual(frames.shape[0], 480)
+        self.assertEqual(sound["waveform"].shape[-1], 640000)
+        self.assertTrue(torch.equal(frames[-3:], video[-1:].expand(3, -1, -1, -1)))
+        self.assertTrue(torch.equal(sound["waveform"][..., -2667:],
+                                    sound["waveform"][..., -5334:-2667].flip(-1)))
+        marker = waveform[..., 521000:521400]
+        # This protected word is shifted earlier, with its original PCM. It is not stretched.
+        pos = 521000 + round(384 * 32000 / 24) - round(388 * 32000 / 24)
+        self.assertTrue(torch.equal(sound["waveform"][..., pos:pos + 400], marker))
+
+        loud_tail = waveform.clone()
+        loud_tail[..., 635000:] = 0.03
+        visible_tail_action = video.clone()
+        visible_tail_action[478:] = 0.7
+        for picture, track, timing in (
+            (video, {"sample_rate": 32000, "waveform": loud_tail}, clock),
+            (visible_tail_action, audio, clock),
+            (video, audio, clock.replace("19.675", "19.951")),
+        ):
+            with self.subTest(clock=timing), patch(detector, return_value=[118, 340]):
+                images, sound, raw = self.node.apply(picture, track, json.dumps(group), True, align_spoken=True,
+                                                       spoken_vad=timing)
+            self.assertFalse(json.loads(raw)["applied"])
+            self.assertIs(images, picture)
+            self.assertIs(sound, track)
+
     def test_missing_encoder_does_not_retime_just_the_video(self):
         with patch("yunlu_nodes.authored_av_cut_align.detected_cuts", side_effect=FileNotFoundError):
             images, sound, audit = self.node.apply(self.video, self.audio, json.dumps(self.metadata), True)

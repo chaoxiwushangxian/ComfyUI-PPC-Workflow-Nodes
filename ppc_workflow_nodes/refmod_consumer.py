@@ -647,6 +647,7 @@ def _vip_entry():
     # Character file occupies 1 video budget. Ordinary videos max 2 when file mode is on.
     if n_vid > 3 - int(use is True) - int(prod):
         raise ValueError("VIP_VIDEO_BUDGET_CHARACTER_ALLOWS_MAX_2_ORDINARY_VIDEOS" if not prod else "VIP_VIDEO_BUDGET_PERSON_PRODUCT_ALLOWS_MAX_1_ORDINARY_VIDEO")
+    ordinary_images = [i for i in range(1, 10) if values["image_" + str(i)]]
     scene_slot = None
     try:
         scene = scene_image
@@ -667,7 +668,14 @@ def _vip_entry():
     if mixed > 12:
         raise ValueError("VIP_MIXED_REF_BUDGET_EXCEEDED")
     values["input_bindings_json"] = json.dumps(bindings, separators=(",", ":")) if bindings else "{}"
+    wardrobe_only = False
+    if use is True and g.get("authored_prompt") and not g.get("vip_in_multi_window"):
+        model_prompt, wardrobe_only = _vip_single_authored_prompt(
+            model_prompt, g["authored_prompt"], scene_slot, ordinary_images, g.get("reference_routing_json", "")
+        )
     if prod:
+        if wardrobe_only or g.get("vip_authored_wardrobe_only"):
+            values["vip_authored_wardrobe_only"] = True
         return _vip_product_bundle(values, model_prompt, scene_slot, use is True)
     preface = "subject_definitions:\n{{character_ref}}: 本镜人物身份与外貌只来自人物一致性文件，不要换成其他人。\n"
     preface += "台词约束：只说出提示词里已经写明的台词原文，不要增删、重复或改写任何字词，不要插入台词之外的音节、语气词或口头禅。句与句之间只按提示词标注的停顿保持静音，静音期间不要出声。\n"
@@ -847,7 +855,9 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on):
     owner = values["owner_tag"]
     lines = ["subject_definitions:"]
     if person_on:
-        lines.append("{{person_ref}} is <Subject 1>, the only person in the video. Face, hair, body and clothing come only from {{person_ref}} and stay unchanged for the whole shot; the person is never replaced.")
+        wardrobe_directed = values.get("vip_authored_wardrobe_only") is True
+        identity = "Face, hair, and body" if wardrobe_directed else "Face, hair, body and clothing"
+        lines.append("{{person_ref}} is <Subject 1>, the only person in the video. " + identity + " come only from {{person_ref}} and stay unchanged for the whole shot; the person is never replaced.")
     lines.append("{{product_ref}} is the product held and shown by <Subject 1>. Its shape, color, buttons, materials and printed details come only from {{product_ref}} and stay unchanged; it is the only handheld object, held naturally in one hand.")
     lines.append("No subtitles, captions, explanatory text or titles appear at any time. All spoken language is heard only, never rendered as text.")
     lines.append("Mouth logic: the lips open only while an assigned line is being spoken, with clearly visible mouth movement matching each syllable; as soon as each line ends the lips close and stay closed during every pause and every gesture, until the next assigned line begins.")
@@ -855,6 +865,7 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on):
     if scene_slot is not None:
         lines.append("<Picture %d>: environment reference only (background, room layout and lighting); no person from <Picture %d> appears." % (scene_slot, scene_slot))
     v = dict(values)
+    v.pop("vip_authored_wardrobe_only", None)
     v["generation_prompt"] = "\n".join(lines) + "\n" + model_prompt
     v.update(use_product=True, product_base64=pb, product_sha256=ps, product_bytes=pn, product_owner_tag=owner)
     return _dual_safe_bundle(**v)
@@ -864,6 +875,109 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on):
 # ===== 多窗联合编码驱动（循环外运行；每窗：人物资产RefMod + 商品资产RefMod + 本窗场景图 + 本窗提示词）=====
 # 不接上一窗末帧；资产 latent 直接作为参考块（不解码成 PNG 再编码）。
 # 只在循环外执行一次（所有输入都不依赖 forLoopStart），因此不会碰到 IDENode 循环 unique_id 问题。
+def _vip_authored_single_take(authored_prompt):
+    """Confirm an explicit uncut camera direction in one authored visual block."""
+    import re
+
+    if not isinstance(authored_prompt, str):
+        return False
+    sections = re.split(r"(?im)^\s*(?:detailed_description|详细分镜)\s*:", authored_prompt, maxsplit=1)
+    if len(sections) != 2:
+        return False
+    visual = re.split(r"(?im)^\s*(?:overall_soundscape|整体音景)\s*:", sections[1], maxsplit=1)[0]
+    visual = re.sub(r"<d\b[^>]*>.*?</d\s*>", "", visual, flags=re.I | re.S)
+    shots = re.findall(r"(?im)^\s*\[\s*(?:shot|镜头)\s*\d+\s*\]", visual)
+    if len(shots) != 1:
+        return False
+    continuity = re.compile(
+        r"\bsingle (?:fixed[- ]camera|continuous|uninterrupted) (?:shot|take)\b"
+        r"|\b(?:one|a) (?:continuous|uninterrupted) (?:shot|take)\b"
+        r"|\bno (?:push, pull, zoom or )?cuts?\b"
+        r"|一镜到底|(?:全程|始终)(?:不切镜|不切换机位|保持同一机位)",
+        re.I,
+    )
+    if not continuity.search(visual):
+        return False
+    positive = continuity.sub("", visual)
+    return not re.search(
+        r"\b(?:hard cut|cut(?:s|ting)? to|cutaway|new camera angle|switch(?:es)? (?:the )?(?:camera|angle|scene)|montage)\b"
+        r"|硬切|切至|切到|切换(?:机位|镜头|场景)|插入镜头|蒙太奇",
+        positive, re.I,
+    )
+
+
+def _vip_same_authored_window(previous, current):
+    """Keep asset, shot, and explicit boundary scope consistent across the seam."""
+    shot = previous.get("shot")
+    if type(shot) is not int or shot != current.get("shot"):
+        return False
+    for field in ("raw_passthrough", "boundary_image_inherit", "explicit_hard_cut"):
+        if previous.get(field) or current.get(field):
+            return False
+    return all(field in previous and field in current and previous[field] == current[field]
+               for field in ("original_slots", "bindings", "identity_subjects"))
+
+
+def _vip_clothing_only_slots(authored_prompt):
+    """Find ordinary image slots expressly limited to wardrobe."""
+    import re
+
+    visual = re.sub(r"<d\b[^>]*>.*?</d\s*>", "", authored_prompt, flags=re.I | re.S)
+    slots = re.findall(
+        r"<Picture\s+(\d+)>\s+(?:as\s+|for\s+)?(?:clothing|wardrobe)\s+only"
+        r"|<Picture\s+(\d+)>\s*(?:仅作|仅用于|只参考)(?:服装|穿搭)",
+        visual, re.I,
+    )
+    return sorted({int(a or b) for a, b in slots})
+
+
+def _vip_wardrobe_line(slot):
+    return (
+        f"<Picture {slot}> supplies clothing only. Ignore the clothing model's face, hair, age, "
+        "pose, accessories, lettering and backdrop. Use the person reference for identity and "
+        "the selected scene for the setting."
+    )
+
+
+def _vip_single_authored_prompt(model_prompt, authored_prompt, scene_slot, image_inputs, routing_json=""):
+    """Apply the user's visual intent to the actual compact image positions."""
+    import json
+
+    directions = []
+    if _vip_authored_single_take(authored_prompt):
+        directions.append(
+            "Use one continuous shot with the authored camera and setting for the full interval. "
+            "Keep the same person and scene throughout. No editorial cutaway or camera change."
+        )
+    if directions and scene_slot is not None:
+        model_prompt = _vip_bind_only_scene(model_prompt, scene_slot)
+    wardrobe = set(_vip_clothing_only_slots(authored_prompt))
+    if routing_json:
+        routing = json.loads(routing_json)
+        local_slots = [slot for slot in image_inputs if routing.get(f"route_slot_{slot}") in wardrobe
+                       and routing.get(f"crop_{slot}") is not True]
+    else:
+        local_slots = [1] if wardrobe == {1} and image_inputs == [1] else []
+    directions.extend(_vip_wardrobe_line(slot) for slot in local_slots)
+    if not directions:
+        return model_prompt, False
+    instruction = " ".join(directions)
+    heading, separator, remainder = model_prompt.partition("retention_analysis:")
+    if separator:
+        return heading + separator + "\n" + instruction + "\n" + remainder.lstrip("\n"), bool(local_slots)
+    return instruction + "\n" + model_prompt, bool(local_slots)
+
+
+def _vip_bind_only_scene(prompt, local_slot):
+    """Bind the single explicit scene symbol without changing quoted speech."""
+    import re
+
+    chunks = re.split(r"(<d\b[^>]*>.*?</d\s*>)", prompt, flags=re.I | re.S)
+    chunks[::2] = [re.sub(r"<Scene\s+1>", f"<Picture {local_slot}>", chunk, flags=re.I)
+                   for chunk in chunks[::2]]
+    return "".join(chunks)
+
+
 def _vip_mw_main():
     import builtins, json, re, traceback
     g = globals()
@@ -976,6 +1090,13 @@ def _vip_mw_main():
             raise ValueError("VIP_MW_DIALOGUE_CHANGED_BY_CONSTRAINTS")
         return out
 
+    single_take = use and n_scene <= 1 and _vip_authored_single_take(g.get("authored_prompt"))
+    authored = g.get("authored_prompt")
+    wardrobe = _vip_clothing_only_slots(authored) if use and authored else []
+    incoming = [False] + [
+        single_take and _vip_same_authored_window(before, after)
+        for before, after in zip(segs, segs[1:])
+    ]
     positives = []
     for i, seg in enumerate(segs):
         base = seg.get("prompt") or ""
@@ -994,10 +1115,22 @@ def _vip_mw_main():
             second_label = len(slot_imgs)
         primary_label = (len(slot_imgs) + 1) if primary is not None else None
         lines = ["MULTI-WINDOW SYSTEM CONSTRAINTS (never spoken, never narrated, never rendered as on-screen text):"]
-        if i > 0:
+        same_take = incoming[i]
+        if single_take and (i == 0 or same_take) and n_scene == 1:
+            prompt = _vip_bind_only_scene(prompt, primary_label)
+        selected = seg.get("original_slots", img_map)
+        wardrobe_slots = [img_map[slot] for slot in wardrobe if slot in img_map and slot in selected]
+        g["vip_authored_wardrobe_only"] = bool(wardrobe_slots)
+        if wardrobe_slots:
+            for slot in wardrobe_slots:
+                lines.append(_vip_wardrobe_line(slot))
+        if same_take:
+            lines.append("Continue the authored single take with the same camera position, framing, scene and person. No cutaway or change of camera.")
+        elif i > 0:
             lines.append("This window opens on a new camera angle of the same scene, a deliberate cut; it does not continue from any previous frame.")
         if use:
-            lines.append("The person is exactly the supplied character reference in every window: same face, hair, body and clothing; the person is never replaced.")
+            appearance = "face, hair, and body" if wardrobe_slots else "face, hair, body and clothing"
+            lines.append("The person is exactly the supplied character reference in every window: same " + appearance + "; the person is never replaced.")
             lines.append("Clothing is only worn; it is never held up, hung on a hanger, laid out or presented as an item.")
             lines.append("The lips are closed on the first frame; they open only while a line in this window's dialogue tags is being spoken, close during every pause, and stay closed after the last line until the window ends.")
         if prod:
@@ -1019,7 +1152,12 @@ def _vip_mw_main():
         g["scene_image"] = primary
         g["generation_prompt"] = prompt
         g["length"] = frames
-        b = _vip_entry()
+        g["vip_in_multi_window"] = True
+        try:
+            b = _vip_entry()
+        finally:
+            g.pop("vip_in_multi_window", None)
+            g.pop("vip_authored_wardrobe_only", None)
         if type(b) is not dict or "positive" not in b:
             raise ValueError("VIP_MW_WINDOW_ENCODE_NO_BUNDLE:%d" % i)
         pos = b["positive"]
@@ -1030,6 +1168,10 @@ def _vip_mw_main():
                                "scene_primary_label": primary_label, "scene_second_label": second_label,
                                "images": len(slot_imgs) + int(primary is not None),
                                "dialogue_tags": len(re.findall(r"<d>.*?</d>", prompt, flags=re.S))})
+    rep["continuity"] = [
+        {"guide": guide, "carry": carry}
+        for guide, carry in zip(incoming, incoming[1:] + [False])
+    ]
     rep["success"] = True
     _mw_report = json.dumps(rep, ensure_ascii=False)
     return {"positive": positives, "report": _mw_report}
@@ -1114,7 +1256,10 @@ class PPCRefModSingle:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return _types(cls._FIELDS)
+        contract = _types(cls._FIELDS)
+        contract["optional"] = {"authored_prompt": ("STRING", {"forceInput": True}),
+                                "reference_routing_json": ("STRING", {"forceInput": True})}
+        return contract
 
     RETURN_TYPES = ("*",)
     RETURN_NAMES = ("result",)
@@ -1149,13 +1294,23 @@ class PPCRefModMultiWindow:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return _types(cls._FIELDS)
+        contract = _types(cls._FIELDS)
+        contract["optional"] = {"authored_prompt": ("STRING", {"forceInput": True})}
+        return contract
 
-    RETURN_TYPES = ("*",)
-    RETURN_NAMES = ("result",)
+    RETURN_TYPES = ("*", "STRING")
+    RETURN_NAMES = ("result", "continuity")
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Multi-window RefMod consumer. Each window uses one encode call, not a second pass."
 
     def run(self, **inputs):
-        return (invoke(_vip_mw_safe, _prepare_call(inputs)),)
+        import json
+
+        result = invoke(_vip_mw_safe, _prepare_call(inputs))
+        report = json.loads(result["report"])
+        edges = report.get("continuity")
+        if not edges:
+            count = min(10, max(1, int(inputs.get("window_count") or 1)))
+            edges = [{"guide": False, "carry": False} for _ in range(count)]
+        return result, json.dumps({"windows": edges}, separators=(",", ":"))

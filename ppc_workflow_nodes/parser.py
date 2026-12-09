@@ -115,7 +115,7 @@ _NARRATOR_RECAP = re.compile(
     rf"\b{_NARRATOR_ROLE}(?:'s)? voice identity from <Audio ([1-9]\d*)>(?=[.,;]|$)", re.I)
 
 
-def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscreen_narrator=False):
+def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False):
     parsed = json.loads(input_text)
     source = parsed.get("prompt", "")
     assert source.strip() and len(source) <= 24000, "prompt_invalid"
@@ -182,6 +182,17 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
                 lambda m: "" if int(m[1]) in narrator_slots else m[0], line
             ) if narrator_slots else line
             background.update(int(slot) for slot in re.findall(r"<Audio\s+(\d+)>", remaining))
+    if external_character_asset is True or external_character_asset == "true":
+        wardrobe_pattern = re.compile(
+            r"<Picture\s+(\d+)>\s+(?:as\s+|for\s+)?(?:clothing|wardrobe)\s+only"
+            r"|<Picture\s+(\d+)>\s*(?:仅作|仅用于|只参考)(?:服装|穿搭)", re.I
+        )
+        wardrobe_slots = {int(a or b) for a, b in wardrobe_pattern.findall(
+            re.sub(r"<d\b[^>]*>.*?</d\s*>", "", header + "\n" + body, flags=re.I | re.S)
+        )}
+        if wardrobe_slots:
+            banks = {subject: [slot for slot in slots if slot not in wardrobe_slots]
+                     for subject, slots in banks.items()}
     voice_candidates = [x for x in inventory["audios"] if x not in background]
     masked = re.sub(r"<d>.*?</d>", _blank_dialogue, body, flags=re.S)
     marks = list(_SHOT.finditer(masked))
@@ -279,10 +290,10 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
     }
 
 
-def run_parser(input_text, scene_scope_contract=False, bind_offscreen_narrator=False):
+def run_parser(input_text, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False):
     text = "" if input_text is None else input_text
     try:
-        return pack_success(build_parser_result(text, scene_scope_contract, bind_offscreen_narrator))
+        return pack_success(build_parser_result(text, scene_scope_contract, bind_offscreen_narrator, external_character_asset))
     except Exception as exc:
         return pack_error(exc)
 
@@ -292,7 +303,8 @@ class PPCStoryboardParser:
     def INPUT_TYPES(cls):
         return {"required": {"input_text": ("STRING", {"forceInput": True})},
                 "optional": {"scene_scope_contract": ("BOOLEAN", {"default": False}),
-                             "bind_offscreen_narrator": ("BOOLEAN", {"default": False})}}
+                             "bind_offscreen_narrator": ("BOOLEAN", {"default": False}),
+                             "external_character_asset": ("BOOLEAN", {"default": False, "forceInput": True})}}
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
     RETURN_NAMES = ("result_text", "result_json", "has_error")
@@ -300,5 +312,5 @@ class PPCStoryboardParser:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Parse a prepared storyboard JSON object. Does not accept code."
 
-    def run(self, input_text, scene_scope_contract=False, bind_offscreen_narrator=False):
-        return run_parser(input_text, scene_scope_contract, bind_offscreen_narrator)
+    def run(self, input_text, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False):
+        return run_parser(input_text, scene_scope_contract, bind_offscreen_narrator, external_character_asset)

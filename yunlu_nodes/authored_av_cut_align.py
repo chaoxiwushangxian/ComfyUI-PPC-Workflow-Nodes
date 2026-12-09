@@ -280,10 +280,10 @@ class PPCAuthoredAVCutAlign:
                         or segment.get("raw_passthrough") is not True
                         or any(segment.get(key) for key in PROTECTED_SPOKEN_SOURCES)):
                     return skipped("incompatible_spoken_cut_group")
-                clock = decoded_speech_clock(audio, spoken_vad, len(images), FPS)
+                shots = segment["authored_shots"]
+                clock = decoded_speech_clock(audio, spoken_vad, len(images), FPS, authored_shots=shots)
                 if clock is None:
                     return skipped("speech_clock_unverified")
-                shots = segment["authored_shots"]
                 target = [shot["start_frame"] for shot in shots] + [len(images)]
             else:
                 target = requested_boundaries(segment, len(images))

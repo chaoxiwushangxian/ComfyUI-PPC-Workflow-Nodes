@@ -1,6 +1,10 @@
+import json
 import unittest
 from fractions import Fraction
 
+import torch
+
+from yunlu_nodes.decoded_speech_clock import decoded_speech_clock
 from yunlu_nodes.spoken_cut_timing import plan_spoken_cut_timing
 
 
@@ -28,6 +32,31 @@ class SpokenCutTimingTest(unittest.TestCase):
             [(src_start, src_end, dst_start, dst_end)] = [
                 interval for interval in edits if interval[0] <= start < end <= interval[1]]
             self.assertEqual(src_end - src_start, dst_end - dst_start)
+
+
+    def test_authored_word_clock_accepts_exact_timing_and_rejects_uncertain_dialogue(self):
+        audio = {"sample_rate": 32000, "waveform": torch.zeros(1, 2, 160000)}
+        authored = [{"dialogue": [{"text": "静观花开。"}]}, {"dialogue": [{"text": "听见风来。"}]}]
+        stamps = [[300, 450], [455, 580], [590, 750], [760, 900],
+                  [2300, 2440], [2450, 2600], [2610, 2800], [2810, 2950]]
+        result = {"text": "静 观 花 开 听 见 风 来", "timestamp": stamps}
+
+        def decode(payload, shots=authored):
+            return decoded_speech_clock(audio, json.dumps(payload), 120, 24, authored_shots=shots)
+
+        self.assertEqual(decode(result)[2], [(7, 22), (55, 71)])
+        self.assertEqual(decode({**result, "text": "静 观 花 开 听 见 风 莱"})[2], [(7, 22), (55, 71)])
+        self.assertIsNone(decode(result, None))
+        for change in (
+            {"text": "静 观 花 开"},
+            {"text": "听 见 风 来 静 观 花 开"},
+            {"text": "静 观 花 开 听 见 海 浪"},
+            {"timestamp": [*stamps[:-1], [2799, 2951]]},
+            {"timestamp": [*stamps[:-1], [2810, 5099]]},
+            {"timestamp": [*stamps[:-1], [True, 2950]]},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(decode({**result, **change}))
 
     def test_decline_unsafe_or_unproven_cuts(self):
         timeline = shots([0, 120, 312, 480, 720], [True, True, True, False])

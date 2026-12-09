@@ -72,6 +72,57 @@ def chrome_length(images, fps):
         return 0
     return end
 
+
+AUTHORED_OPENING_GRAPHIC = re.compile(
+    r"\b(?:title card|intertitle|graphic card|end card|opening slate|hard cut|"
+    r"jump cut|flash frame|strobe|montage|letterbox)\b"
+    r"|标题卡|字卡|片头卡|片尾卡|黑边|硬切|快切|闪白|闪黑|蒙太奇",
+    re.I,
+)
+
+
+def fading_device_prefix(images, segment, fps):
+    body = silent_shot_body(segment)
+    if not body.strip() or AUTHORED_OPENING_GRAPHIC.search(body) or not 8 <= fps <= 120:
+        return 0
+
+    confirmation = max(3, round(fps / 6))
+    limit = min(round(fps * .75), len(images) - confirmation)
+    minimum = max(2, round(fps / 4))
+    if limit < minimum or min(images.shape[1:3]) < 48:
+        return 0
+
+    # Read only the opening window. Retain source resolution for small status icons.
+    probe = images[:limit + confirmation]
+    top_rows = round(images.shape[1] * .035)
+    bottom_rows = round(images.shape[1] * .02)
+    top = probe[:, :top_rows].detach().float().mean(dim=-1)
+    bottom = probe[:, -bottom_rows:].detach().float().mean(dim=-1)
+    dark_top = (top < .08).float().mean(dim=(1, 2))
+    dark_bottom = (bottom < .08).float().mean(dim=(1, 2))
+    # Device status bars have sparse bright markings distributed across the row.
+    icon_bands = torch.stack(
+        [(part > .5).float().mean(dim=(1, 2)) for part in top.tensor_split(3, dim=2)],
+        dim=1,
+    )
+    status_bar = (dark_top > .60) & ((icon_bands >= .003) & (icon_bands <= .10)).all(dim=1)
+    if not (status_bar[:2] & (dark_bottom[:2] > .60)).all().item():
+        return 0
+
+    exits = (dark_bottom[:limit + 1] <= .35).nonzero()
+    if not len(exits):
+        return 0
+    end = int(exits[0].item())
+    if not minimum <= end <= limit:
+        return 0
+    # A fading status bar must disappear while the bezel is still visible.
+    # A conventional hard cut from a dark title or insert therefore cannot qualify.
+    if status_bar[end - 1].item():
+        return 0
+    if (dark_bottom[end:end + confirmation] > .35).any().item():
+        return 0
+    return end
+
 AUTHORED_LAYOUT = re.compile(r"分屏|拼图|拼贴|上下对照|split[- ]screen|side[- ]by[- ]side|collage|contact sheet|multi[- ]panel", re.I)
 
 
@@ -244,8 +295,10 @@ class PPCVisualOnlyOpeningGuard:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0,"min":8.0,"max":120.0})},
-                "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)}, "confirm_reference_page":("BOOLEAN", {"default":False})}}
-    def apply(self,images,segment_json,fps,confirm_reference_page=False,**reference_inputs):
+                "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)}, "confirm_reference_page":("BOOLEAN", {"default":False}),
+                            "repair_fading_device_prefix":("BOOLEAN", {"default":False})}}
+    def apply(self, images, segment_json, fps, confirm_reference_page=False,
+              repair_fading_device_prefix=False, **reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
@@ -264,6 +317,8 @@ class PPCVisualOnlyOpeningGuard:
         k=prefix_length(images,segment,fps)
         if not k:
             chrome = player_chrome_prefix(images, segment, fps)
+            if not chrome and repair_fading_device_prefix:
+                chrome = fading_device_prefix(images, segment, fps)
             if chrome:
                 fixed = images.clone()
                 fixed[:chrome] = images[chrome:chrome+1]

@@ -75,6 +75,38 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
             self.assertIs(got, images)
             self.assertEqual(count, 0)
 
+    def test_fading_device_repair_is_opt_in_and_only_changes_the_opening(self):
+        clean = torch.full((20, 288, 160, 3), .55)
+        device = clean[:12].clone()
+        device[:, :10] = 0
+        device[:, -6:] = 0
+        for start in (10, 63, 116):
+            device[:10, :10, start:start + 3] = .85
+        images = torch.cat((device, clean))
+        node = PPCVisualOnlyOpeningGuard()
+        flag = {"repair_fading_device_prefix": True}
+        plain = visual_metadata("The product slowly brightens.")
+        fixed, count = node.apply(images, json.dumps(plain), 24, **flag)
+        self.assertEqual(count, 12)
+        self.assertTrue(torch.equal(fixed[:12], clean[:1].expand_as(fixed[:12])))
+        self.assertTrue(torch.equal(fixed[12:], clean))
+        self.assertFalse(node.INPUT_TYPES()["optional"]["repair_fading_device_prefix"][1]["default"])
+
+        hard_device = device.clone()
+        hard_device[-2:] = hard_device[0]
+        for case, frames, meta, opts in (
+            ("default", images, plain, {}),
+            ("hard cut", torch.cat((hard_device, clean)), plain, flag),
+            ("interior", torch.cat((clean[:9], device, clean)), plain, flag),
+            ("authored title", images, visual_metadata("Open on a title card."), flag),
+            ("authored recording", images, visual_metadata("Show the player interface."), flag),
+            ("speech", images, {**plain, "visual_only": False, "text": "Hello."}, flag),
+        ):
+            with self.subTest(case=case):
+                unchanged, count = node.apply(frames, json.dumps(meta), 24, **opts)
+                self.assertIs(unchanged, frames)
+                self.assertEqual(count, 0)
+
     def test_authored_cut_repairs_only_cut_window(self):
         player = self.player()
         guard = PPCVisualOnlyOpeningGuard()
@@ -107,7 +139,7 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                             after.repeat(31, 1, 1, 1)))
         guard = PPCVisualOnlyOpeningGuard()
         self.assertEqual(tuple(guard.INPUT_TYPES()["optional"]),
-                         tuple(f"ref_{i}" for i in range(1, 10)) + ("confirm_reference_page",))
+                         tuple(f"ref_{i}" for i in range(1, 10)) + ("confirm_reference_page", "repair_fading_device_prefix"))
         self.assertFalse(guard.INPUT_TYPES()["optional"]["confirm_reference_page"][1]["default"])
 
         def request(metadata):

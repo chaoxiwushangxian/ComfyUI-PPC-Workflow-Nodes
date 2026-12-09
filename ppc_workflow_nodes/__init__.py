@@ -37,6 +37,7 @@ from .minimum_delivery import (
 from .opening_clause_projection import PPCOpeningClauseProjection
 from .parser import PPCStoryboardParser
 from .pause_policy import PPCPausePolicy
+from .single_scene_character_asset import PPCSingleSceneCharacterAsset
 from .single_scene_mux import PPCSingleScenePacketMux
 from .single_scene_quality import PPCSingleSceneQuality
 from .single_scene_segments import PPCSingleSceneAudioPlan, PPCSingleSceneFragment, PPCSingleSceneSegment
@@ -48,6 +49,7 @@ from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS, FIXED_TEXT_DISPLAY
 from .tranche5 import TRANCHE5_CLASS_MAPPINGS, TRANCHE5_DISPLAY
 
 NODE_CLASS_MAPPINGS = {
+    "PPCSingleSceneCharacterAsset": PPCSingleSceneCharacterAsset,
     "PPCSingleSceneAudioPlan": PPCSingleSceneAudioPlan,
     "PPCSingleSceneSegment": PPCSingleSceneSegment,
     "PPCSingleSceneFragment": PPCSingleSceneFragment,
@@ -95,6 +97,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCSingleSceneCharacterAsset": "PPC Single Scene Character Asset",
     "PPCSingleSceneAudioPlan": "PPC Single Scene Audio Plan",
     "PPCSingleSceneSegment": "PPC Single Scene Segment",
     "PPCSingleSceneFragment": "PPC Single Scene Fragment",

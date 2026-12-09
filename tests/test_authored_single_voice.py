@@ -104,6 +104,29 @@ class VisualVoiceReferenceTest(unittest.TestCase):
         self.assertIn("Keep coat rustle.", revised)
         self.assertIn("non_diegetic_music:\nNone.", revised)
 
+    def test_timbre_only_subject_declaration_in_a_silent_interval(self):
+        actual_style = (
+            "Subject 1 is the on-screen woman and speaker. She is (S1), with voice identity "
+            "referenced by <Audio 1>, used only as her voice-timbre reference and not as source dialogue. "
+            "<Picture 1> is a room reference."
+        )
+        source = self.source.replace(self.source.splitlines()[1], actual_style, 1)
+        revised, slots = self.route(source=source)
+        self.assertEqual(slots, [0, 0, 0])
+        self.assertIn("Keep coat rustle.", revised)
+        for alternate in (
+            source.replace("She is (S1)", "She is (S2)"),
+            source.replace("used only", "also used"),
+            source.replace("not as source dialogue", "as source dialogue"),
+            source + "\nPlay the uploaded audio.",
+            source + "\nUse <Audio 1> for ambience.",
+        ):
+            with self.subTest(alternate=alternate):
+                self.assertEqual(self.route(source=alternate), (self.prompt, [1, 2, 0]))
+        for segment in ({"visual_only": False}, {"text": "旁白"}, {"guide_enabled": True}):
+            with self.subTest(segment=segment):
+                self.assertEqual(self.route(source=source, **segment), (self.prompt, [1, 2, 0]))
+
     def test_default_and_speech_intervals_retain_references(self):
         for options in ({"enabled": False}, {"visual_only": False}, {"text": "原句"},
                         {"speaker_units": [{"subject": 1, "voice": 1}]}, {"guide_enabled": True},

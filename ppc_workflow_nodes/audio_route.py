@@ -162,6 +162,13 @@ PRIMARY_VOICE_DECLARATION = re.compile(
     r"with voice identity referenced by "
     r"<Audio (?P<audio>[1-9]\d*)>\.[ \t]*$", re.I | re.M,
 )
+TIMBRE_ONLY_DECLARATION = re.compile(
+    r"^[ \t]*(?:-[ \t]+)?(?:<Subject (?P<tagged>[1-9]\d*)>|Subject (?P<plain>[1-9]\d*))"
+    r"[ \t]+[^\r\n]+?\.[ \t]+(?:she|he|they) (?:is|are) \(S(?P<alias>[1-9]\d*)\), "
+    r"with voice identity referenced by <Audio (?P<audio>[1-9]\d*)>, "
+    r"used only as (?:her|his|their) voice[- ]timbre reference and not as source dialogue\.(?=[ \t]|$)",
+    re.I | re.M,
+)
 REFERENCE_PLAYBACK = re.compile(
     r"\b(?:play|reuse|include|loop|keep|preserve|retain)\b[^.!?\r\n]{0,70}"
     r"\b(?:uploaded|reference|supplied)\s+(?:audio|soundtrack|recording)\b"
@@ -188,11 +195,17 @@ def isolate_visual_voice_slots(payload, context, uploaded):
     definitions, separator, _ = source.partition("\nsummary:")
     if not separator or not definitions.startswith("subject_definitions:"):
         return None
-    bindings = list(PRIMARY_VOICE_DECLARATION.finditer(definitions))
-    declared = sorted(int(entry["audio"]) for entry in bindings)
+    bindings = [(entry["subject"], int(entry["audio"]))
+                for entry in PRIMARY_VOICE_DECLARATION.finditer(definitions)]
+    for entry in TIMBRE_ONLY_DECLARATION.finditer(definitions):
+        subject = entry["tagged"] or entry["plain"]
+        if subject != entry["alias"]:
+            return None
+        bindings.append((subject, int(entry["audio"])))
+    declared = sorted(audio for _, audio in bindings)
     all_uses = sorted(int(number) for number in VOICE_REFERENCE.findall(source))
     if (declared != sorted(set(uploaded)) or all_uses != declared
-            or len({entry["subject"] for entry in bindings}) != len(bindings)):
+            or len({subject for subject, _ in bindings}) != len(bindings)):
         return None
 
     # Keep authored soundscape details and remove only compiler-owned speech pacing

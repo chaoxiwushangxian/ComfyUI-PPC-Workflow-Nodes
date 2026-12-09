@@ -63,3 +63,10 @@ Set VoiceRoute `use_preset` to false and expose the audio upload as a required
 before speech synthesis and that a valid recording drives the reference-voice
 branch. Other workflows can still use the optional `preset_voice` dropdown,
 which preserves Xiaohe as the default for those callers.
+
+On workers that rewrite VideoHelperSuite temporary filenames, connect the
+sampled IMAGE to the Fragment node's optional `images` input. It encodes H.264
+at CRF 12 in the current task's private temporary directory. PacketMux then
+reuses those video packets. Older workflows may still supply a scoped
+`filename`; the two sources are mutually exclusive. Verify the `images` port
+in the worker's node catalog and check that the app returns a single MP4.

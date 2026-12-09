@@ -2,8 +2,11 @@
 
 import bisect
 import json
+import os
 import re
+import tempfile
 import uuid
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -162,10 +165,12 @@ class PPCSingleSceneFragment:
             "timeline_json": ("STRING", {"forceInput": True}),
             "state": ("STRING", {"forceInput": True}),
             "segment_index": ("INT", {"forceInput": True, "min": 0}),
+        }, "optional": {
             "filename": ("STRING", {"forceInput": True}),
+            "images": ("IMAGE",),
         }}
 
-    def append(self, timeline_json, state, segment_index, filename):
+    def append(self, timeline_json, state, segment_index, filename=None, images=None):
         import folder_paths
 
         entries = json.loads(state)
@@ -174,7 +179,52 @@ class PPCSingleSceneFragment:
             raise ValueError("分段顺序不完整，请重新生成。")
         root = Path(folder_paths.get_temp_directory()).resolve(strict=True)
         scope = root / FRAGMENT_DIR / plan["scope"]
-        clip = (root / filename).resolve(strict=True)
+        span = plan["segments"][segment_index]
+        if images is not None and not filename:
+            clip = write_scoped_video(scope, segment_index, images, span["end_frame"] - span["start_frame"])
+        elif images is None and filename:
+            clip = (root / filename).resolve(strict=True)
+        else:
+            raise ValueError("请为本段接入画面帧或临时片段文件。")
         if clip.parent != scope or clip.suffix.lower() != ".mp4":
             raise ValueError("片段超出本次合片临时目录。")
-        return (json.dumps([*entries, {**plan["segments"][segment_index], "path": str(clip)}]),)
+        return (json.dumps([*entries, {**span, "path": str(clip)}]),)
+
+
+def write_scoped_video(scope, index, images, expected_frames):
+    """Encode the sampled frames once, directly into this job's private cache."""
+    import av
+    import numpy as np
+
+    if images.ndim != 4 or images.shape[-1] != 3 or images.shape[0] != expected_frames:
+        raise ValueError("本段画面帧数或颜色格式与口播计划不符。")
+    _, height, width, _ = images.shape
+    if height < 2 or width < 2 or height % 2 or width % 2:
+        raise ValueError("本段画面的分辨率不能用于 H.264 编码。")
+    scope.mkdir(parents=True, exist_ok=True)
+    if scope.resolve(strict=True) != scope:
+        raise ValueError("本次视频的临时目录异常。")
+    target = scope / f"segment_{index + 1:05d}.mp4"
+    with tempfile.NamedTemporaryFile(dir=scope, suffix=".part", delete=False) as scratch:
+        temporary = Path(scratch.name)
+    try:
+        with av.open(str(temporary), "w", format="mp4", options={"video_track_timescale": "90000"}) as output:
+            stream = output.add_stream("libx264", rate=FPS)
+            stream.width = width
+            stream.height = height
+            stream.pix_fmt = "yuv420p"
+            stream.options = {"crf": "12"}
+            for frame_index, image in enumerate(images):
+                pixels = image.detach().cpu().float().numpy()
+                if not np.isfinite(pixels).all():
+                    raise ValueError("本段画面含无效像素，请重新生成。")
+                rgb = np.ascontiguousarray(np.clip(pixels * 255, 0, 255).astype(np.uint8))
+                frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                frame.pts = frame_index
+                frame.time_base = Fraction(1, FPS)
+                output.mux(stream.encode(frame))
+            output.mux(stream.encode(None))
+        os.replace(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return target

@@ -72,6 +72,32 @@ class FinalVisualWindowTest(unittest.TestCase):
             result, _, failed = run_policy(text, "")
             self.assertTrue(failed, result)
 
+    def test_explicit_english_whole_shot_hold(self):
+        for body, seconds in (
+            ("This shot has no dialogue, holding for 5 seconds. A timer shows 20 seconds.", 5),
+            ("Top-down view. The shot is dialogue-free and holds for 2.5 seconds.", 2.5),
+            ("This shot has no dialogue, holding for 5 seconds.\nSilent hold for 5 seconds.", 5),
+        ):
+            with self.subTest(body=body):
+                result, _, failed = run_policy(body)
+                self.assertFalse(failed, result)
+                self.assertEqual(json.loads(result)["shots"][-1]["hold_seconds"], seconds)
+
+    def test_english_whole_shot_hold_requires_unambiguous_silent_timing(self):
+        for body, expected in (
+            ("She is holding a package for 5 seconds.", "silent_hold_without_duration: shot=2"),
+            ("This shot has no dialogue. She is holding a package for 5 seconds.",
+             "silent_hold_without_duration: shot=2"),
+            ("This shot has no dialogue, do not hold for 5 seconds.", "silent_hold_without_duration: shot=2"),
+            ("<d>This shot has no dialogue, holding for 5 seconds.</d>", "silent_hold_without_duration: shot=2"),
+            ("This shot has no dialogue, holding for -5 seconds.", "invalid_silent_hold"),
+            ("This shot has no dialogue, holding for 5 seconds.\nSilent hold for 4 seconds.", "invalid_silent_hold"),
+        ):
+            with self.subTest(body=body):
+                result, _, failed = run_policy(body)
+                self.assertTrue(failed, result)
+                self.assertEqual(result, f"AssertionError: {expected}")
+
     def test_prohibited_hold_does_not_supply_the_visual_duration(self):
         def automatic_visual_seconds(body):
             plan = {

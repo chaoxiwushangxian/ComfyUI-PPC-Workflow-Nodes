@@ -21,6 +21,14 @@ _VALUE = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(?:seconds?\b|s\b|秒)", re.I)
 
 
 _VISUAL_STAY = re.compile(r"(?:^|[，,：:！？!?]|[.]\s+)\s*(?:镜头|画面|本镜)?停留\s*(\d+(?:\.\d+)?)\s*秒(?=\s*$|[，,。；;！？!?])")
+_ENGLISH_VISUAL_HOLD = re.compile(
+    r"(?:^|(?<=[.!?。])[ \t]+)[ \t]*(?:this|the) (?:shot|scene) "
+    r"(?:(?:has|contains) no (?:spoken )?dialogue|is dialogue[- ]free)"
+    r"(?:,[ \t]*(?:and[ \t]+)?|[ \t]+and[ \t]+)"
+    r"(?:hold|holds|holding) for[ \t]+([-−]?\d+(?:\.\d+)?)[ \t]+seconds?\b"
+    r"(?=[ \t]*(?:[.!?。;；]|$))",
+    re.I | re.M,
+)
 
 
 _NEGATIVE_HOLD = re.compile(
@@ -43,6 +51,10 @@ def omit_prohibited_holds(text: str) -> str:
 def _holds(text: str, *, visual_only: bool = False) -> float:
     clean = re.sub(r"<d>.*?</d>", "", text, flags=re.S)
     clean = omit_prohibited_holds(clean)
+    authored = set()
+    if visual_only:
+        authored = {float(value.replace("−", "-")) for value in _ENGLISH_VISUAL_HOLD.findall(clean)}
+        clean = _ENGLISH_VISUAL_HOLD.sub("", clean)
     total = 0.0
     for line in re.split(r"[\n。;；]", clean):
         assert not _NEGATIVE_HOLD.search(line), "invalid_silent_hold"
@@ -60,6 +72,11 @@ def _holds(text: str, *, visual_only: bool = False) -> float:
             line = _SPAN.sub("", line)
         values = _VALUE.findall(line)
         total += sum(float(value) for value in values)
+    if authored:
+        assert len(authored) == 1, "invalid_silent_hold"
+        duration = authored.pop()
+        assert 0 < duration <= 120 and (not total or math.isclose(total, duration)), "invalid_silent_hold"
+        return duration
     assert math.isfinite(total) and 0 <= total <= 120, "invalid_silent_hold"
     return total
 

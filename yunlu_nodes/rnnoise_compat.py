@@ -1,6 +1,4 @@
-"""Expose Egregora RNNoise through the standard ComfyUI boolean widget."""
-
-UPSTREAM_CLASS = "Egregora_RNNoise_Denoise"
+"""Expose RNNoise reference denoising through a standard Boolean widget."""
 
 
 class PPCRNNoiseDenoiseCompat:
@@ -11,8 +9,6 @@ class PPCRNNoiseDenoiseCompat:
 
     @classmethod
     def INPUT_TYPES(cls):
-        # Keep the editor schema available even on hosts that enumerate this
-        # package before registering Egregora.
         return {
             "required": {
                 "audio": ("AUDIO",),
@@ -34,14 +30,14 @@ class PPCRNNoiseDenoiseCompat:
         }
 
     def denoise(self, **inputs):
-        from nodes import NODE_CLASS_MAPPINGS
+        from .rnnoise_backend import denoise_reference
 
-        upstream = NODE_CLASS_MAPPINGS.get(UPSTREAM_CLASS)
-        if upstream is None:
-            raise RuntimeError(f"Required RunningHub node {UPSTREAM_CLASS} is unavailable.")
-        instance = upstream()
-        return getattr(instance, upstream.FUNCTION)(**inputs)
-
+        try:
+            return (denoise_reference(**inputs),)
+        except ModuleNotFoundError as exc:
+            if exc.name != "pyrnnoise":
+                raise
+            raise RuntimeError("PPC RNNoise requires pyrnnoise on the execution worker.") from exc
 
 NODE_CLASS_MAPPINGS = {"PPCRNNoiseDenoiseCompat": PPCRNNoiseDenoiseCompat}
 NODE_DISPLAY_NAME_MAPPINGS = {"PPCRNNoiseDenoiseCompat": "PPC RNNoise Denoise"}

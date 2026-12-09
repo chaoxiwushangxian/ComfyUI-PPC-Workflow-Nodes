@@ -8,7 +8,9 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
-from ppc_workflow_nodes.single_scene_character_asset import PPCSingleSceneCharacterAsset
+from ppc_workflow_nodes.single_scene_character_asset import (
+    PPCSingleSceneCharacterAsset, PPCSingleSceneProductAsset,
+)
 
 
 class SingleSceneCharacterAssetTests(unittest.TestCase):
@@ -56,3 +58,22 @@ class SingleSceneCharacterAssetTests(unittest.TestCase):
     def test_two_character_sources_require_a_choice(self):
         with self.assertRaisesRegex(ValueError, "只选择一种"):
             self.node.prepare("character.zip", use_character=True)
+
+    def test_product_pack_is_optional_and_uses_product_binding(self):
+        node = PPCSingleSceneProductAsset()
+        self.assertEqual(node.prepare("None"), (False, "", "", 0))
+        previous = (True, "already-bound", "legacy-digest", 41)
+        self.assertEqual(node.prepare("", *previous), previous)
+
+        asset = b"product asset bytes"
+        digest = hashlib.sha256(asset).hexdigest()
+        with ZipFile(self.root / "product.zip", "w") as archive:
+            archive.writestr("output/product.safetensors", asset)
+        with patch("ppc_workflow_nodes.single_scene_character_asset.inspect_asset_bytes",
+                   return_value={"sha256": digest, "bytes": len(asset)}):
+            result = node.prepare("product.zip")
+        self.assertEqual(result, (True, base64.b64encode(asset).decode(), digest, len(asset)))
+        with self.assertRaisesRegex(ValueError, "只选择一种商品资产来源"):
+            node.prepare("product.zip", *previous)
+        with self.assertRaisesRegex(ValueError, "商品资产无法读取"):
+            node.prepare("missing.zip")

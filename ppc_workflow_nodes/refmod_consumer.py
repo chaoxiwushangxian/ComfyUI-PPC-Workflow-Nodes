@@ -978,6 +978,21 @@ def _vip_bind_only_scene(prompt, local_slot):
     return "".join(chunks)
 
 
+def _vip_window_slot_map(original_slots, available_slots):
+    """Keep local positions stable when an input slot cannot be loaded."""
+    if (
+        type(original_slots) is not list
+        or any(type(slot) is not int or slot < 1 for slot in original_slots)
+        or len(set(original_slots)) != len(original_slots)
+    ):
+        raise ValueError("VIP_MW_REFERENCE_SLOT_MAP_INVALID")
+    return {
+        local: available_slots[original]
+        for local, original in enumerate(original_slots, 1)
+        if original in available_slots
+    }
+
+
 def _vip_mw_main():
     import builtins, json, re, traceback
     g = globals()
@@ -1064,7 +1079,15 @@ def _vip_mw_main():
     rep.update(user_images=[o for o, _ in imgs], user_audios=[o for o, _ in auds],
                user_videos=[o for o, _ in vids], scene_images=n_scene, person=use, product=prod)
 
-    def _remap(prompt):
+    reference_context = plan.get("reference_context")
+    if reference_context is not None:
+        if type(reference_context) is not dict or type(reference_context.get("inventory")) is not dict:
+            raise ValueError("VIP_MW_REFERENCE_CONTEXT_INVALID")
+        inventory = reference_context["inventory"]
+        local_audios = _vip_window_slot_map(inventory.get("audios"), aud_map)
+        local_videos = _vip_window_slot_map(inventory.get("videos"), vid_map)
+
+    def _remap(prompt, picture_labels, audio_labels, video_labels):
         def sub(kind, table):
             def fn(m):
                 n = int(m.group(1))
@@ -1072,9 +1095,9 @@ def _vip_mw_main():
                     raise ValueError("VIP_MW_PROMPT_REFERS_TO_EMPTY_%s_SLOT:%d" % (kind.upper(), n))
                 return "<%s %d>" % (kind, table[n])
             return fn
-        prompt = re.sub(r"<Picture\s+(\d+)>", sub("Picture", img_map), prompt)
-        prompt = re.sub(r"<Audio\s+(\d+)>", sub("Audio", aud_map), prompt)
-        prompt = re.sub(r"<Video\s+(\d+)>", sub("Video", vid_map), prompt)
+        prompt = re.sub(r"<Picture\s+(\d+)>", sub("Picture", picture_labels), prompt)
+        prompt = re.sub(r"<Audio\s+(\d+)>", sub("Audio", audio_labels), prompt)
+        prompt = re.sub(r"<Video\s+(\d+)>", sub("Video", video_labels), prompt)
         return prompt
 
     def _inject(prompt, sentence):
@@ -1105,7 +1128,11 @@ def _vip_mw_main():
         frames = int(seg.get("model_frames") or 0)
         if frames < 5:
             raise ValueError("VIP_MW_WINDOW_FRAMES_INVALID:%d:%d" % (i, frames))
-        prompt = _remap(base)
+        if reference_context is not None and not seg.get("raw_passthrough"):
+            local_pictures = _vip_window_slot_map(seg.get("original_slots"), img_map)
+            prompt = _remap(base, local_pictures, local_audios, local_videos)
+        else:
+            prompt = _remap(base, img_map, aud_map, vid_map)
         primary = scenes[i % n_scene] if n_scene else None
         secondary = scenes[(i + 1) % n_scene] if n_scene >= 2 else None
         slot_imgs = [v for _, v in imgs]

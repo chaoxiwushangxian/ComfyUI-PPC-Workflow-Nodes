@@ -357,7 +357,7 @@ def _vip_image_digest(img):
     arr = np.ascontiguousarray(np.clip(np.asarray(frame, dtype=np.float32)[..., :3], 0.0, 1.0))
     return hashlib.sha256(arr.tobytes()).hexdigest(), arr
 
-def _vip_encode_image(img, prefix):
+def _vip_encode_image(img, prefix, cache=None):
     import base64
     import hashlib
     import io
@@ -369,6 +369,13 @@ def _vip_encode_image(img, prefix):
     if hasattr(frame, "detach"):
         frame = frame.detach().cpu().float().numpy()
     arr = (np.clip(np.asarray(frame, dtype=np.float32)[..., :3], 0.0, 1.0) * 255.0).round().astype(np.uint8)
+    key = None
+    if cache is not None:
+        key = ("image", arr.shape, hashlib.sha256(np.ascontiguousarray(arr)).digest())
+        if key in cache:
+            cached = cache[key]
+            name = prefix + "_" + cached["sha256"][:16] + ".jpg"
+            return name, dict(cached, filename=name)
     im = Image.fromarray(arr, "RGB")
     if min(im.size) < 16:
         raise ValueError("VIP_REF_IMAGE_TOO_SMALL")
@@ -378,10 +385,13 @@ def _vip_encode_image(img, prefix):
     raw = buf.getvalue()
     sha = hashlib.sha256(raw).hexdigest()
     name = prefix + "_" + sha[:16] + ".jpg"
-    return name, {"filename": name, "sha256": sha, "bytes": len(raw),
+    binding = {"filename": name, "sha256": sha, "bytes": len(raw),
                   "transport": "inline_base64_v1", "data_base64": base64.b64encode(raw).decode("ascii")}
+    if cache is not None:
+        cache[key] = binding.copy()
+    return name, binding
 
-def _vip_encode_video(frames, prefix):
+def _vip_encode_video(frames, prefix, cache=None):
     import base64
     import hashlib
     import io
@@ -395,6 +405,13 @@ def _vip_encode_video(frames, prefix):
     arr = (np.clip(np.asarray(batch, dtype=np.float32)[..., :3], 0.0, 1.0) * 255.0).round().astype(np.uint8)
     if min(arr.shape[1], arr.shape[2]) < 16:
         raise ValueError("VIP_REF_VIDEO_TOO_SMALL")
+    key = None
+    if cache is not None:
+        key = ("video", arr.shape, hashlib.sha256(np.ascontiguousarray(arr)).digest())
+        if key in cache:
+            cached = cache[key]
+            name = prefix + "_" + cached["sha256"][:16] + ".mp4"
+            return name, dict(cached, filename=name)
     try:
         import av
         buf = io.BytesIO()
@@ -417,8 +434,11 @@ def _vip_encode_video(frames, prefix):
         raise ValueError("VIP_REF_VIDEO_SIZE_INVALID")
     sha = hashlib.sha256(raw).hexdigest()
     name = prefix + "_" + sha[:16] + ".mp4"
-    return name, {"filename": name, "sha256": sha, "bytes": len(raw),
+    binding = {"filename": name, "sha256": sha, "bytes": len(raw),
                   "transport": "inline_base64_v1", "data_base64": base64.b64encode(raw).decode("ascii")}
+    if cache is not None:
+        cache[key] = binding.copy()
+    return name, binding
 
 def _vip_audio_error_slot(audio, prefix):
     # Error presentation only. Multi-window slots are compacted; recover the
@@ -512,7 +532,7 @@ def _vip_encode_audio(audio, prefix):
     return name, {"filename": name, "sha256": sha, "bytes": len(raw),
                   "transport": "inline_base64_v1", "data_base64": base64.b64encode(raw).decode("ascii")}
 
-def _vip_entry():
+def _vip_entry(cache=None):
     import base64
     import hashlib
     import json
@@ -624,14 +644,14 @@ def _vip_entry():
         img = g.get("ref_image_" + str(i))
         if _is_empty_image(img):
             continue
-        fname, binding = _vip_encode_image(img, "vip_img" + str(i))
+        fname, binding = _vip_encode_image(img, "vip_img" + str(i), cache)
         values["image_" + str(i)] = fname
         bindings["image_" + str(i)] = binding
     for i in range(1, 4):
         vid = g.get("ref_video_" + str(i))
         if _vip_is_missing(vid) or not hasattr(vid, "shape"):
             continue
-        fname, binding = _vip_encode_video(vid, "vip_vid" + str(i))
+        fname, binding = _vip_encode_video(vid, "vip_vid" + str(i), cache)
         values["video_" + str(i)] = fname
         bindings["video_" + str(i)] = binding
     for i in range(1, 4):
@@ -660,7 +680,7 @@ def _vip_entry():
                 break
         if scene_slot is None:
             raise ValueError("VIP_SCENE_NO_FREE_IMAGE_SLOT")
-        fname, binding = _vip_encode_image(scene, "vip_scene")
+        fname, binding = _vip_encode_image(scene, "vip_scene", cache)
         values["image_" + str(scene_slot)] = fname
         bindings["image_" + str(scene_slot)] = binding
         n_img += 1
@@ -994,6 +1014,7 @@ def _vip_window_slot_map(original_slots, available_slots):
 
 
 def _vip_mw_main():
+    cache = {}
     import builtins, json, re, traceback
     g = globals()
     rep = {"schema": "vip-mw-joint-v1", "windows": []}
@@ -1181,7 +1202,7 @@ def _vip_mw_main():
         g["length"] = frames
         g["vip_in_multi_window"] = True
         try:
-            b = _vip_entry()
+            b = _vip_entry(cache)
         finally:
             g.pop("vip_in_multi_window", None)
             g.pop("vip_authored_wardrobe_only", None)
@@ -1300,6 +1321,8 @@ class PPCRefModSingle:
 
 class PPCRefModMultiWindow:
     """One joint preparation pass per window. Person and product share that pass."""
+
+    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1."
 
     _FIELDS = (
         ("clip", "CLIP"), ("vae", "VAE"), ("audio_vae", "VAE"),

@@ -33,7 +33,7 @@ class RefModWindowReferenceNumberingTest(unittest.TestCase):
             plan["reference_context"] = {"inventory": inventory}
         captured = []
 
-        def encode_stub():
+        def encode_stub(cache):
             namespace = vars(refmod_consumer)
             captured.append(
                 {

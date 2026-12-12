@@ -67,6 +67,53 @@ def repair(images,reference,body,fps):
     return fixed,sum(b-a for a,b,_ in fixes)
 
 
+def previous_portrait_prefix(images, fps, previous, current, refs, current_slot):
+    """Only remove a stale portrait crop at an explicit cut to a wide view."""
+    protected = (r"flash|insert|montage|cutaway|zoom|whip pan|close on|close-up|"
+                 r"extreme|certificate|illustration|freeze.frame|first.frame|"
+                 r"hold on|split.screen|transition|match cut|dissolve|crossfade|"
+                 r"插画|证书|特写|急推|定格|首帧|转场|叠化")
+    if (not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[-1] < 3
+            or min(images.shape[1:3]) < 32 or not 16 <= fps <= 60 or len(images) < fps
+            or not re.search(r"\bmedium[- ]close framing\b", previous, re.I)
+            or not re.search(r"\b(?:a )?cut (?:back )?to\b", current, re.I)
+            or not re.search(r"\b(?:begins?|opens?|starts?) (?:from behind|(?:in|with|on) (?:a )?wide (?:shot|view|framing))\b", current, re.I)
+            or re.search(protected, previous + "\n" + current, re.I)
+            or re.search(r"\b(?:medium[- ]close|portrait|start on (?:his|her) face|do not cut|no cut)\b", current, re.I)):
+        return 0
+    slots = set(re.findall(r"<Picture\s+([1-9])>", previous, re.I))
+    if len(slots) != 1 or current_slot in slots:
+        return 0
+    ref, target = (refs.get("ref_" + slot) for slot in (slots.pop(), current_slot))
+    for pic in (ref, target):
+        if (not isinstance(pic, torch.Tensor) or pic.ndim != 4 or pic.shape[0] != 1
+                or pic.shape[-1] < 3 or min(pic.shape[1:3]) < 32
+                or not torch.isfinite(pic).all() or pic[0, ::8, ::8, :3].float().std().item() < .06):
+            return 0
+    if abs(ref.shape[2]/ref.shape[1] - images.shape[2]/images.shape[1]) > .05:
+        return 0
+    limit = round(.13 * fps)
+    probe = F.interpolate(images[:limit+5, ..., :3].permute(0, 3, 1, 2),
+                          size=(28, 16), mode="area").mean(1).float().cpu()
+    if not torch.isfinite(probe).all():
+        return 0
+    delta = probe.diff(dim=0).abs().mean((1, 2))
+    jumps = (delta > .16).nonzero().flatten()
+    if len(jumps) != 1:
+        return 0
+    k = int(jumps[0]) + 1
+    if not 2 <= k <= limit or delta[:k-1].max() > .025 or delta[k:k+3].max() > .055:
+        return 0
+    prior = _scales(probe[:k+2], ref)
+    if any(scale < 2.5 or err > 19 for scale, err in prior[:k]):
+        return 0
+    if min(err for _, err in prior[k:]) < 28:
+        return 0
+    # An ambiguous match to the requested subject must remain untouched.
+    match = _scales(probe[:k], target)
+    return k if all(b[1] > a[1] + 10 for a, b in zip(prior, match)) else 0
+
+
 def check_portrait(images, seg, source, fps, references, permissions):
     if (not isinstance(seg,dict) or seg.get('visual_only') is not False
         or not (seg.get('speaker_units') or seg.get('text'))
@@ -81,4 +128,13 @@ def check_portrait(images, seg, source, fps, references, permissions):
     slots=set(re.findall(r'<Picture\s+([1-9])>',body,re.I))
     if len(slots)!=1 or re.search(r'flash frame|montage|freeze.frame|snap zoom|whip pan|闪回|快闪|急推|定格|插画|证书',parts[0],re.I):
         return images,0
-    return repair(images,references.get('ref_'+slots.pop()),body,fps)
+    current_slot = slots.pop()
+    order = [int(n) for n in parts[1::2]]
+    if seg['shot'] > 0 and order == list(range(1, len(order)+1)):
+        prev = [parts[i+1] for i in range(1,len(parts),2) if int(parts[i]) == seg['shot']]
+        if len(prev) == 1 and not any(permissions(source, dict(seg, shot=seg['shot']-1)).values()):
+            before = re.sub(r'<d>.*?</d>', '', prev[0], flags=re.I|re.S)
+            n = previous_portrait_prefix(images, fps, before, body, references, current_slot)
+            if n:
+                return torch.cat((images[n:n+1].expand(n,-1,-1,-1),images[n:])), n
+    return repair(images,references.get('ref_'+current_slot),body,fps)

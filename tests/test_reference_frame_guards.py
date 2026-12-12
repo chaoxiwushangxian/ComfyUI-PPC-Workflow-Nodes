@@ -48,6 +48,39 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                 if expected == 0:
                     self.assertIs(out, images)
 
+    def test_previous_portrait_only_at_the_next_wide_shot_start(self):
+        node = PPCSpokenReferenceFrameGuard()
+        first = "[Shot 1] <Picture 4> medium-close framing stays stable.\n"
+        second = "[Shot 2] A cut to <Picture 2>. The framing begins from behind the crowd."
+        meta = dict(shot=1, text="Hello", visual_only=False)
+        y, x = torch.meshgrid(torch.arange(256), torch.arange(144), indexing="ij")
+        ref = (.5 + .26*torch.sin(x*.17) + .21*torch.cos(y*.13))[None,:,:,None].expand(-1,-1,-1,3)
+        target = torch.rand((1,256,144,3), generator=torch.Generator().manual_seed(94))
+        gy, gx = torch.meshgrid(torch.arange(28), torch.arange(16), indexing="ij")
+        grid = torch.stack((((gx+.5)/8-1)/3, ((gy+.5)/14-1)/3-.015), -1)
+        tiny = torch.nn.functional.grid_sample(ref.permute(0,3,1,2), grid[None], align_corners=False)
+        crop = tiny.permute(0,2,3,1).repeat_interleave(4,1).repeat_interleave(4,2)
+        wide = (.2 + .6*((gx + gy) % 2))[None,:,:,None].repeat_interleave(4,1).repeat_interleave(4,2)
+        images = torch.cat((crop.expand(3,-1,-1,-1), wide.expand(30,-1,-1,3)))
+        def apply(src=first+second, frames=images, **extra):
+            options = dict(ref_4=ref, ref_2=target, portrait_crop_only=True)
+            return node.apply(frames, json.dumps(meta), src, 24, **{**options, **extra})
+        out, n = apply()
+        self.assertEqual(n, 3)
+        self.assertTrue(torch.equal(out[:3], images[3:4].expand(3,-1,-1,-1)))
+        self.assertTrue(torch.equal(out[3:], images[3:]))
+        for src in (first+second+" Flash frame.", first+second+" Insert a certificate.",
+                    first+second.replace("begins from behind", "faces"),
+                    first+second.replace("Picture 2", "Picture 4"),
+                    first+second.replace("A cut to", "Continue on"),
+                    first+second+" Show the original photo as the first frame."):
+            self.assertEqual(apply(src)[1], 0)
+        self.assertEqual(apply(ref_4=None)[1], 0)
+        self.assertEqual(apply(ref_2=ref)[1], 0)
+        self.assertEqual(apply(frames=torch.cat((images[:3], (.9-crop*.8).expand(30,-1,-1,-1))))[1], 0)
+        self.assertEqual(apply(frames=images[2:])[1], 0)
+        self.assertEqual(apply(frames=torch.cat((images[:2], images)))[1], 0)
+
     def test_portrait_crop_requires_explicit_single_shot(self):
         guard = PPCSpokenReferenceFrameGuard()
         frames = torch.zeros(48, 64, 36, 3)

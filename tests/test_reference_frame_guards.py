@@ -121,6 +121,52 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                 self.assertIs(unchanged, frames)
                 self.assertEqual(count, 0)
 
+    def test_short_player_overlay_requires_same_scene_and_controls(self):
+        # A persistent textured subject with a brief player UI, no cut.
+        node = PPCVisualOnlyOpeningGuard()
+        meta = visual_metadata("The light grows brighter to reveal the illustration.")
+        clean = torch.full((24, 288, 160, 3), .47)
+        clean[:, 75:175, 33:62] = .72
+        clean[:, 95:121, 70:127] = .15
+        frames = clean.clone()
+        frames[:5, :10] = frames[:5, -6:] = 0
+        for col in (12, 143):
+            frames[:5, :10, col:col+3] = .88
+        for col in (10, 74, 126):
+            frames[:5, -6:, col:col+2] = .52
+        frames[:5, 253:269, 23:142] = .94
+        flag = {"repair_fading_device_prefix": True}
+        original = frames.clone()
+        fixed, n = node.apply(frames, json.dumps(meta), 24, **flag)
+        self.assertEqual(n, 5)
+        self.assertTrue(torch.equal(original, frames))
+        self.assertTrue(torch.equal(fixed, clean))
+        cut = frames.clone()
+        cut[5:] = clean[5:].flip(2)
+        no_bar = frames.clone()
+        no_bar[:5, 253:269] = clean[:5, 253:269]
+        no_icons = frames.clone()
+        no_icons[:5, -6:] = 0
+        flicker = frames.clone()
+        flicker[7] = frames[0]
+        for reason, sample, request, opts in (
+            ("off", frames, meta, {}),
+            ("unrelated next shot", cut, meta, flag),
+            ("plain bars", no_bar, meta, flag),
+            ("missing buttons", no_icons, meta, flag),
+            ("not a prefix", flicker, meta, flag),
+            ("speech", frames, {**meta, "text": "A"}, flag),
+            ("continuation", frames, {**meta, "continuation": True}, flag),
+            ("authored UI", frames, visual_metadata("Show playback controls."), flag),
+            ("authored cut", frames, visual_metadata("A hard cut to the logo."), flag),
+            ("document", frames, visual_metadata("A certificate."), flag),
+            ("intentional card", frames, visual_metadata("A title card."), flag),
+        ):
+            with self.subTest(reason=reason):
+                same, n = node.apply(sample, json.dumps(request), 24, **opts)
+                self.assertIs(same, sample)
+                self.assertEqual(n, 0)
+
     def test_authored_cut_repairs_only_cut_window(self):
         player = self.player()
         guard = PPCVisualOnlyOpeningGuard()

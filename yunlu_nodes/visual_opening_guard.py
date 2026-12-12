@@ -81,6 +81,54 @@ AUTHORED_OPENING_GRAPHIC = re.compile(
 )
 
 
+def short_overlay_prefix(images, segment, fps):
+    """Recognize a brief player overlay lifting off a continuing, textured scene."""
+    body = silent_shot_body(segment)
+    if (not body.strip() or AUTHORED_OPENING_GRAPHIC.search(body)
+            or not 8 <= fps <= 120 or min(images.shape[1:3]) < 96
+            or re.search(r"\b(?:phone screen|status bar|navigation bar|playback controls|"
+                         r"video player|screen shot|screenshot|screen capture|app interface|"
+                         r"certificate|split screen)\b|手机屏幕|状态栏|导航栏|播放控件|截图|证书|分屏", body, re.I)):
+        return 0
+    confirm = max(3, round(fps / 6))
+    limit = min(round(fps / 4), len(images) - confirm)
+    if limit < 2:
+        return 0
+    probe = images[:limit + confirm, :, :, :3].detach()
+    h, w = probe.shape[1:3]
+    top = probe[:, :round(h * .035)].float().mean(-1)
+    bottom = probe[:, -round(h * .02):].float().mean(-1)
+    # Corner status icons and distributed navigation buttons must coexist.
+    edges = ((top < .08).float().mean((1, 2)) > .72) & ((bottom < .08).float().mean((1, 2)) > .72)
+    left, _, right = top.tensor_split(3, dim=2)
+    for band, threshold in [(left, .5), (right, .5), *((b, .34) for b in bottom.tensor_split(3, dim=2))]:
+        lit = (band > threshold).float().mean((1, 2))
+        edges &= (lit > .003) & (lit < .13)
+    if not edges[:2].all().item():
+        return 0
+    exits = (~edges).nonzero()
+    if not len(exits):
+        return 0
+    k = int(exits[0].item())
+    if k > limit or edges[k:].any().item() or ((bottom[k:k+confirm] < .08).float().mean((1, 2)) > .35).any().item():
+        return 0
+    # A wide bright control strip must disappear at the same instant.
+    strip = probe[:k+confirm, round(.86*h):round(.95*h)].float().mean(-1)
+    fill = (strip > .75).float().mean((1, 2))
+    if fill[:k].min().item() < .22 or fill[k:].max().item() > .14:
+        return 0
+    # Never bridge a scene change. Compare both ends of the prefix with the
+    # immediate successor, rather than matching to a future frame.
+    patch = probe[[0, k-1, k], h//4:2*h//3, w//8:7*w//8].float()
+    if not torch.isfinite(patch).all().item() or (patch[:2] - patch[2]).abs().mean((1, 2, 3)).max().item() > .04:
+        return 0
+    centered = patch - patch.mean((1, 2), keepdim=True)
+    if centered.square().mean((1, 2, 3)).min().item() < .004:
+        return 0
+    corr = F.cosine_similarity(centered[:2].flatten(1), centered[2:].flatten(1), dim=1)
+    return k if corr.min().item() > .94 else 0
+
+
 def fading_device_prefix(images, segment, fps):
     body = silent_shot_body(segment)
     if not body.strip() or AUTHORED_OPENING_GRAPHIC.search(body) or not 8 <= fps <= 120:
@@ -319,6 +367,8 @@ class PPCVisualOnlyOpeningGuard:
             chrome = player_chrome_prefix(images, segment, fps)
             if not chrome and repair_fading_device_prefix:
                 chrome = fading_device_prefix(images, segment, fps)
+                if not chrome:
+                    chrome = short_overlay_prefix(images, segment, fps)
             if chrome:
                 fixed = images.clone()
                 fixed[:chrome] = images[chrome:chrome+1]

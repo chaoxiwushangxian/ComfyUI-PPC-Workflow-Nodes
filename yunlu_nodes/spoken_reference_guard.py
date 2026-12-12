@@ -122,11 +122,18 @@ class PPCSpokenReferenceFrameGuard:
                 "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)},
                             "preserve_on_ambiguity":("BOOLEAN",{"default":False}),
                             "decoded_audio":("AUDIO",),
-                            "decoded_vad":("STRING",{"forceInput":True})}}
+                            "decoded_vad":("STRING",{"forceInput":True}),
+                            "portrait_crop_only":("BOOLEAN",{"default":False})}}
 
     def apply(self, images, segment_json, authored_shot, fps, preserve_on_ambiguity=False,
-              decoded_audio=None, decoded_vad="", **references):
+              decoded_audio=None, decoded_vad="", portrait_crop_only=False, **references):
         try:
+            if portrait_crop_only:
+                from .portrait_crop import check_portrait
+                if decoded_audio is not None:
+                    return images, 0
+                return check_portrait(images, json.loads(segment_json), authored_shot, fps,
+                                      references, permitted_slots)
             if decoded_audio is not None:
                 return self.check_group(images, json.loads(segment_json), authored_shot, fps,
                                         decoded_audio, decoded_vad, references)

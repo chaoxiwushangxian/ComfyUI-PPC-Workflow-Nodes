@@ -1,0 +1,84 @@
+"""Opt-in correction for brief unrequested portrait crop changes within one spoken shot."""
+import re
+import torch
+import torch.nn.functional as F
+
+
+def _scales(frames, reference):
+    # Compare a low-resolution image pyramid only at already detected discontinuities.
+    y,x=torch.meshgrid(torch.arange(21),torch.arange(16),indexing="ij")
+    grid=torch.stack(((x+.5)/8-1,(y+.5)/14-1),dim=-1)
+    ref=reference[:1,:,:,:3].permute(0,3,1,2).mean(1,keepdim=True).float().cpu()
+    ref=F.interpolate(ref,size=(256,144),mode='area')
+    params=torch.cartesian_prod(torch.arange(1.,4.11,.1),torch.arange(-.32,.43,.04),torch.arange(-.54,.17,.035))
+    best=torch.full((len(frames),),1.)
+    scales=torch.zeros(len(frames))
+    for p in params.split(512):
+        points=grid[None]/p[:,None,None,:1]+p[:,None,None,1:]
+        crops=F.grid_sample(ref.expand(len(p),-1,-1,-1),points,align_corners=False,padding_mode='border')[:,0]
+        loss=(frames[:,None,:21]-crops).abs().mean((-1,-2))
+        err,idx=loss.min(1)
+        scales=torch.where(err<best,p[idx,0],scales)
+        best=best.minimum(err)
+    return [(float(a),float(b)*255) for a,b in zip(scales,best)]
+
+
+def repair(images,reference,body,fps):
+    if (not isinstance(images,torch.Tensor) or images.ndim!=4 or images.shape[-1]<3
+        or not 16<=fps<=60 or len(images)<fps or not isinstance(reference,torch.Tensor)
+        or reference.ndim!=4 or len(reference)!=1 or reference.shape[-1]<3
+        or abs(reference.shape[2]/reference.shape[1]-images.shape[2]/images.shape[1])>.05
+        or not re.search(r'\bmedium-close framing\b',body,re.I)
+        or not re.search(r'framing stays stable|pushes in slowly to above the chest',body,re.I)
+        or re.search(r'flash|insert|montage|cutaway|zoom|whip pan|close on|close-up|extreme|certificate|illustration|freeze.frame|插画|证书|闪回|特写|急推|定格',body,re.I)):
+        return images,0
+    small=torch.cat([F.interpolate(b[...,:3].permute(0,3,1,2),size=(28,16),mode='area').mean(1).float().cpu() for b in images.split(16)])
+    if (not torch.isfinite(small).all() or not torch.isfinite(reference).all()
+        or reference[0,::8,::8,:3].float().std().item()<.06):
+        return images,0
+    jumps=(small.diff(dim=0).abs().mean((1,2))>.115).nonzero().flatten().tolist()
+    if not jumps or len(jumps)>8:return images,0
+    limit=round(.17*fps)
+    groups=[]
+    for i in jumps:
+        if not groups or i+1-groups[-1][-1]>limit:groups.append([])
+        groups[-1].append(i+1)
+    fixes=[]
+    for group in groups:
+        a,b=group[0],group[-1]
+        if a<=limit:a=0
+        if len(images)-b<=limit:b=len(images)
+        if not 1<=b-a<=limit:continue
+        sides=([a-1] if a else [])+([b] if b<len(images) else [])
+        inner=list(range(a,b))
+        hits=_scales(small[inner+sides],reference)
+        middle=hits[:len(inner)]
+        if (max(e for _,e in middle)>28 or min(e for _,e in middle)>22
+            or max(s for s,_ in middle)<2.45):continue
+        if min(s for s,_ in middle)<2.35 and not (
+            len(inner)>=3 and all(t>s+.35 for (s,_),(t,_) in zip(middle,middle[1:]))):continue
+        good=[(e,i) for i,(s,e) in zip(sides,hits[len(inner):]) if s<1.65 and e<19]
+        if len(good)!=len(sides):continue
+        if len(sides)==2 and (small[a-1]-small[b]).abs().mean()>.1:continue
+        fixes.append((a,b,min(good)[1]))
+    if not fixes:return images,0
+    fixed=images.clone()
+    for a,b,i in fixes:fixed[a:b]=images[i:i+1]
+    return fixed,sum(b-a for a,b,_ in fixes)
+
+
+def check_portrait(images, seg, source, fps, references, permissions):
+    if (not isinstance(seg,dict) or seg.get('visual_only') is not False
+        or not (seg.get('speaker_units') or seg.get('text'))
+        or any(seg.get(k) for k in ('first_frame_enabled','last_frame_enabled','authored_shot_windows',
+                                    'check_cut_only','continuation','raw_passthrough','internal_split_origin'))
+        or type(seg.get('shot')) is not int or seg['shot']<0):
+        return images,0
+    parts=re.split(r'(?im)^\s*\[Shot\s+(\d+)\]',source)
+    blocks=[parts[i+1] for i in range(1,len(parts),2) if int(parts[i])==seg['shot']+1]
+    if len(blocks)!=1 or any(permissions(source,seg).values()):return images,0
+    body=re.sub(r'<d>.*?</d>','',blocks[0],flags=re.I|re.S)
+    slots=set(re.findall(r'<Picture\s+([1-9])>',body,re.I))
+    if len(slots)!=1 or re.search(r'flash frame|montage|freeze.frame|snap zoom|whip pan|闪回|快闪|急推|定格|插画|证书',parts[0],re.I):
+        return images,0
+    return repair(images,references.get('ref_'+slots.pop()),body,fps)

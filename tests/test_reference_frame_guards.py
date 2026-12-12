@@ -48,6 +48,19 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                 if expected == 0:
                     self.assertIs(out, images)
 
+    def test_portrait_crop_requires_explicit_single_shot(self):
+        guard = PPCSpokenReferenceFrameGuard()
+        frames = torch.zeros(48, 64, 36, 3)
+        frames[:3] = 1
+        source = "[Shot 1] <Picture 1> medium-close framing stays stable."
+        for changed in ({"first_frame_enabled": True}, {"visual_only": True},
+                        {"continuation": True}, {"authored_shot_windows": [1]}, {"shot": 1}):
+            meta = {"shot": 0, "text": "line", "visual_only": False, **changed}
+            result, count = guard.apply(frames, json.dumps(meta), source, 24,
+                                        portrait_crop_only=True, ref_1=frames[:1])
+            self.assertIs(result, frames)
+            self.assertEqual(count, 0)
+
     def test_legacy_ports_preserved(self):
         silent = PPCVisualOnlyOpeningGuard
         spoken = PPCSpokenReferenceFrameGuard
@@ -55,7 +68,8 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
         self.assertEqual(tuple(spoken.INPUT_TYPES()["required"]), ("images", "segment_json", "authored_shot", "fps"))
         self.assertEqual(tuple(spoken.INPUT_TYPES()["optional"]),
                          tuple(f"ref_{i}" for i in range(1, 10))
-                         + ("preserve_on_ambiguity", "decoded_audio", "decoded_vad"))
+                         + ("preserve_on_ambiguity", "decoded_audio", "decoded_vad", "portrait_crop_only"))
+        self.assertIs(spoken.INPUT_TYPES()["optional"]["portrait_crop_only"][1]["default"], False)
         self.assertEqual(silent.RETURN_NAMES, ("images", "removed_prefix_frames"))
         self.assertEqual(spoken.RETURN_NAMES, ("images", "replaced_frames"))
 

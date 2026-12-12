@@ -1322,8 +1322,6 @@ class PPCRefModSingle:
 class PPCRefModMultiWindow:
     """One joint preparation pass per window. Person and product share that pass."""
 
-    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1."
-
     _FIELDS = (
         ("clip", "CLIP"), ("vae", "VAE"), ("audio_vae", "VAE"),
         ("use_character", "BOOLEAN"), ("character_file", "STRING"),
@@ -1352,7 +1350,7 @@ class PPCRefModMultiWindow:
     RETURN_NAMES = ("result", "continuity")
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
-    DESCRIPTION = "Multi-window RefMod consumer. Each window uses one encode call, not a second pass."
+    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1."
 
     def run(self, **inputs):
         import json

@@ -17,6 +17,57 @@ def ids(s):
     return list(dict.fromkeys(int(m[1] or m[2]) for m in PIC.finditer(s)))
 def role(s):
     return bool(SCENE.search(s) and not OBJECT.search(s) and not NEG.search(s))
+# A background mentioned only to exclude it is not a setting request.
+EXCLUDED_SCENE = re.compile(
+    r"\b(?:is|are|was|were|should|must|shall|will|can)\s+(?:be\s+)?not\s+(?:be\s+)?"
+    r"(?:copied|carried|included|used|recreated|reproduced|shown|imported|retained|brought|enter|appear|copy|use|carry|recreate|reproduce|include|show|bring)\b"
+    r"|\b(?:does|did)\s+not\s+(?:enter|appear|carry|belong|apply)\b"
+    r"|(?:背景|布景|场景|环境)[^。；，,\n]{0,48}(?:不(?:要|得|应|可|必|能|予|允许)?(?:带入|复制|沿用|保留|使用|采用|照搬|入镜|出镜|出现|显示|引入|移入|搬入|进入)|禁止(?:带入|复制|使用|照搬))"
+    r"|(?:不(?:要|得|应|可|必|能|予)?(?:复制|照搬|带入|沿用|保留|使用|采用)|禁止(?:带入|复制|使用|照搬))[^。；，,\n]{0,48}(?:背景|布景|场景|环境)", re.I)
+AFFIRM_SCENE = re.compile(
+    r"\b(?:use|keep|retain|match|follow|preserve)\b.{0,52}\b(?:background|setting|environment|backdrop)\b"
+    r"|\b(?:background|setting|environment|backdrop)\b.{0,50}\b(?:is|are|stays?)\s+(?:retained|used|kept|unchanged|preserved)\b"
+    r"|(?:背景|场景|环境|布景)(?:保持不变|照旧|不变|保留|沿用)|(?:为|作为|是)(?:默认)?(?:背景|环境|场景|布景)"
+    r"|(?:沿用|使用|采用|保留|保持|参照).{0,24}(?:背景|场景|环境|布景)", re.I)
+def reference_role(text):
+    if not ids(text) or not (EXCLUDED_SCENE.search(text) or NEG.search(text)):
+        return role(text)
+    # Keep independent affirmative scene instructions in a mixed clause.
+    bits=re.split(r"[,，]|\b(?:but|while|and)\b|但是|但|同时",text,flags=re.I)
+    if len(bits)<2 or (not role(text) and not NEG.search(text)):
+        return False
+    return any(ids(bit) and role(bit) and not EXCLUDED_SCENE.search(bit)
+               and AFFIRM_SCENE.search(bit) for bit in bits)
+
+
+
+# A shot can override an inherited scene without rejecting a product in that image.
+_SCENE_NOUN = r"(?:background|setting|backdrop|environment|scene|location)\b"
+_SCENE_PIC = r"(?:<Picture\s*[1-9]>|(?:参考图|图片|图)\s*[1-9])"
+_SCENE_TARGET = rf"(?:(?:the|its|this|that|default|shared|original|same)\s+)*(?:{_SCENE_PIC}(?:'s)?\s+)?{_SCENE_NOUN}(?:\s+(?:of|in|from|shown in)\s+{_SCENE_PIC})?"
+_SCENE_VETO = re.compile(
+    rf"\b(?:do not|don't|never|must not|cannot|avoid)\s+(?:use|copy|keep|reuse|retain|recreate|import|show|bring|carry|match|using|copying)\s+(?:{_SCENE_TARGET}|{_SCENE_PIC}\s+as\s+{_SCENE_TARGET})"
+    rf"|(?:{_SCENE_TARGET}|{_SCENE_PIC}(?=\s+(?:is|must|should|will)\s+not\s+(?:be\s+)?\w+\s+as\s+{_SCENE_TARGET}))\s+(?:is|must|should|will|shall)\s+not\s+(?:be\s+)?(?:used|copied|retained|included|recreated|shown|appear|enter)\b"
+    rf"|(?:不(?:要|得|应|可|必|能)?|禁止)(?:再)?(?:使用|用|复制|沿用|保留|采用|照搬|引入|带入)(?:默认|原有|全片|该|此)?(?:{_SCENE_PIC}(?:的|作为|当作|做|作)?)?(?:背景|环境|布景|场景)(?!里|中|上|的)"
+    rf"|(?:{_SCENE_PIC}的?)?(?:背景|环境|布景|场景)(?:不(?:要|得|应|可|必|能)?|禁止)(?:使用|复制|沿用|保留|带入|出现|入镜|照搬)",re.I)
+
+def scene_exclusions(src):
+    blocked=set()
+    disable_default=False
+    for part in clauses(src):
+        for hit in _SCENE_VETO.finditer(part):
+            # An excluded prop located in a background does not negate the setting.
+            if re.search(r"\b(?:in|on|against|within|from)\s+$",part[:hit.start()],re.I):
+                continue
+            if re.match(r"\s+(?:music|sound|noise|audio|track|voice|score|objects?|props?)\b|音乐|音效|声音|音轨|杂音",part[hit.end():],re.I):
+                continue
+            slots=ids(hit[0])
+            if slots:
+                blocked.update(slots)
+            else:
+                disable_default=True
+    return blocked,disable_default
+
 def sections(text):
     marks=list(SHOT.finditer(text))
     if not marks:return text,[]
@@ -67,7 +118,7 @@ def route(plan_text,source,meta_text,inventory):
     defaults=set()
     for c in clauses(header):
         nums=ids(c)
-        if len(nums)==1 and role(c):
+        if len(nums)==1 and reference_role(c):
             declared.update(nums)
             if SHARED.search(c):defaults.update(nums)
     for b in meta.get('bindings',[]):
@@ -77,13 +128,19 @@ def route(plan_text,source,meta_text,inventory):
     local=set()
     for c in clauses(src):
         nums=ids(c)
-        if len(nums)==1 and role(c):local.update(nums)
+        if len(nums)==1 and reference_role(c):local.update(nums)
     if listed:
         for group in re.split(r'[、,，]',listed[0]):
-            if role(group):local.update(ids(group))
+            if reference_role(group):local.update(ids(group))
     mentioned=ids(src)
-    explicit=[i for i in mentioned if i in declared or i in local]
+    blocked,disable_default=scene_exclusions(src)
+    explicit=[i for i in mentioned if i not in blocked and (i in local or (i in declared and not disable_default))]
     default=defaults if defaults else declared
+    if disable_default or default & blocked:
+        # Do not infer an alternative from an ambiguous catalogue.
+        default=set()
+    if not explicit and (disable_default or blocked) and not listed:
+        return plan_text
     if len(listed)>1:return plan_text
     if listed:
         chosen=list(dict.fromkeys(ids(listed[0])+mentioned))

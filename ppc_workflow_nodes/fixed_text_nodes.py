@@ -1586,6 +1586,56 @@ class PPCFixed762020:
     def run(self, input_text, input_json):
         return _fixed_762020(input_text, input_json)
 
+
+def _continued_face_slots(p, sid, outside):
+    """Resolve only positive, single-owner face declarations in visible shots."""
+    if p['identity_banks'].get(sid) or sid not in p['subject_defs']:
+        return []
+    header=re.split(r'(?im)^\s*(?:summary|retention_analysis):',p['header'],1)[0]
+    owners=re.findall(r'<Subject\s+(\d+)>',header)
+    if sorted(owners)!=sorted(p['subject_defs']):
+        return []
+    if len(owners)>1:
+        # No implied speaker on a group shot. Require just this owner in the current visual text.
+        if set(re.findall(r'<Subject\s+(\d+)>',outside))!={sid}:
+            return []
+        blocks=re.split(r'(?m)(?=^[ \t]*<Subject\s+\d+>)',header)
+        own=[x for x in blocks if x.lstrip().startswith('<Subject '+sid+'>')]
+        if len(own)!=1 or len(blocks)!=len(owners)+1:
+            return []
+        header=own[0]
+        others=''.join(x for x in blocks if x!=header)
+        if set(re.findall(r'<Picture (\d+)>',header)) & set(re.findall(r'<Picture (\d+)>',others)):
+            return []
+    if re.search(r'(?i)off[- ]?screen|narrator|never appears|voice[- ]only|do not use .*?(?:face|identity)', header):
+        return []
+    if re.search(r'(?i)\bno (?:face|one|person|people|human)|out of (?:view|frame)|hands?[- ]only|face (?:is )?(?:hidden|obscured|not visible)|back view only|不露脸|无人出镜',outside):
+        return []
+    # Explicitly negated visibility cannot authorize an inferred face binding.
+    if re.search(r"(?i)\b(?:never|not|doesn['’]t|avoid|without)\s+(?:looking|looks?|facing|faces?|showing)\b|\b(?:off[- ]?screen|voice[- ]only|back to (?:the )?camera)\b|不(?:得|要|可|能)?正对镜头|面部不可见|仅背影|仅画外音", outside):
+        return []
+    if re.search(r"仅画外音|不出镜|禁止.{0,12}(?:人脸|面部)参考", header):
+        return []
+    visible=re.search(r'(?i)\b(?:looks? (?:directly )?(?:at|toward) (?:the )?(?:camera|lens)|eyes? toward (?:the )?camera|face (?:is )?(?:visible|in frame)|faces? the camera)\b|正对镜头|面部可见',outside)
+    lines=[line.strip() for line in header.splitlines() if line.strip()]
+    tail=lines[next(k for k,line in enumerate(lines) if re.match(r'<Subject\s+\d+>',line))+1:] if any(re.match(r'<Subject\s+\d+>',x) for x in lines) else []
+    if tail and re.fullmatch(r'(?i)(?:the )?(?:recording|audio) (?:supplies|provides) voice timbre only(?:, never source dialogue)?\.?',tail[0]):
+        tail=tail[1:]
+    if not tail or any(re.search(r'(?i)<Picture .*?(?:face|identity)',x) for x in tail[1:]):
+        return []
+    m=re.match(r'(?i)^Use (?P<pics><Picture \d+>(?:(?:, |,? and | & )<Picture \d+>)*) (?:only )?(?:as|for) (?:the )?(?:(?:face|facial|hairline|brow|eyes?|skin[- ]tone|identity|and)[, ]+){1,12}references?(?=[.;]|$)',tail[0])
+    if not m:
+        m=re.match(r'(?i)^(?:Use |使用|仅用)?(?P<pics><Picture \d+>(?:(?:, |,? and | & |、|和)<Picture \d+>)*)\s*(?:(?:: |is |as |for |only for |only as )(?:the |his |her )?(?:facial identity|face identity|facial features|face reference|face)(?: only)?|(?:仅作|只用作|作为|仅用于|只参考)(?:面部|脸部|人脸|五官)(?:身份|特征)?(?:参考图|参考)?)(?=[.;。；]|$)',tail[0])
+    if not m or not re.search(r'(?i)\b(?:face|facial|identity)\b|面部|脸部|人脸|五官',m[0]):
+        return []
+    ids=list(dict.fromkeys(map(int,re.findall(r'<Picture (\d+)>',m['pics']))))
+    direct=re.search(re.escape(m['pics'])+r' (?:only )?(?:for|as) (?:his |her |their )?(?:facial |face )?identity\b',outside,re.I)
+    if not visible and not direct:
+        return []
+    if re.search(r'(?i)\b(?:do not|never|avoid|exclude|without)\b[^.;\n]{0,70}(?:facial identity|face reference|<Picture \d+>)',outside):
+        return []
+    return ids if set(ids)<=set(p['inventory']['images']) else []
+
 def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
     result = ""
     try:
@@ -1614,7 +1664,7 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
             if not subjects and len(p['subject_defs'])==1:subjects=list(p['subject_defs'])
             own=[];owners={}
             for sid in subjects:
-                for slot in p['identity_banks'].get(sid,[]):
+                for slot in (p['identity_banks'].get(sid,[]) or (_continued_face_slots(p,sid,outside) if scene_scope_contract else [])):
                     if slot not in own:own.append(slot)
                     owners.setdefault(str(slot),[]).append(sid)
             notes=p['header'].split('summary:',1)[-1] if 'summary:' in p['header'] else ''
@@ -1779,6 +1829,8 @@ def _fixed_500047(input_text, input_json="", scene_scope_contract=False):
                 active = set()
                 for sid in s['declared_subjects']:
                     active.update(p['identity_banks'].get(sid, []))
+                    if scene_scope_contract:
+                        active.update(b['original_slot'] for b in s.get('bindings',[]) if b.get('role')=='speaker_identity' and sid in b.get('subject_ids',[]) and not p['identity_banks'].get(sid))
                 active.update((int(n) for n in compiled_pattern_2.findall(compiled_pattern_5.sub('', shot['body']))))
                 maps = {'Picture': dict(zip(s['original_slots'], range(1, 10))), 'Audio': dict(zip(p['inventory']['audios'], [1, 2, 3])), 'Video': dict(zip(p['inventory']['videos'], [1, 2, 3]))}
 
@@ -1799,6 +1851,25 @@ def _fixed_500047(input_text, input_json="", scene_scope_contract=False):
                     used = {int(n) for n in compiled_pattern_2.findall(line)}
                     if compiled_pattern_8.match(line) and used and (used <= active):
                         defs.append(refs(line))
+                if scene_scope_contract:
+                    visual = compiled_pattern_5.sub('', shot['body'])
+                    explicit = {int(n) for n in compiled_pattern_2.findall(visual)}
+                    for sid in s['declared_subjects']:
+                        inherited = [b['original_slot'] for b in s.get('bindings', [])
+                                     if b.get('role') == 'speaker_identity'
+                                     and b.get('subject_ids') == [sid]
+                                     and not p['identity_banks'].get(sid)]
+                        if not inherited or set(inherited) & explicit:
+                            continue
+                        if inherited != _continued_face_slots(p, sid, visual):
+                            continue
+                        pictures = ' and '.join('<Picture %d>' % n for n in inherited)
+                        cue = '' if len(p['subject_defs']) > 1 else next(
+                            (line for line in lines if line.strip().lower().startswith('use ' + pictures.lower() + ' only as ')), '')
+                        direction = 'Use ' + pictures + ' for the facial identity of <Subject ' + sid + '>.'
+                        if cue:
+                            direction = cue.split(';', 1)[0].split('.', 1)[0].strip() + '.'
+                        defs.append(refs(direction))
                 fields['subject_definitions'] = '\n'.join(defs) or 'Use supplied references only for their declared identity and current scene roles.'
                 for row in s['action_provenance']:
                     old = row['reference_mapped_action']

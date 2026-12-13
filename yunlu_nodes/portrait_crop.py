@@ -72,9 +72,9 @@ def previous_portrait_prefix(images, fps, previous, current, refs, current_slot)
     protected = (r"flash|insert|montage|cutaway|zoom|whip pan|close on|close-up|"
                  r"extreme|certificate|illustration|freeze.frame|first.frame|"
                  r"hold on|split.screen|transition|match cut|dissolve|crossfade|"
-                 r"插画|证书|特写|急推|定格|首帧|转场|叠化")
+                 r"插画|证书|特写|急推|快推|推近|定格|首帧|尾帧|转场|叠化|\bpush[- ]in\b|last.frame")
     if (not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[-1] < 3
-            or min(images.shape[1:3]) < 32 or not 16 <= fps <= 60 or len(images) < fps
+            or min(images.shape[1:3]) < 32 or not 16 <= fps <= 60 or len(images) < 8
             or not re.search(r"\bmedium[- ]close framing\b", previous, re.I)
             or not re.search(r"\b(?:a )?cut (?:back )?to\b", current, re.I)
             or not re.search(r"\b(?:begins?|opens?|starts?) (?:from behind|(?:in|with|on) (?:a )?wide (?:shot|view|framing))\b", current, re.I)
@@ -102,10 +102,12 @@ def previous_portrait_prefix(images, fps, previous, current, refs, current_slot)
     if len(jumps) != 1:
         return 0
     k = int(jumps[0]) + 1
-    if not 2 <= k <= limit or delta[:k-1].max() > .025 or delta[k:k+3].max() > .055:
+    if not 1 <= k <= limit or (k>1 and delta[:k-1].max() > .025) or delta[k:k+3].max() > .055:
         return 0
     prior = _scales(probe[:k+2], ref)
     if any(scale < 2.5 or err > 19 for scale, err in prior[:k]):
+        return 0
+    if k == 1 and (prior[0][1] > 17.5 or delta[0] < .20):
         return 0
     if min(err for _, err in prior[k:]) < 28:
         return 0
@@ -134,7 +136,37 @@ def check_portrait(images, seg, source, fps, references, permissions):
         prev = [parts[i+1] for i in range(1,len(parts),2) if int(parts[i]) == seg['shot']]
         if len(prev) == 1 and not any(permissions(source, dict(seg, shot=seg['shot']-1)).values()):
             before = re.sub(r'<d>.*?</d>', '', prev[0], flags=re.I|re.S)
-            n = previous_portrait_prefix(images, fps, before, body, references, current_slot)
-            if n:
+            # Single-frame and in-shot edits require explicit, unambiguous
+            # identity metadata and both original image slots in this segment.
+            identities=seg.get('identity_subjects')
+            roles=seg.get('subject_roles')
+            original=seg.get('original_slots')
+            previous_slots=set(re.findall(r'<Picture\s+([1-9])>',before,re.I))
+            identified=(isinstance(identities,list) and len(identities)==1
+                and identities==seg.get('declared_subjects') and isinstance(roles,dict)
+                and roles.get(str(identities[0]))=='person' and isinstance(original,list)
+                and len(previous_slots)==1 and int(next(iter(previous_slots))) in original
+                and int(current_slot) in original)
+            n = previous_portrait_prefix(images, fps, before, body, references, current_slot) if len(images)>=fps else 0
+            if n>=2 or (n==1 and identified):
                 return torch.cat((images[n:n+1].expand(n,-1,-1,-1),images[n:])), n
+            # A brief return to the previous portrait requires two edges,
+            # similar surrounding frames and an independently confirmed crop.
+            if (identified and len(images) >= fps and images.ndim == 4 and
+                not re.search(r'insert|cutaway|flash|transition|zoom|\bpush[- ]in\b|certificate|illustration|首帧|尾帧|证书|插画|快推|推近|闪回|切回|转场', body, re.I)):
+                small=F.interpolate(images[..., :3].permute(0,3,1,2),size=(28,16),mode="area").mean(1).float().cpu()
+                d=small.diff(dim=0).abs().mean((1,2))
+                edges=(d>.16).nonzero().flatten().tolist()
+                if len(edges)==2:
+                    a,b=[i+1 for i in edges]
+                    if (a>=4 and b+5<=len(images) and 1<=b-a<=round(.13*fps)
+                        and (small[a-1]-small[b]).abs().mean()<.06
+                        and d[a-4:a-1].max()<.055 and d[b:b+3].max()<.055):
+                        # Reuse the same ref matching and authored-cut exclusions.
+                        n=previous_portrait_prefix(images[a:],fps,before,body,references,current_slot)
+                        if n==b-a:
+                            out=images.clone()
+                            for j in range(a,b):
+                                out[j]=images[a-1 if j-a<b-j-1 else b]
+                            return out,n
     return repair(images,references.get('ref_'+current_slot),body,fps)

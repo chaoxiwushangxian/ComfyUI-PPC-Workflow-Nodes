@@ -93,19 +93,63 @@ def thumbnails(reference, aspect):
         height = max(1,round(w/aspect))
         top = (h-height)//2
         refs.append(probe(x[:,top:top+height]))
+    # The renderer can partially crop before resizing to its output aspect.
+    if w / h > aspect:
+        edge=(w-width)//4
+        mid=x[:,:,edge:w-edge]
+    else:
+        edge=(h-height)//4
+        mid=x[:,edge:h-edge]
+    if edge:
+        refs.append(probe(mid))
     return torch.cat(refs)
 
 
-def matched_frames(frames, refs):
+
+def isolated_reference_insert(images, small, hits, fps, source, seg, allowed):
+    """An isolated, unrequested static source photo between two clear cuts."""
+    if (not 16 <= fps <= 60 or any(allowed.values())
+            or any(seg.get(k) for k in ('first_frame_enabled','last_frame_enabled',
+                'continuation','raw_passthrough','guide_enabled','authored_shot_windows',
+                'internal_split_origin','visual_only','check_cut_only'))):
+        return images,0
+    text=re.sub(r'<d>.*?</d>', '',source,flags=re.S|re.I)
+    if re.search(r'(?i)flash[- ]?(?:frame|back|cut)|montage|freeze[- ]?frame|snap zoom|whip pan|slide[- ]?show|cutaway|insert (?:shot|the)|illustration|certificate|闪回|快闪|定格|插画|证书|插入原图|展示照片',text):
+        return images,0
+    bad=torch.where(hits)[0].tolist()
+    if not 1<=len(bad)<=round(fps*.17) or bad[-1]-bad[0]+1!=len(bad):
+        return images,0
+    start,end=bad[0],bad[-1]+1
+    if start<1 or end+3>len(images):
+        return images,0
+    delta=small.diff(dim=0).abs().mean((1,2,3))
+    # Near a chunk boundary little left context is available. Require both
+    # stronger cuts and a stable multi-frame photo, never an isolated single.
+    if start<3 and (end-start<2 or float(delta[start:end-1].max())>.012):
+        return images,0
+    prev=float(delta[max(start-3,0):start-1].max()) if start>1 else 0.
+    if (min(float(delta[start-1]),float(delta[end-1])) < (.26 if start<3 else .18)
+        or max(prev,float(delta[end:end+2].max()))>.065
+        or (end-start>1 and float(delta[start:end-1].max())>.035)):
+        return images,0
+    fixed=images.clone()
+    fixed[start:end]=images[end:end+1]
+    return fixed,end-start
+
+def matched_frames(frames, refs, strict=False):
     hits = torch.zeros(len(frames),dtype=torch.bool)
-    for ref in refs:
+    for index,ref in enumerate(refs):
         # Uniform backgrounds cannot establish identity of a photograph.
         detail = ref-ref.mean(dim=(1,2),keepdim=True)
         if float(detail.square().mean()) < .004:
             continue
         centered = frames-frames.mean(dim=(2,3),keepdim=True)
         corr = (centered*detail).mean(dim=(1,2,3))/(centered.square().mean(dim=(1,2,3))*detail.square().mean()).clamp_min(1e-12).sqrt()
-        hits |= ((frames-ref).abs().mean(dim=(1,2,3)) < .08) & (corr > .78)
+        mae=(frames-ref).abs().mean(dim=(1,2,3))
+        if strict or index==2:
+            hits |= (mae < .06) & (corr > .94)
+        else:
+            hits |= (mae < .08) & (corr > .78)
     return hits
 
 
@@ -213,11 +257,15 @@ class PPCSpokenReferenceFrameGuard:
             return images,0
         if not authored_shot.strip():
             raise ValueError("The original shot directions are required for photographic reference checking")
+        if seg.get("original_reference_slots") is True and (
+                any(seg.get(k) for k in ('guide_enabled','raw_passthrough','authored_shot_windows','continuation','internal_split_origin'))
+                or re.search(r'(?i)flash[- ]?(?:frame|back|cut)|montage|freeze[- ]?frame|snap zoom|whip pan|slide[- ]?show|illustration|certificate|闪回|快闪|定格|插画|证书|插入原图|展示照片',authored_shot)):
+            return images,0
         allowed = permitted_slots(authored_shot,seg)
         refs=[]
         for port,r in references.items():
             local_slot=int(port.split("_")[1])
-            slot=seg.get(f"route_slot_{local_slot}",seg.get(f"slot_{local_slot}",local_slot))
+            slot=local_slot if seg.get("original_reference_slots") is True else seg.get(f"route_slot_{local_slot}",seg.get(f"slot_{local_slot}",local_slot))
             if {0,slot} & allowed["shot"]:
                 continue
             if isinstance(r,torch.Tensor) and r.ndim==4 and r.numel()>0:
@@ -226,6 +274,8 @@ class PPCSpokenReferenceFrameGuard:
             return images,0
         small=torch.cat([probe(images[i:i+16]) for i in range(0,len(images),16)])
         hits=torch.zeros(len(small),dtype=torch.bool)
+        leading=[]
+        isolated=[]
         for slot,ref in refs:
             current=matched_frames(small,thumbnails(ref,images.shape[2]/images.shape[1]))
             # A licensed opening photograph does not license its return later in the shot.
@@ -236,10 +286,31 @@ class PPCSpokenReferenceFrameGuard:
                     if not current[index]:
                         break
                     current[index]=False
+            if (seg.get("original_reference_slots") is True and not current[0]
+                    and 1 <= int(current.sum()) <= round(fps*.17)):
+                # Recheck a single short interior run against that same reference.
+                # Other references may legitimately resemble the subject later.
+                strong=matched_frames(small[current],thumbnails(ref,images.shape[2]/images.shape[1]),strict=True)
+                if bool(strong.all()):
+                    isolated.append(current)
+            if seg.get("original_reference_slots") is True and current[0]:
+                leading.append(current)
             hits |= current
+        # A later match to a different product image must not veto a unique leader.
+        if len(leading)==1 and not any(allowed.values()) and not any(seg.get(k) for k in (
+                'guide_enabled','raw_passthrough','authored_shot_windows','continuation','internal_split_origin')):
+            first=leading[0]
+            if (not first[round(fps*.25):].any() and len(first)>round(fps*.25)
+                    and torch.equal(first[:round(fps*.25)],hits[:round(fps*.25)])
+                    and not re.search(r'(?i)flash[- ]?(?:frame|back|cut)|montage|freeze[- ]?frame|snap zoom|illustration|certificate|闪回|快闪|定格|插画|证书',authored_shot)):
+                hits=first
         if not hits.any():
             return images,0
         bad=torch.where(hits)[0].tolist()
+        if bad[0]>0 and seg.get("original_reference_slots") is True:
+            if len(isolated)!=1:
+                return images,0
+            return isolated_reference_insert(images,small,isolated[0],fps,authored_shot,seg,allowed)
         # A short static photographic leader followed by a definite cut can be replaced in place.
         # A match in the body, at the end, or during continuous motion requires a new render.
         n=len(bad)

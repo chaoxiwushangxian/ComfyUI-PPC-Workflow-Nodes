@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import re
-import traceback
 
 from ppc_workflow_nodes.refmod_pinned import bridge, runtime_single
 
@@ -14,12 +13,6 @@ _INTEGER_CONTROLS = ("ref_resolution", "max_asset_tokens")
 def _source_bytes(name):
     path = Path(bridge.__file__).with_name(name + ".py")
     return path.read_bytes().replace(b"\r\n", b"\n")
-
-
-def _report_scalar(value):
-    return value if type(value) in (str, int, float, bool, type(None)) else {
-        "received_type": type(value).__name__,
-    }
 
 
 class PPCCharacterRefModMaker:
@@ -63,33 +56,27 @@ class PPCCharacterRefModMaker:
 
             images = [values.pop(name) for name in _PHOTOS]
             report_text, locator = runtime_single.create_asset(
-                bridge, _source_bytes("core"), _source_bytes("common"), vae, images, **values,
+                bridge, _source_bytes("core"), _source_bytes("character_common_893c5e8c"), vae, images, **values,
             )
             report = json.loads(report_text)
             if type(report) is not dict or report.get("success") is not True:
                 raise ValueError("Maker helper did not return a successful report")
+            if not isinstance(locator, str) or not locator.strip():
+                raise ValueError("Missing character asset locator")
+            report["maker_revision"] = "character-asset-0002"
             report["api_input_normalization"] = normalization
             return json.dumps(report, ensure_ascii=False, indent=2), locator
         except Exception as error:
-            from comfy_execution.graph import ExecutionBlocker
-
-            report = {
-                "success": False,
-                "operation": "create_character_refmod",
-                "owner_tag": _report_scalar(values.get("owner_tag")),
-                "job_id": _report_scalar(values.get("job_id")),
-                "error_type": type(error).__name__,
-                "error": str(error)[:2048],
-                "traceback": [
-                    {"file": Path(frame.filename).name, "line": frame.lineno, "function": frame.name}
-                    for frame in traceback.extract_tb(error.__traceback__, limit=-12)
-                ],
-                "api_input_normalization": normalization,
-                "model_weights_trained": False,
-                "asset_export_verified": False,
-                "zip_export_blocked": True,
-            }
-            return json.dumps(report, ensure_ascii=False, indent=2), ExecutionBlocker(None)
+            # A blocked ZIP plus successful text output is billed as SUCCESS
+            # on some hosts. Fail the graph so the caller gets a terminal event.
+            # Never forward caller-supplied paths or bindings in the message.
+            reason = "asset generation failed"
+            if str(error) in ("pinned author source mismatch: common",
+                              "pinned author source mismatch: core"):
+                reason = str(error)
+            raise RuntimeError(
+                f"CHARACTER_ASSET_FAILED [{type(error).__name__}]: {reason}"
+            ) from None
 
 
 NODE_CLASS_MAPPINGS = {"PPCCharacterRefModMaker": PPCCharacterRefModMaker}

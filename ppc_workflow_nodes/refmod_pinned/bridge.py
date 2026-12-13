@@ -306,7 +306,9 @@ def create_eight(scope, images, vae, core_source, common_source, *, ref_resoluti
     author = load_pinned_author(core_source)
     if type(common_source) is not bytes or _sha(common_source) != COMMON_SHA256:
         raise ValueError("pinned author source mismatch: common")
-    from . import common
+    # The maker checks and imports the same versioned source. Never fall
+    # back to another worker's generic common.py or relax the author pin.
+    from . import character_common_893c5e8c as common
     latent, bindings, shapes, tokens = _encode_eight(images, vae.encode, common.resize_ref,
                                                     ref_resolution=ref_resolution, max_tokens=max_tokens)
     mod = author.H3RefMod(name="character_" + scope.job_id, kind="video", latent=latent,

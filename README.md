@@ -34,6 +34,8 @@ Nothing here uploads a repository, sends a task, or edits a live workflow.
 
 The repository root is one ComfyUI custom-node folder. Copy this directory into `ComfyUI/custom_nodes/` and restart ComfyUI. Existing nodes use the host dependencies. `PPCVerifyNativeExport` additionally requires SciPy in the host ComfyUI environment. If SciPy is unavailable, this node reports the verification as incomplete and other nodes still load. `pyproject.toml` lists an empty dependency set on purpose. Do not pin or upgrade torch, CUDA, or ComfyUI to install this package. Python 3.10 or newer is assumed because the original scripts use that language level. The host ComfyUI build must provide `comfy_execution.graph_utils.ExecutionBlocker`.
 
+`PPCRNNoiseDenoiseCompat` uses the host Torch and Torchaudio and the optional `rnnoise` extra. Install `python -m pip install ".[rnnoise]"` in the ComfyUI environment only when deploying this node. The worker must load the package even when the editor already shows the class. The node processes audio directly and does not depend on another custom-node class being registered. Its adapted processing has an [upstream MIT notice](docs/licenses/Egregora-MIT.txt).
+
 `PPC_FRAGMENT_ROOT`, the MiniMax H3 names this revision actually calls, the third-party node types missing from the audited host, and dotted `UNIQUE_ID` handling remain testing requirements. They are listed in `docs/RH-INSTALL.md`. Satisfying one of them is not RunningHub acceptance.
 
 ## Nodes

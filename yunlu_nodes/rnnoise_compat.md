@@ -1,11 +1,12 @@
 # PPC RNNoise Denoise
 
-`PPCRNNoiseDenoiseCompat` uses ComfyUI's standard `BOOLEAN` widget for
-`limit_ceiling`. It keeps all other inputs, their order and defaults, and
-the `AUDIO` output. It delegates execution to the host's already-installed
-`Egregora_RNNoise_Denoise` without replacing that class or its algorithm.
+PPCRNNoiseDenoiseCompat keeps the AUDIO ports and BOOLEAN limit_ceiling
+widget. The implementation uses the local rnnoise_backend module and no
+longer depends on a second node being registered in the worker.
 
-Install this package alongside Egregora Audio Super Resolution on the
-RunningHub editor and execution environments. Select the PPC class in a
-private copy, restore node parameters and connections, and verify a
-save-and-readback before exercising the enabled branch.
+Install the rnnoise extra (pyrnnoise==0.4.6) in each execution environment.
+Keep the host torch and torchaudio versions. Other nodes can load without
+this extra. Verify the enabled branch on a worker with an actual audio
+sample. Verify that the disabled branch passes the original samples through.
+
+See docs/licenses/Egregora-MIT.txt for the upstream license.

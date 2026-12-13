@@ -9,6 +9,7 @@ dependencies = []
 
 [project.optional-dependencies]
 native-export = ["scipy"]
+rnnoise = ["pyrnnoise==0.4.6"]
 single-scene-mux = ["av>=18,<19"]
 
 [tool.comfy]

@@ -268,7 +268,7 @@ class PPCFragmentStage(PPCFragmentClock):
                 "authored_shot": ("STRING", {"forceInput": True}),
                 "insert": ("BOOLEAN", {"forceInput": True}),
             },
-            "optional": {f"ref_{i}": ("IMAGE",) for i in range(1, 10)},
+            "optional": {**{f"ref_{i}": ("IMAGE",) for i in range(1, 10)}, "hand_opening": ("BOOLEAN", {"default":False})},
         }
 
     def block(self):
@@ -277,7 +277,7 @@ class PPCFragmentStage(PPCFragmentClock):
         return ExecutionBlocker(None)
 
     def run(
-        self, state, images, record, segment_json, authored_shot, insert, total, **refs
+        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, **refs
     ):
         report = {"fixed": [], "conflicts": 0, "veto": []}
         row = json.loads(segment_json)
@@ -355,6 +355,16 @@ class PPCFragmentStage(PPCFragmentClock):
             changes, report["veto"] = edits(
                 a, row, authored_shot, refs, 24, seam, report
             )
+        if (hand_opening is True and not protected and seam is not None
+                and not changes and not report["veto"] and not extra
+                and not p.changes and row.get("shot") == p.row.get("shot", -2) + 1):
+            try:
+                from .hand_opening import detect
+                leading = detect(a, row, authored_shot, seam)
+                if leading:
+                    changes.append((0, leading, leading, "hand_opening"))
+            except Exception as exc:
+                report["hand_opening_skipped"] = type(exc).__name__
         check(0 <= rec["segment_index"] < total)
         wait = not protected and rec["segment_index"] + 1 < total and possible(a)
         # Own the pending buffer. A batch slice can reference an entire parent allocation.

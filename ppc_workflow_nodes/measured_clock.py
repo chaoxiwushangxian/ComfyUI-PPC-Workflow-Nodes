@@ -106,7 +106,7 @@ def _segment(plan, segments, shot, blocks, count, seconds, cursor):
     }
 
 
-def build_duration_plan(source_text: str, options_text: str):
+def build_duration_plan(source_text: str, options_text: str, exact_visual_holds=False):
     plan = json.loads(source_text)
     options = json.loads(options_text)
     assert plan["schema"] == "rh-native-source-v1" and plan["shots"], "invalid_source_schema"
@@ -161,6 +161,30 @@ def build_duration_plan(source_text: str, options_text: str):
         windows = options.get("measured_windows", [])
         covered = []
         previous = -1
+        # An earlier trim would also shift every later cue. Preserve the entire
+        # schedule if a frame, event or source soundtrack is time-locked.
+        allow_trim = exact_visual_holds is True and not plan.get("inventory", {}).get("videos")
+        if allow_trim:
+            instructions = "\n".join([str(plan.get("header", "")),
+                                       *(str(q.get("body", "")) for q in plan["shots"]),
+                                       str(plan.get("tail", ""))])
+            instructions = re.sub(r"(?is)<d>[^<>]*</d>", "", instructions)
+            allow_trim = not any(
+                q.get("authored_start") is not None or q.get("authored_end") is not None
+                for q in plan["shots"]
+            ) and not re.search(
+                r"(?i)\b(?:(?:opening|first|last|final|ending|end|start|key|freeze|closing)[ -]?(?:frames?|images?)"
+                r"|(?:original|source|reference|sync|synchronized|recorded|live)[ -]?(?:audio|music|sound(?:track)?)"
+                r"|(?:at|by|until|before|after|through|toward)\s+(?:the\s+)?(?:end|finish|start|cut|beginning)"
+                r"|(?:at|from|by|until|before|after)\s+\d+(?:\.\d+)?\s*(?:s|seconds?|frames?)"
+                r"|time[ -]?(?:code|stamp|lock(?:ed)?)|timer|countdown|sync(?:ed|hroni[sz]ed)?|lip[ -]?sync"
+                r"|fade(?:s|d)?|fading|crossfade|dissolve|certificate|license|licence|diploma|accreditation"
+                r"|chimes?|bell|beeps?|clicks?|knocks?|footsteps?|foley|sound effects?|sfx|audio cue"
+                r"|subtitles?|captions?|lyrics|beat|transition|one take|continuous take|frame accurate)\b"
+                r"|(?:首尾帧|首帧|尾帧|末帧|关键帧|最后一帧|最后一秒|起始帧|结束帧|原声|原音|同步|对齐|音效|铃声|提示音"
+                r"|拟音|节拍|停表|倒计时|字幕|证书|资质|授权书|一镜到底|转场|淡出|淡入|渐隐|渐显|定格|卡点)"
+                r"|\d\s*[:：~～–—-]\s*\d|(?:第|到|从)\s*\d+(?:\.\d+)?\s*(?:秒|帧)"
+                r"|non_diegetic_music:\s*(?!(?:\s|$|n/a\b|none\b|无))\S", instructions)
         assert windows, "missing_measured_clock"
         for window in windows:
             shot = int(window["shot"])
@@ -180,6 +204,25 @@ def build_duration_plan(source_text: str, options_text: str):
             frames += (5 - frames % 17) % 17
             assert frames / 24 <= 30, "window_over30"
             item = _segment(plan, segments, shot, blocks, frames, seconds, cursor)
+            if allow_trim:
+                # Use the sampling grid for generation only. Apply to one explicit, unsplit visual hold.
+                hold = plan["shots"][shot].get("hold_seconds")
+                if (not blocks and plan["shots"][shot].get("visual_only") is True and hold is not None and float(hold) == seconds
+                        and sum(int(w["shot"]) == shot for w in windows) == 1
+                        and not plan["shots"][shot].get("source_blocks")
+                        and plan["shots"][shot].get("authored_start") is None
+                        and plan["shots"][shot].get("authored_end") is None):
+                    body = str(plan["shots"][shot].get("body", ""))
+                    explicit = re.findall(
+                        r"(?im)^[ \t]*(?:Hold for[ \t]+([0-9]+(?:\.[0-9]+)?)[ \t]+seconds?\."
+                        r"|(?:静默)?停留[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*秒。)", body)
+                    if (not re.search(r"(?i)\b(?:walk|turn|lift|pick|plac(?:e|ing)|open|clos(?:e|ing)|reach|grasp|releas(?:e|ing)|pour|reveal|pan|panning|zoom|rotat(?:e|ing)|finish|complet(?:e|ing)|approach|return|moving|moves?(?= (?:the|a|his|her|their|it)\b)|grab|grabbing|hand[ -]off|transfer|pull|push|break|remov(?:e|ing)|bring|take|taking|drop|dropping|rais(?:e|ing))(?:s|ing|ed)?\b(?![- ]up)|夹取|放回|拿起|松手|转身|掰开|推近|拉远|收尾|移动|交接|递给|换手|倒入|松开|落盘|抬起|撕开|摇镜|跟拍", body)
+                            and not re.search(r"(?i)(?:\d\s*[:：~～–—-]\s*\d|\d\s*(?:分钟|分之|minutes?\b|milliseconds?\b|毫秒)|\b(?:at least|at most|instead|approximately|until|extend|shorten)\b|至少|最多|改为|延长|缩短|直到)", body)
+                            and len(explicit) == 1 and float(explicit[0][0] or explicit[0][1]) == seconds
+                            and len(re.findall(r"(?i)\d(?:\.\d+)?\s*(?:seconds?\b|s\b|秒|帧|frames?\b|ms\b)", body)) == 1):
+                        keep = int(math.ceil(seconds * 24))
+                        if 5 <= keep < frames:
+                            item.update(keep_count=keep, delivered_frames=keep, authored_visual_delivery_frames=keep)
             # Only the opted-in standalone beat projection supplies this marker.
             # A short voice track must not shorten the authored visual sequence.
             span = plan["shots"][shot].get("local_beat_span_seconds")
@@ -200,6 +243,15 @@ def build_duration_plan(source_text: str, options_text: str):
                 item["internal_split_origin"] = [shot, plan["rows"][blocks[0]]["original_source_block"]]
             segments.append(item)
             cursor += item["keep_count"]
+        # Do not turn a valid four-second delivery into a shorter one.
+        if allow_trim and (cursor < 96 or sum(float(w["seconds"]) for w in windows) < 4) and any('authored_visual_delivery_frames' in it for it in segments):
+            cursor = 0
+            for it in segments:
+                if it.pop('authored_visual_delivery_frames', None) is not None:
+                    it.pop('delivered_frames')
+                    it['keep_count'] = it['model_frames']
+                it['output_start'] = cursor
+                cursor += it['keep_count']
         assert covered == list(range(len(plan["rows"]))), "dialogue_changed"
         assert {item["shot"] for item in segments} == set(range(len(plan["shots"]))), (
             "silent_hold_without_duration"
@@ -345,8 +397,16 @@ class PPCClockToWindows(_RunnerNode):
 class PPCDurationPlan(_RunnerNode):
     DESCRIPTION = "Turn measured windows or authored clocks into a frame plan. Does not accept code."
 
-    def run(self, input_text, input_json):
-        return run_duration_plan(input_text, input_json)
+    @classmethod
+    def INPUT_TYPES(cls):
+        spec = super().INPUT_TYPES()
+        spec["optional"] = {"exact_visual_holds": ("BOOLEAN", {"default": False})}
+        return spec
+
+    def run(self, input_text, input_json, exact_visual_holds=False):
+        if exact_visual_holds is not True:
+            return run_duration_plan(input_text, input_json)
+        return _run_pair(lambda a, b: build_duration_plan(a, b, True))(input_text, input_json)
 
 
 class PPCMeasuredDialogueBind(_RunnerNode):

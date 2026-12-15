@@ -159,6 +159,7 @@ class Pending:
     packed_rgb: bool = False
     motion: bool = False
     scale_tail: object = None
+    adaptive_motion: bool = False
 
 
 @dataclass(frozen=True)
@@ -271,6 +272,12 @@ def render(p, extra, report):
             import time
             start=time.perf_counter()
             frames,metrics=prefix(source,b)
+            if frames is None and p.adaptive_motion and not p.protected:
+                from .adaptive_motion import recover, cv2
+                try:
+                    frames,metrics=recover(source,b,metrics)
+                except (RuntimeError, ValueError, ArithmeticError, MemoryError, cv2.error) as exc:
+                    report["adaptive_skipped"] = type(exc).__name__
             report["motion"]=[p.row["segment_index"],metrics,time.perf_counter()-start]
             if frames is not None:
                 y[:len(frames)]=frames
@@ -311,7 +318,7 @@ class PPCFragmentStage(PPCFragmentClock):
             },
             "optional": {**{f"ref_{i}": ("IMAGE",) for i in range(1, 10)}, "hand_opening": ("BOOLEAN", {"default":False}),
                          "motion": ("BOOLEAN", {"default": False}), "middle": ("BOOLEAN", {"default": False}), "rebound": ("BOOLEAN", {"default": False}), "overlay": ("BOOLEAN", {"default": False}),
-                         "unattended_edge": ("BOOLEAN", {"default": False})},
+                         "unattended_edge": ("BOOLEAN", {"default": False}), "adaptive_motion": ("BOOLEAN", {"default": False})},
         }
 
     def block(self):
@@ -320,7 +327,7 @@ class PPCFragmentStage(PPCFragmentClock):
         return ExecutionBlocker(None)
 
     def run(
-        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, motion=False, middle=False, rebound=False, overlay=False, unattended_edge=False, **refs
+        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, motion=False, middle=False, rebound=False, overlay=False, unattended_edge=False, adaptive_motion=False, **refs
     ):
         report = {"fixed": [], "conflicts": 0, "veto": []}
         row = json.loads(segment_json)
@@ -503,12 +510,12 @@ class PPCFragmentStage(PPCFragmentClock):
         wait = (not protected or free) and rec["segment_index"] + 1 < total and possible(a)
         # Own the pending buffer. A batch slice can reference an entire parent allocation.
         retained, packed = retain_exact(images) if wait else (None, False)
-        pending = Pending(retained, a[-12:].clone(), row, record, changes, protected, packed, motion, tail if not report.get("middle") and not report.get("overlay") else None)
+        pending = Pending(retained, a[-12:].clone(), row, record, changes, protected, packed, motion, tail if not report.get("middle") and not report.get("overlay") else None, adaptive_motion is True)
         if wait:
             current = self.block()
         else:
             current = render(
-                Pending(images, None, row, record, changes, protected, False, motion), [], report
+                Pending(images, None, row, record, changes, protected, False, motion, adaptive_motion=adaptive_motion is True), [], report
             )
         if (unattended_edge is True and not wait and not protected and not changes
                 and not report["veto"] and not report["fixed"] and not report["conflicts"]

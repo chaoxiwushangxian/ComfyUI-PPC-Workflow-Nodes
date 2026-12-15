@@ -55,7 +55,7 @@ class EdgeTests(unittest.TestCase):
 
     def test_default(self):
         opts = Stage.INPUT_TYPES()["optional"]
-        self.assertEqual(list(opts)[-1], "unattended_edge")
+        self.assertEqual(list(opts)[-2:], ["unattended_edge", "adaptive_motion"])
         self.assertFalse(opts["unattended_edge"][1]["default"])
         for enabled in (False, None):
             y, r = self.run_stage(enabled)

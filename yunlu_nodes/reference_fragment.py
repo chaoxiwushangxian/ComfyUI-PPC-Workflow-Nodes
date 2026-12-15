@@ -310,7 +310,8 @@ class PPCFragmentStage(PPCFragmentClock):
                 "insert": ("BOOLEAN", {"forceInput": True}),
             },
             "optional": {**{f"ref_{i}": ("IMAGE",) for i in range(1, 10)}, "hand_opening": ("BOOLEAN", {"default":False}),
-                         "motion": ("BOOLEAN", {"default": False}), "middle": ("BOOLEAN", {"default": False}), "rebound": ("BOOLEAN", {"default": False}), "overlay": ("BOOLEAN", {"default": False})},
+                         "motion": ("BOOLEAN", {"default": False}), "middle": ("BOOLEAN", {"default": False}), "rebound": ("BOOLEAN", {"default": False}), "overlay": ("BOOLEAN", {"default": False}),
+                         "unattended_edge": ("BOOLEAN", {"default": False})},
         }
 
     def block(self):
@@ -319,7 +320,7 @@ class PPCFragmentStage(PPCFragmentClock):
         return ExecutionBlocker(None)
 
     def run(
-        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, motion=False, middle=False, rebound=False, overlay=False, **refs
+        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, motion=False, middle=False, rebound=False, overlay=False, unattended_edge=False, **refs
     ):
         report = {"fixed": [], "conflicts": 0, "veto": []}
         row = json.loads(segment_json)
@@ -509,6 +510,15 @@ class PPCFragmentStage(PPCFragmentClock):
             current = render(
                 Pending(images, None, row, record, changes, protected, False, motion), [], report
             )
+        if (unattended_edge is True and not wait and not protected and not changes
+                and not report["veto"] and not report["fixed"] and not report["conflicts"]
+                and not any((motion, middle, rebound, overlay))):
+            try:
+                from .edgeguard import apply_batch
+                current, reason, indices = apply_batch(current, authored_shot, row, total)
+                report["unattended_edge"] = [reason, indices]
+            except (ImportError, ValueError, TypeError, RuntimeError, KeyError) as exc:
+                report["unattended_skip"] = type(exc).__name__
         report["wait"] = wait
         return output, prev, pending, json.dumps(report), current
 

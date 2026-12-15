@@ -14,7 +14,7 @@ class Stage(rf.PPCFragmentStage):
 class ContinuityTests(unittest.TestCase):
     def test_appended_default_off(self):
         ports=Stage.INPUT_TYPES()['optional']
-        self.assertEqual(list(ports),[f'ref_{i}' for i in range(1,10)]+['hand_opening','motion','middle','rebound','overlay'])
+        self.assertEqual(list(ports),[f'ref_{i}' for i in range(1,10)]+['hand_opening','motion','middle','rebound','overlay','unattended_edge'])
         for name in list(ports)[9:]:
             self.assertEqual(ports[name],('BOOLEAN',{'default':False}))
 

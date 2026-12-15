@@ -63,3 +63,23 @@ class ExactVisualHolds(unittest.TestCase):
             p = self.sample(rests=(2,))
             p[0]["shots"][1]["body"] += action
             self.assertEqual(self.compile(p), self.compile(p, exact_visual_holds=True))
+
+    def test_aspect_ratio_is_not_an_authored_timestamp(self):
+        for phrase in ("9:16 vertical video", "16:9 landscape", "画幅比例：3：4", "竖屏9:16", "aspect ratio 1:1", "Aspect ratio 9:16."):
+            with self.subTest(phrase=phrase):
+                sample = self.sample()
+                sample[0]["shots"][1]["body"] += " " + phrase
+                old = self.compile(sample)
+                new = self.compile(sample, exact_visual_holds=True)
+                self.assertEqual([q["keep_count"] for q in old["segments"]], [56, 73, 56])
+                self.assertEqual([q["keep_count"] for q in new["segments"]], [56, 72, 48])
+                self.assertEqual([q["model_frames"] for q in new["segments"]], [56, 73, 56])
+                self.assertEqual(old["segments"][1]["prompt"], new["segments"][1]["prompt"])
+                self.assertNotIn("ASPECT", json.dumps(new))
+
+    def test_ratio_does_not_remove_other_locks(self):
+        for lock in ("9:16", "at 9:16 vertical", "从9:16竖屏", "09:16 vertical", "00:09:16 vertical", "9:16:02", "9:16.5", "at 2 seconds",
+                     "last frame", "证书", "mechanical click", "original audio", "fade out", "1-3"):
+            with self.subTest(lock=lock):
+                sample = self.sample(tail="9:16 vertical video. " + lock)
+                self.assertEqual(self.compile(sample), self.compile(sample, exact_visual_holds=True))

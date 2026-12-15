@@ -106,6 +106,25 @@ def _segment(plan, segments, shot, blocks, count, seconds, cursor):
     }
 
 
+def _mask_aspect_ratios(text):
+    """Ignore explicitly labelled aspect ratios only in timing checks."""
+    ratio = r"(?:9[:：]16|16[:：]9|4[:：]3|3[:：]4|1[:：]1|21[:：]9)"
+    prefix = r"(?:\baspect[ -]ratio|画幅比例|画幅|宽高比|横屏|竖屏)[ \t]*[:：]?[ \t]*"
+    suffix = r"(?:vertical\b|horizontal\b|portrait\b|landscape\b|aspect[ -]ratio\b|横屏|竖屏|画幅)"
+
+    def mask(match):
+        before = text[max(0, match.start() - 40):match.start()]
+        if re.search(r"(?i)(?:\b(?:at|from|by|to|until|after|before|time|between)|从|在|到|于|至|时间)[ \t:：]*$", before):
+            return match.group()
+        return re.sub(ratio, "ASPECT", match.group())
+
+    return re.sub(
+        rf"(?i)(?:{prefix}{ratio}(?![\d:：]|\.\d)|(?<![\d:：.]){ratio}[ \t]*{suffix})",
+        mask,
+        text,
+    )
+
+
 def build_duration_plan(source_text: str, options_text: str, exact_visual_holds=False):
     plan = json.loads(source_text)
     options = json.loads(options_text)
@@ -169,6 +188,7 @@ def build_duration_plan(source_text: str, options_text: str, exact_visual_holds=
                                        *(str(q.get("body", "")) for q in plan["shots"]),
                                        str(plan.get("tail", ""))])
             instructions = re.sub(r"(?is)<d>[^<>]*</d>", "", instructions)
+            instructions = _mask_aspect_ratios(instructions)
             allow_trim = not any(
                 q.get("authored_start") is not None or q.get("authored_end") is not None
                 for q in plan["shots"]
@@ -212,7 +232,7 @@ def build_duration_plan(source_text: str, options_text: str, exact_visual_holds=
                         and not plan["shots"][shot].get("source_blocks")
                         and plan["shots"][shot].get("authored_start") is None
                         and plan["shots"][shot].get("authored_end") is None):
-                    body = str(plan["shots"][shot].get("body", ""))
+                    body = _mask_aspect_ratios(str(plan["shots"][shot].get("body", "")))
                     explicit = re.findall(
                         r"(?im)^[ \t]*(?:Hold for[ \t]+([0-9]+(?:\.[0-9]+)?)[ \t]+seconds?\."
                         r"|(?:静默)?停留[ \t]*([0-9]+(?:\.[0-9]+)?)[ \t]*秒。)", body)

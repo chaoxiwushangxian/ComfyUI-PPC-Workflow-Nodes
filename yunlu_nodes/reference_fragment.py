@@ -157,6 +157,8 @@ class Pending:
     changes: list
     protected: bool
     packed_rgb: bool = False
+    motion: bool = False
+    scale_tail: object = None
 
 
 @dataclass(frozen=True)
@@ -235,6 +237,45 @@ def render(p, extra, report):
         return source
     y = source if p.packed_rgb else source.clone()
     for a, b, z, tag in chosen:
+        if tag=="silent_tail":
+            try:
+                from .spare import stretch
+                candidate=stretch(source[-64:].flip(0),b-a)
+                if candidate is not None:
+                    recovered,stats=candidate
+                    y[-len(recovered):]=recovered.flip(0)
+                    report['free_motion']=stats
+                    report['fixed'].append([p.row['segment_index'],b-len(recovered),b,z,'free_motion'])
+                else:report['silent_review']='unsafe motion'
+            except Exception as exc:
+                report['silent_review']=type(exc).__name__
+            continue
+        if tag=="seam" and report.get("exact_reference_tail") and p.motion:
+            n=b-a
+            block=source[-(4*n+1):].flip(0)
+            if not torch.equal(block[n:n+1].expand_as(block[n:]),block[n:]):
+                try:
+                    recovered,method=cross.fill(block,n)
+                    if recovered is None and isinstance(method,list):
+                        recovered,method=cross.fill(block,n,3)
+                except Exception as exc:
+                    recovered,method=None,type(exc).__name__
+                if recovered is None:
+                    report["reference_tail_review"]=True
+                else:
+                    y[-len(recovered):]=recovered.flip(0)
+                    report["fixed"].append([p.row["segment_index"],b-len(recovered),b,z,"tail_"+method])
+                continue
+        if p.motion and tag=="hand_opening" and len(chosen)==1 and a==0 and b==z:
+            from .motion import prefix
+            import time
+            start=time.perf_counter()
+            frames,metrics=prefix(source,b)
+            report["motion"]=[p.row["segment_index"],metrics,time.perf_counter()-start]
+            if frames is not None:
+                y[:len(frames)]=frames
+                report["fixed"].append([p.row["segment_index"],0,len(frames),z,"retimed"])
+                continue
         y[a:b] = p.images[z].float().div_(255) if p.packed_rgb else source[z]
         report["fixed"].append([p.row["segment_index"], a, b, z, tag])
     return y
@@ -268,7 +309,8 @@ class PPCFragmentStage(PPCFragmentClock):
                 "authored_shot": ("STRING", {"forceInput": True}),
                 "insert": ("BOOLEAN", {"forceInput": True}),
             },
-            "optional": {**{f"ref_{i}": ("IMAGE",) for i in range(1, 10)}, "hand_opening": ("BOOLEAN", {"default":False})},
+            "optional": {**{f"ref_{i}": ("IMAGE",) for i in range(1, 10)}, "hand_opening": ("BOOLEAN", {"default":False}),
+                         "motion": ("BOOLEAN", {"default": False}), "middle": ("BOOLEAN", {"default": False}), "rebound": ("BOOLEAN", {"default": False}), "overlay": ("BOOLEAN", {"default": False})},
         }
 
     def block(self):
@@ -277,7 +319,7 @@ class PPCFragmentStage(PPCFragmentClock):
         return ExecutionBlocker(None)
 
     def run(
-        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, **refs
+        self, state, images, record, segment_json, authored_shot, insert, total, hand_opening=False, motion=False, middle=False, rebound=False, overlay=False, **refs
     ):
         report = {"fixed": [], "conflicts": 0, "veto": []}
         row = json.loads(segment_json)
@@ -327,6 +369,8 @@ class PPCFragmentStage(PPCFragmentClock):
             ).movedim(1, -1)
         a = a.cpu()
         seam = None
+        from .spare import eligible
+        free = bool(protected and refs and middle is True and motion is True and eligible(row,authored_shot,insert,clock_shift))
         if isinstance(state, State):
             p = state.pending
             extra = []
@@ -338,13 +382,63 @@ class PPCFragmentStage(PPCFragmentClock):
                 and not p.protected
             ):
                 seam = torch.cat([p.tail, a[:12]])
-                hit = validate_join(seam, p.row, row, authored_shot, refs, 24)
+                result = None
+                if motion and hand_opening and middle and p.images is not None:
+                    try:
+                        result = recover(p,images,a,row,authored_shot,seam)
+                    except Exception as exc:
+                        report['split_error']=type(exc).__name__
+                if result is not None:
+                    p,images,a,pair_info=result
+                    report['split']=pair_info
+                    seam=None
+                    hit=[]
+                else:
+                    hit = validate_join(seam, p.row, row, authored_shot, refs, 24)
+                if (not hit and seam is not None and motion and middle and p.motion
+                        and p.images is not None and not p.changes):
+                    try:
+                        from .ending import ending
+                        hit=ending(seam,p.row,row,authored_shot,refs)
+                        if (not hit and hand_opening is True and len(a)>=24
+                                and (seam[12:18].diff(dim=0).abs().mean((1,2,3))>.16).any()
+                                and (seam[6:12].diff(dim=0).abs().mean((1,2,3))>.18).any()):
+                            from .hand_opening import detect
+                            lead=detect(a,row,authored_shot,seam)
+                            if lead:
+                                clean=torch.cat((seam[:12],a[lead:lead+12]))
+                                hit=ending(clean,p.row,row,authored_shot,refs,face_prefix=True,native=p.images.shape[1:3])
+                                if hit:report["dual_boundary"]=lead
+                        if hit:
+                            from .ending import speech_risk, visible_role
+                            if visible_role(authored_shot,p.row.get("shot")) or speech_risk(p.images, len(hit), p.packed_rgb):
+                                report['tail_speech_review']=len(hit)
+                                report.pop('dual_boundary',None)
+                                hit=[]
+                            else:
+                                report['exact_reference_tail']=len(hit)
+                    except Exception as exc:
+                        hit=[]
+                        report.pop("dual_boundary",None)
+                        report['tail_skipped']=type(exc).__name__
                 if hit and p.images is None:
                     report["late_candidate_preserved"] = True
                     hit = []
                 if hit:
                     end = len(p.images)
                     extra = [(end - len(hit), end, end - len(hit) - 1, "seam")]
+            if (free and p.protected and p.motion and p.images is not None and not p.changes
+                    and len(p.tail)==12 and len(a)>=12 and p.tail.shape[1:]==a.shape[1:]):
+                try:
+                    from .ending import ending, speech_risk
+                    candidate=ending(torch.cat([p.tail,a[:12]]),p.row,row,authored_shot,refs,
+                                     silent=True,native=p.images.shape[1:3])
+                    if candidate and not speech_risk(p.images,len(candidate),p.packed_rgb):
+                        end=len(p.images)
+                        report['silent_exact_tail']=len(candidate)
+                        extra=[(end-len(candidate),end,end-len(candidate)-1,'silent_tail')]
+                except Exception as exc:
+                    report['silent_review']=type(exc).__name__
             output = render(p, extra, report) if p.images is not None else self.block()
             prev = p.record
         else:
@@ -356,7 +450,7 @@ class PPCFragmentStage(PPCFragmentClock):
                 a, row, authored_shot, refs, 24, seam, report
             )
         if (hand_opening is True and not protected and seam is not None
-                and not changes and not report["veto"] and not extra
+                and not changes and not report["veto"] and (not extra or report.get("dual_boundary"))
                 and not p.changes and row.get("shot") == p.row.get("shot", -2) + 1):
             try:
                 from .hand_opening import detect
@@ -366,15 +460,54 @@ class PPCFragmentStage(PPCFragmentClock):
             except Exception as exc:
                 report["hand_opening_skipped"] = type(exc).__name__
         check(0 <= rec["segment_index"] < total)
-        wait = not protected and rec["segment_index"] + 1 < total and possible(a)
+        tail = None
+        if rebound is True and not protected and not changes and not report["veto"] and not row.get("authored_insert_enabled"):
+            try:
+                from .rebound import route
+                prior = p.scale_tail if seam is not None and not extra and not p.changes and p.scale_tail is not None else None
+                images, tail = route(images, a, row, authored_shot, prior, report,motion=motion)
+            except Exception as exc:
+                report["rebound_skipped"] = type(exc).__name__
+        if middle is True and "rebound" not in report and not insert and not clock_shift and not changes and not report["veto"]:
+            from .middle import screen
+            images = screen(images, a, row, authored_shot, report)
+        if overlay is True and not protected and not changes and not report["veto"] and not any(key in report for key in ("middle","rebound","late_candidate_preserved","review")):
+            try:
+                from .overlay import screen as local_screen
+                images=local_screen(images,a,row,authored_shot,refs,report)
+            except Exception as exc:
+                report["overlay_skipped"]=type(exc).__name__
+        if (overlay is True and not protected and not insert and not clock_shift and not changes
+                and not report["veto"] and not report["fixed"] and report.get("middle")
+                and all(v.get("action")=="review" for v in report["middle"])
+                and not any(k in report for k in ("rebound","late_candidate_preserved","review","overlay"))):
+            try:
+                from .overlay import screen as probe
+                shadow={"fixed":[],"probe_only":True}
+                proposed=probe(images,a,row,authored_shot,refs,shadow)
+                if shadow.get("overlay"):
+                    item=dict(shadow["overlay"],action="review",concurrent=True)
+                    item.pop("pixels",None)
+                    start,end=item["start"],item["end"]
+                    isolated=all(end+2<=v["start"] or v["end"]+2<=start for v in report["middle"])
+                    if (isolated and len(shadow["fixed"])==1 and proposed is not images
+                        and shadow["overlay"].get("source")=="detail_inverse"
+                        and shadow["overlay"].get("action")=="replace"):
+                        images=proposed
+                        item=dict(shadow["overlay"],concurrent=True)
+                        report["fixed"].extend(shadow["fixed"])
+                    report["overlay"]=item
+            except Exception as exc:
+                report["overlay_skipped"]=type(exc).__name__
+        wait = (not protected or free) and rec["segment_index"] + 1 < total and possible(a)
         # Own the pending buffer. A batch slice can reference an entire parent allocation.
         retained, packed = retain_exact(images) if wait else (None, False)
-        pending = Pending(retained, a[-12:].clone(), row, record, changes, protected, packed)
+        pending = Pending(retained, a[-12:].clone(), row, record, changes, protected, packed, motion, tail if not report.get("middle") and not report.get("overlay") else None)
         if wait:
             current = self.block()
         else:
             current = render(
-                Pending(images, None, row, record, changes, protected), [], report
+                Pending(images, None, row, record, changes, protected, False, motion), [], report
             )
         report["wait"] = wait
         return output, prev, pending, json.dumps(report), current
@@ -448,3 +581,27 @@ NODE_CLASS_MAPPINGS = {
         PPCFragmentFlush,
     )
 }
+
+from dataclasses import replace
+from . import split_boundary as cross
+def recover(p,images,a,row,script,boundary):
+ if p.changes or not p.motion or p.images is None or not cross.permitted(p.row,row,script):return
+ counts=cross.split(boundary)
+ if not counts:return
+ l,h=counts
+ prev=p.images[-(4*l+1):].flip(0)
+ if p.packed_rgb:prev=prev.float().div_(255)
+ left,ml=cross.fill(prev,l)
+ if left is None:return
+ right,mr=cross.fill(images,h)
+ if right is None:return
+ left=left.flip(0)
+ x=p.images.clone()
+ if p.packed_rgb:left=left.mul(255).round().byte()
+ x[-4*l:]=left
+ y=images.clone()
+ y[:4*h]=right
+ preview=torch.nn.functional.interpolate(right.movedim(-1,1),size=a.shape[1:3],mode='area').movedim(1,-1).cpu()
+ aa=a.clone()
+ aa[:4*h]=preview
+ return replace(p,images=x,scale_tail=None),y,aa,[l,h,ml,mr]

@@ -1587,7 +1587,7 @@ class PPCFixed762020:
         return _fixed_762020(input_text, input_json)
 
 
-def _continued_face_slots(p, sid, outside):
+def _continued_face_slots(p, sid, outside, visibility_guard=False):
     """Resolve only positive, single-owner face declarations in visible shots."""
     if p['identity_banks'].get(sid) or sid not in p['subject_defs']:
         return []
@@ -1609,8 +1609,36 @@ def _continued_face_slots(p, sid, outside):
             return []
     if re.search(r'(?i)off[- ]?screen|narrator|never appears|voice[- ]only|do not use .*?(?:face|identity)', header):
         return []
+    if visibility_guard is True:
+        outside = re.sub(r"(?i)\bno (?:people|humans?|persons?) in (?:the )?background\b", "", outside)
     if re.search(r'(?i)\bno (?:face|one|person|people|human)|out of (?:view|frame)|hands?[- ]only|face (?:is )?(?:hidden|obscured|not visible)|back view only|不露脸|无人出镜',outside):
         return []
+    if visibility_guard is True:
+        # A frontal orientation alone cannot override the framing or explicit exclusions.
+        veto = (
+            r"\bface (?:is |remains )?(?:(?:fully|completely|entirely) )?(?:hidden|obscured|blocked|covered|outside (?:the )?frame)\b"
+            r"|\bonly (?:(?:his|her|their|the) )?hands? (?:are|is|visible|in frame)\b"
+            r"|\bback view throughout\b|\b(?:do not|never|don['’]t) (?:show|reveal) (?:(?:his|her|their|the) )?face\b"
+            r"|(?:只|仅)(?:拍摄?|展示|显示|露出)(?:双手|手部|背影)"
+            r"|(?:脸部|面部|人脸)(?:完全|全程|全部|始终)?(?:被[^，。；\n]{0,10}(?:挡住|遮住|遮挡)|不在画面|不入画)"
+            r"|(?:禁止|不得|不要|不允许)(?:露出|显示|展示|拍摄)(?:面部|脸部|人脸)"
+            r"|(?:全程|始终)背对镜头|人物不入画"
+        )
+        veto += (
+            r"|\b(?:no (?:people|humans?|person|presenter|actor|character)s?(?! (?:in (?:the )?background|behind|beside|next to|other than|apart from|except|on the left|on the right))|product[- ]only|empty frame|no one (?:is )?(?:visible|in frame))\b"
+            r"|\b(?:face|head) (?:is |remains )?(?:out of (?:the )?frame|not visible|cropped out)\b"
+            r"|(?<!背景)(?<!远处)(?:无人(?:出镜|入画)|无人物|无真人|不出现人物)|人物不出镜|仅(?:拍|展示)产品|不露脸|(?:脸|头部)在画外"
+        )
+        if re.search(veto, outside, re.I):
+            return []
+        # "Looks back to camera" restores gaze. A separate back-facing or
+        # negative cue must still win. Normalize only the visibility check.
+        gaze = r"\b(?:look(?:s|ed|ing)?|glanc(?:e[sd]?|ing))\s+(?:(?:briefly|directly|slowly)\s+)?back\s+(?:to|at|towards?)\s+(?:the\s+)?(?:camera|lens)\b"
+        if re.search(r"(?i)\b(?:never|not|avoid|without|no|doesn['’]t|don['’]t|didn['’]t|cannot|can['’]t|won['’]t|mustn['’]t)\b[^.;!?\n]{0,40}" + gaze, outside):
+            return []
+        if re.search(r"(?i)\b(?:back (?:is )?(?:turned |facing )?(?:towards?|to) (?:the )?(?:camera|lens)|back facing (?:the )?(?:camera|lens)|seen only from behind)\b", re.sub(gaze, "", outside, flags=re.I)):
+            return []
+        outside = re.sub(gaze, "looks at the camera", outside, flags=re.I)
     # Explicitly negated visibility cannot authorize an inferred face binding.
     if re.search(r"(?i)\b(?:never|not|doesn['’]t|avoid|without)\s+(?:looking|looks?|facing|faces?|showing)\b|\b(?:off[- ]?screen|voice[- ]only|back to (?:the )?camera)\b|不(?:得|要|可|能)?正对镜头|面部不可见|仅背影|仅画外音", outside):
         return []
@@ -1629,6 +1657,10 @@ def _continued_face_slots(p, sid, outside):
     if not m or not re.search(r'(?i)\b(?:face|facial|identity)\b|面部|脸部|人脸|五官',m[0]):
         return []
     ids=list(dict.fromkeys(map(int,re.findall(r'<Picture (\d+)>',m['pics']))))
+    if visibility_guard is True:
+        for group in re.findall(r"(?:不使用|禁用|不要使用|禁止使用|不用|排除)\s*((?:<Picture \d+>[、和及与,， ]*)+)",outside):
+            if set(map(int,re.findall(r"<Picture (\d+)>",group))) & set(ids):
+                return []
     direct=re.search(re.escape(m['pics'])+r' (?:only )?(?:for|as) (?:his |her |their )?(?:facial |face )?identity\b',outside,re.I)
     if not visible and not direct:
         return []
@@ -1636,7 +1668,7 @@ def _continued_face_slots(p, sid, outside):
         return []
     return ids if set(ids)<=set(p['inventory']['images']) else []
 
-def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
+def _fixed_500042(input_text, input_json="", scene_scope_contract=False, visibility_guard=False):
     result = ""
     try:
         plan=json.loads(input_text);p=json.loads(input_json)
@@ -1664,7 +1696,7 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False):
             if not subjects and len(p['subject_defs'])==1:subjects=list(p['subject_defs'])
             own=[];owners={}
             for sid in subjects:
-                for slot in (p['identity_banks'].get(sid,[]) or (_continued_face_slots(p,sid,outside) if scene_scope_contract else [])):
+                for slot in (p['identity_banks'].get(sid,[]) or (_continued_face_slots(p,sid,outside,visibility_guard) if scene_scope_contract else [])):
                     if slot not in own:own.append(slot)
                     owners.setdefault(str(slot),[]).append(sid)
             notes=p['header'].split('summary:',1)[-1] if 'summary:' in p['header'] else ''
@@ -1702,7 +1734,7 @@ class PPCFixed500042:
     @classmethod
     def INPUT_TYPES(cls):
         return {
-            "optional":{"scene_scope_contract":("BOOLEAN",{"default":False})},
+            "optional":{"scene_scope_contract":("BOOLEAN",{"default":False}),"visibility_guard":("BOOLEAN",{"default":False})},
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True})
@@ -1713,8 +1745,8 @@ class PPCFixed500042:
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 500042."
-    def run(self, input_text, input_json, scene_scope_contract=False):
-        return _fixed_500042(input_text, input_json, scene_scope_contract)
+    def run(self, input_text, input_json, scene_scope_contract=False, visibility_guard=False):
+        return _fixed_500042(input_text, input_json, scene_scope_contract, visibility_guard)
 
 def _fixed_500048(input_text, input_json=""):
     result = ""

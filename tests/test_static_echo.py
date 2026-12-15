@@ -58,3 +58,37 @@ class StaticEcho(unittest.TestCase):
             if i==3:t[17:20]=t[16].clone()
             out,_,_=replay(self.x,t,SCRIPT)
             self.assertTrue(torch.equal(out,t))
+
+class StaticEchoLimits(unittest.TestCase):
+    def test_copy_budget(self):
+        from unittest.mock import patch
+        from yunlu_nodes import static_echo as echo
+        mib = 1024 ** 2
+        with patch.object(echo, "available_bytes", return_value=8192 * mib):
+            self.assertTrue(echo.can_copy(768 * mib, "cpu"))
+            self.assertFalse(echo.can_copy(1025 * mib, "cpu"))
+            self.assertFalse(echo.can_copy(768 * mib, "cuda"))
+        with patch.object(echo, "available_bytes", return_value=5000 * mib):
+            self.assertFalse(echo.can_copy(768 * mib, "cpu"))
+        with patch.object(echo, "available_bytes", side_effect=OSError):
+            self.assertFalse(echo.can_copy(768 * mib, "cpu"))
+            self.assertTrue(echo.can_copy(256 * mib, "cpu"))
+
+    def test_native_stability(self):
+        from yunlu_nodes.static_echo import stable_edges
+        d = torch.zeros(360, 640, 3)
+        d[8, 8, 0] = .055
+        self.assertTrue(stable_edges(d))
+        self.assertFalse(stable_edges(d[:100]))
+        d[7, 9, 1] = .055
+        self.assertFalse(stable_edges(d))
+        d[7, 9, 1] = 0
+        d[150, 80, 2] = .055
+        self.assertTrue(stable_edges(d))
+        d[49, 92, 2] = .055
+        self.assertFalse(stable_edges(d))
+        d.zero_()
+        d[24, 56, 1] = .08
+        self.assertFalse(stable_edges(d))
+        d[24, 56, 1] = float("nan")
+        self.assertFalse(stable_edges(d))

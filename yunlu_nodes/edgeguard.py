@@ -45,7 +45,7 @@ def authorized(s):
     if re.search(r"[\u3400-\u9fff]", s):
         return False
     return not re.search(
-        r"\b(?:hand\w*|arms?|wrists?|palms?|fingers?|fingertips?|people|person|presenter|host|woman|man|model|faces?|human|actor|she|he|her|his|their|they|someone|enters?|leaves?|moves?|moving|returns?|comes?|slides?|slide|swings?|sways?|shake[s]? (?:left|right)|appears? at|grip\w*|touch\w*|grab\w*|hold\w*|raise\w*|pick\w*|reach\w*|pour\w*|carry\w*|passing|lift\w*|rotat\w*|spin\w*|zoom\w*|pan(?:s|ning)?|tilt\w*|track\w*|dolly|push.in|pull.out|inset|pip|picture.in.picture|montage|overlay|mirror|reflection|certificate|illustration|(?:first|last|final|opening|ending) frame|fade|flash|wipe|transition|split.screen|poster|subtitle card|logo|label|packaging|demonstration|preserve|keep (?:the |a |an )?(?:first|last|scene|image|frame|source|original|subject|object|product|background|shot)|ribbon|spoon|edge|border|uncropped|do not crop|must match)\b",
+        r"\b(?:hand\w*|arms?|wrists?|palms?|fingers?|fingertips?|people|person|presenter|host|woman|man|model|faces?|human|actor|she|he|her|his|their|they|someone|enters?|leaves?|moves?|moving|returns?|comes?|slides?|slide|swings?|sways?|shake[s]? (?:left|right)|appears? at|grip\w*|touch\w*|grab\w*|hold\w*|raise\w*|pick\w*|reach\w*|pour\w*|carry\w*|passing|lift\w*|rotat\w*|spin\w*|zoom\w*|pan(?:s|ning)?|tilt\w*|track\w*|dolly|push.in|pull.out|inset|pip|picture.in.picture|montage|overlay|mirror|reflection|certificate|illustration|(?:first|last|final|opening|ending) frame|fade|flash|wipe|transition|split.screen|poster|subtitle card|logo|label|packaging|demonstration|preserve|keep (?:the |a |an )?(?:first|last|scene|image|frame|source|original|subject|object|product|background|shot)|red|rust|scarlet|crimson|maroon|orange|copper|coral|ribbon|spoon|edge|border|uncropped|do not crop|must match)\b",
         s,
     )
 
@@ -114,6 +114,10 @@ def _plan(frames, script, fps):
     core = patch_pixels[patch_pixels[:, 2] - patch_pixels[:, 1] > 30]
     if len(core) < 25 or np.std(core, axis=0).max() < 4:
         return {}, "flat"
+    # Strong, nearly pure red chroma is ambiguous with design elements.
+    excess = core[:, 2] - np.maximum(core[:, 1], core[:, 0])
+    if float(np.median(excess)) > 72:
+        return {}, "chroma"
     if len(masks) < 2 or np.std([m.sum() for m in masks.values()]) < 4:
         return {}, "rigid"
     for j, mask in masks.items():

@@ -101,3 +101,13 @@ class EdgeTests(unittest.TestCase):
         self.x[10:14, 105:140, :15] = torch.tensor([0.56, 0.39, 0.39])
         self.x[10:14, 105:140, 15:] = 0.85
         self.assertTrue(torch.equal(self.run_stage()[0], self.x))
+
+    def test_declared_color(self):
+        for color in ("red", "rust", "crimson", "copper", "orange"):
+            self.assertTrue(torch.equal(self.run_stage(suffix=f" A {color} detail.")[0], self.x))
+
+    def test_saturated_object(self):
+        for j, w in enumerate([7, 12, 17, 10], 10):
+            self.x[j, 105:140, :w] = torch.tensor([0.69, 0.33, 0.33])
+            self.x[j, 105:140, :w, 1] += torch.linspace(-0.06, 0.06, 35)[:, None]
+        self.assertTrue(torch.equal(self.run_stage()[0], self.x))

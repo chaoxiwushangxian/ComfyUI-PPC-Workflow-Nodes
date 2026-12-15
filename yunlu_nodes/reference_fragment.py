@@ -479,6 +479,18 @@ class PPCFragmentStage(PPCFragmentClock):
         if middle is True and "rebound" not in report and not insert and not clock_shift and not changes and not report["veto"]:
             from .middle import screen
             images = screen(images, a, row, authored_shot, report)
+            if (isinstance(state, State) and not extra and not p.changes
+                    and type(p.row.get("shot")) is int and type(row.get("shot")) is int
+                    and row.get("shot") == p.row.get("shot", -2) + 1
+                    and not any(report.get(k) for k in ("split","late_candidate_preserved","review","middle","fixed","conflicts"))
+                    and row.get("visual_only") is True):
+                from .static_echo import prior_echo
+                updated = prior_echo(images, a, p.tail, row, authored_shot, report)
+                if updated is not images:
+                    _, start, stop, source, _ = report["fixed"][-1]
+                    a = a.clone()
+                    a[start:stop] = a[source].clone()
+                    images = updated
         if overlay is True and not protected and not changes and not report["veto"] and not any(key in report for key in ("middle","rebound","late_candidate_preserved","review")):
             try:
                 from .overlay import screen as local_screen

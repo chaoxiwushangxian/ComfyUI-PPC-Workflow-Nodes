@@ -17,7 +17,7 @@ def tabletop(body):
         and re.search(r'(?i)\b(?:cuffs?|wrists?) at the (?:upper|lower|left|right) edge of the frame\b',body)
         and not re.search(r'(?i)\b(?:faces?|heads?|eyes?|mouths?|lips?|portrait|smiles?|looking|presenter|audience|background actors?|picture frame)\b|人脸|头部|嘴|口型|微笑|眼睛|演员',body))
 
-def eligible(row,script):
+def eligible(row,script,*,exact_static=False):
     if not isinstance(row,dict) or any(row.get(k) for k in PROTECTED):return False
     if any(row.get(k) is not None for k in ('authored_start','authored_end')):return False
     if type(row.get('visual_only'))!=bool or (row['visual_only'] and (row.get('text') or row.get('speaker_units'))):return False
@@ -31,7 +31,15 @@ def eligible(row,script):
     body=seq[2*k+2].strip()
     scope='\n'.join([seq[0],body,seq[2*k] if k else '',seq[2*k+4] if 2*k+4<len(seq) else ''])
     if re.search(r'(?i)\b(?:blink|fast cut|rapid cut|intercut|black frame|white frame|scene change|photographs?|flashlight|intentional|guest|crowd|person enters|passerby|passersby|background people|face printed|label with a face)\b|刻意|故意|白帧|黑帧|纯黑|纯白|穿插|人物入画|人像|背景人物|路人|突然出现',scope):return False
+    if exact_static:
+        if re.search(r'(?i)\b(?:subtitles?|captions?|titles?|intertitles?|ticker|overlay|watermark|inset|split[- ]screen|stop[- ]motion|cut to|alternating|timecode|loop|advertising card)\b|字幕|标题|定帧|叠字|贴纸|水印|分屏|循环|卡点|跳切|闪现',scope):return False
+        if re.search(r'(?i)\b(?:actor|presenter|speaker|man|woman|child|mouth|lips|dancer|host|customer|model|waves?|turns?|enters?|reappears?)\b|演员|主播|主持|顾客|模特|嘴唇|张嘴|入镜|回头|转身|手伸入',body):return False
+        scope=re.sub(r'(?i)\boff[- ]screen(?=\s+(?:voiceover|voice-over|narrator|narration)\b)','',scope)
+        if re.search(r'(?i)\b(?:flashback|replay|recap|interleave|match cut|split view|return to|alternat\w*|dolly|tracking|moving camera|handheld)\b|回放|回闪|回到|交替|切回|穿插|运镜|跟拍',scope):return False
     if LOCK.search(lock_scope(scope)) or re.search(r'(?i)脸入画|人物出镜|人脸出现|看向镜头|对镜口播|模特入场|抬头|face (?:appears|enters|visible|in frame)|on[- ]camera|talking head|looks? at|lip sync|presenter appears|begins? with|starts? with|cut back|pan to|tilt up|reveal',body):return False
+    if exact_static and re.search(r'(?i)\bclose[- ]?up\b|近景|特写',body):
+        if (re.search(r'(?i)\bsame angle\b|同一角度',body)
+            and re.search(r'(?i)\bno (?:people|persons|humans)\b|无人出镜',seq[0])):return True
     if not re.search(r'(?i)fixed camera|static camera|locked[- ]off|固定镜头|固定机位',body):return False
     if not re.search(r'(?i)close[- ]?up|macro shot|特写|近景',body):return False
     if tabletop(body):return True

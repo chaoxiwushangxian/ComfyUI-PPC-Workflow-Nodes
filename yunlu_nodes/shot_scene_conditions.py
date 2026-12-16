@@ -341,7 +341,7 @@ def isolate_planned_silent_scene(plan, source, meta, inventory):
     return isolate_silent_scene(plan, body, available)
 
 
-def contract(plan_text,source,meta_text,inventory):
+def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
     def finish(p,scene=0,composed=(),plate=0,labels=None):
@@ -383,7 +383,12 @@ def contract(plan_text,source,meta_text,inventory):
     if not isinstance(idx,int) or not 0<=idx<len(shots) or [n for n,_ in shots]!=list(range(1,len(shots)+1)):
         return finish(plan)
     bodies=[END.split(body,1)[0].strip() for _,body in shots]
+    # Grouped inserts are owned by the compiler and returned above.
     plates=[insert_source(body) for body in bodies]
+    if scope_still_intent is True and any(plates):
+        from .still_intent import suppress_plate, voice_only
+        plates=[0 if slot and suppress_plate(DIALOGUE.sub("", body)) else slot
+                for slot,body in zip(plates,bodies)]
     exclusive={p for p in plates if p and not any(
         p in ids(DIALOGUE.sub("",body)) for body,c in zip(bodies,plates) if not c)}
     flags=inventory.lower().split(",")
@@ -401,6 +406,10 @@ def contract(plan_text,source,meta_text,inventory):
             slots=sorted({b.get("original_slot") for b in meta.get("bindings",[]) if
                           b.get("original_slot") in available-excluded})
         prompt=scoped(source,bodies[idx],slots,plate)
+        if prompt is None and plate and scope_still_intent is True:
+            voice_body=voice_only(bodies[idx], DIALOGUE, ids)
+            if voice_body is not None:
+                prompt=scoped(source,voice_body,slots,plate)
         if prompt is None or DIALOGUE.findall(prompt)!=DIALOGUE.findall(plan.get("prompt","")):
             return finish(plan)
         revised=dict(plan,prompt=prompt)

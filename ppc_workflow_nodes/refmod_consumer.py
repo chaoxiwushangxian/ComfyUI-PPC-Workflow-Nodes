@@ -532,7 +532,46 @@ def _vip_encode_audio(audio, prefix):
     return name, {"filename": name, "sha256": sha, "bytes": len(raw),
                   "transport": "inline_base64_v1", "data_base64": base64.b64encode(raw).decode("ascii")}
 
-def _vip_entry(cache=None):
+class _WindowVAE:
+    """Per multi-window call only. No shared or on-disk storage."""
+    def __init__(self, vae, limit=512 * 1024**2):
+        self.inner = vae
+        self.limit = limit
+        self.entries = []
+        self.size = 0
+        self.hits = 0
+
+    def __getattr__(self, key):
+        return getattr(self.inner, key)
+
+    def decode(self, latent, *args, **kwargs):
+        import torch
+        if (args or kwargs or type(latent) is not torch.Tensor or latent.requires_grad
+                or torch.is_grad_enabled() or latent.layout != torch.strided
+                or latent.ndim != 5 or latent.shape[0] != 1 or latent.shape[1] != 24
+                or latent.numel()*latent.element_size() > 16*1024**2):
+            return self.inner.decode(latent, *args, **kwargs)
+        # Compare actual bit patterns, including signed zero. No cross-job lookup.
+        key = (latent.dtype, tuple(latent.shape), latent.stride(), latent.device)
+        raw = latent.detach().contiguous().view(torch.uint8).cpu()
+        for tag, sample, output in self.entries:
+            if tag == key and torch.equal(raw, sample):
+                self.hits += 1
+                return output.clone()
+        if len(self.entries) >= 2 or self.size + raw.numel() >= self.limit:
+            return self.inner.decode(latent)
+        frozen = raw.clone()
+        out = self.inner.decode(latent)
+        if (type(out) is torch.Tensor and out.device.type == 'cpu' and not out.requires_grad
+                and out.is_contiguous() and out.ndim in (4, 5)):
+            size = frozen.numel() + out.numel()*out.element_size()
+            if self.size + size <= self.limit:
+                self.entries.append((key, frozen, out.detach().clone()))
+                self.size += size
+        return out
+
+
+def _vip_entry(cache=None, visual_role="", reuse_decode=False):
     import base64
     import hashlib
     import json
@@ -718,7 +757,12 @@ def _vip_entry(cache=None):
     if prod:
         if wardrobe_only or g.get("vip_authored_wardrobe_only"):
             values["vip_authored_wardrobe_only"] = True
-        return _vip_product_bundle(values, model_prompt, scene_slot, use is True)
+        if reuse_decode and g.get("vip_in_multi_window") and cache is not None and int(g.get("window_count", 1)) > 1:
+            memo_key = ("refmod-decoder", id(vae))
+            if memo_key not in cache:
+                cache[memo_key] = _WindowVAE(vae)
+            values["vae"] = cache[memo_key]
+        return _vip_product_bundle(values, model_prompt, scene_slot, use is True, visual_role)
     preface = "subject_definitions:\n{{character_ref}}: 本镜人物身份与外貌只来自人物一致性文件，不要换成其他人。\n"
     preface += "台词约束：只说出提示词里已经写明的台词原文，不要增删、重复或改写任何字词，不要插入台词之外的音节、语气词或口头禅。句与句之间只按提示词标注的停顿保持静音，静音期间不要出声。\n"
     preface += "画面约束：桌面和画面中不要出现任何道具（包括手机、杯子、文具或其他可拿的物品），双手保持空着，桌面保持空手。\n"
@@ -878,7 +922,7 @@ def _dual_safe_bundle(**values):
         raise
 
 
-def _vip_product_bundle(values, model_prompt, scene_slot, person_on):
+def _vip_product_bundle(values, model_prompt, scene_slot, person_on, visual_role=""):
     # Person + product (or product only): ONE joint encode of both RefMod assets via the 665 dual layer.
     # Constraints are English statements outside any <d> block so they are not spoken.
     import base64 as _b64, hashlib as _hl
@@ -896,14 +940,30 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on):
         raise ValueError("VIP_ONE_FILE_CANNOT_BE_PERSON_AND_PRODUCT")
     owner = values["owner_tag"]
     lines = ["subject_definitions:"]
-    if person_on:
-        wardrobe_directed = values.get("vip_authored_wardrobe_only") is True
-        identity = "Face, hair, and body" if wardrobe_directed else "Face, hair, body and clothing"
-        lines.append("{{person_ref}} is <Subject 1>, the only person in the video. " + identity + " come only from {{person_ref}} and stay unchanged for the whole shot; the person is never replaced.")
-    lines.append("{{product_ref}} is the product held and shown by <Subject 1>. Its shape, color, buttons, materials and printed details come only from {{product_ref}} and stay unchanged; it is the only handheld object, held naturally in one hand.")
-    lines.append("No subtitles, captions, explanatory text or titles appear at any time. All spoken language is heard only, never rendered as text.")
-    lines.append("Mouth logic: the lips open only while an assigned line is being spoken, with clearly visible mouth movement matching each syllable; as soon as each line ends the lips close and stay closed during every pause and every gesture, until the next assigned line begins.")
-    lines.append("Only the assigned lines are spoken, word for word; no extra words, syllables or filler sounds.")
+    if visual_role == "product_only":
+        if person_on:
+            lines.append("{{person_ref}} remains entirely off camera. The frame contains only the product and its surroundings.")
+        lines.append("{{product_ref}} is the sole product, resting on the specified surface. Preserve its shape, material, color, controls and printing. The frame stays clear of people, reflections of people and hands.")
+    else:
+        if person_on:
+            wardrobe_directed = values.get("vip_authored_wardrobe_only") is True
+            identity = "Face, hair, and body" if wardrobe_directed else "Face, hair, body and clothing"
+            lines.append("{{person_ref}} is <Subject 1>, the only person in the video. " + identity + " come only from {{person_ref}} and stay unchanged for the whole shot; the person is never replaced.")
+        if visual_role == "closed":
+            lines.append("{{product_ref}} is the specified product. Preserve its appearance and the placement and handling directed in this shot.")
+        else:
+            lines.append("{{product_ref}} is the product held and shown by <Subject 1>. Its shape, color, buttons, materials and printed details come only from {{product_ref}} and stay unchanged; it is the only handheld object, held naturally in one hand.")
+    if visual_role:
+        lines.append("Keep the image free of subtitles, captions and titles.")
+    else:
+        lines.append("No subtitles, captions, explanatory text or titles appear at any time. All spoken language is heard only, never rendered as text.")
+    if visual_role:
+        lines.append("Only the requested environmental sound is heard throughout this interval.")
+        if visual_role == "closed":
+            lines.append("The presenter remains silent with relaxed closed lips and a resting jaw throughout the shot.")
+    else:
+        lines.append("Mouth logic: the lips open only while an assigned line is being spoken, with clearly visible mouth movement matching each syllable; as soon as each line ends the lips close and stay closed during every pause and every gesture, until the next assigned line begins.")
+        lines.append("Only the assigned lines are spoken, word for word; no extra words, syllables or filler sounds.")
     if scene_slot is not None:
         lines.append("<Picture %d>: environment reference only (background, room layout and lighting); no person from <Picture %d> appears." % (scene_slot, scene_slot))
     v = dict(values)
@@ -1035,7 +1095,46 @@ def _vip_window_slot_map(original_slots, available_slots):
     }
 
 
-def _vip_mw_main():
+def _vip_visual_role(seg, authored, prod, media):
+    """Only classify explicit silent visual windows. Never parse dialogue as direction."""
+    import re
+    if seg.get("continuation") or seg.get("guide_enabled") or seg.get("speaker_units"):
+        return ""
+    if not prod or media or seg.get("visual_only") is not True or seg.get("source_blocks") or seg.get("raw_passthrough"):
+        return ""
+    if str(seg.get("text") or "").strip() or not isinstance(authored, str):
+        return ""
+    if re.search(r"<\s*d\b|<\s*(?:Audio|Video|Motion)\b", seg.get("prompt") or "", re.I):
+        return ""
+    if re.search(r"<\s*(?:Audio|Video|Motion)\b", authored, re.I):
+        return ""
+    sections = re.split(r"(?im)^\s*detailed_description:\s*", authored, maxsplit=1)
+    if len(sections) != 2:
+        return ""
+    body = re.split(r"(?im)^\s*(?:overall_soundscape|non_diegetic_music):", sections[1], maxsplit=1)[0]
+    shots = re.split(r"(?im)^\s*\[Shot\s+(\d+)\]\s*", body)
+    index = seg.get("shot")
+    if type(index) is not int or not 0 <= index < len(shots)//2 or shots[1::2] != [str(i+1) for i in range(len(shots)//2)]:
+        return ""
+    shot = shots[2+index*2]
+    if re.search(r"(?i)<\s*d\b|\b(?:narrat\w*|voice[- ]?over|whisper\w*|sing\w*|lip[- ]?sync\w*|says?|speaks?|mouths|talks?)\b", shot):
+        return ""
+    if not re.search(r"(?i)\bno (?:dialogue|speech|talking|spoken words)\b",shot):
+        return ""
+    if re.search(r"(?i)\bno (?:people|persons?) (?:or |and no )hands?\b|\bno hands or people\b",shot):
+        stripped = re.sub(r"(?i)\bno (?:people|persons?) (?:or |and no )hands?\b|\bno hands or people\b","",shot)
+        if re.search(r"(?i)<Subject\b|\b(?:presenter|woman|man|model|hand[s]?|fingers?|face|holding|held|person|people|actor|touches|grips|reflection)\b",stripped):
+            return ""
+        if re.search(r"(?i)\b(?:close[- ]up|macro (?:shot|insert)|product insert)\b",shot):
+            return "product_only"
+    if re.search(r"(?i)<Subject 1>",shot) and re.search(r"(?i)\b(?:(?:lips|mouth) (?:gently |fully )?closed|closed lips)\b",shot):
+        if not re.search(r"(?i)\b(?:chew\w*|eat\w*|drink\w*|yawn\w*|laugh\w*|mouth opens|lips moving|opens? (?:the |his |her )?mouth)\b",shot):
+            return "closed"
+    return ""
+
+
+
+def _vip_mw_main(visual=False, reuse_decode=False):
     cache = {}
     import builtins, json, re, traceback
     g = globals()
@@ -1185,6 +1284,7 @@ def _vip_mw_main():
             second_label = len(slot_imgs)
         primary_label = (len(slot_imgs) + 1) if primary is not None else None
         lines = ["MULTI-WINDOW SYSTEM CONSTRAINTS (never spoken, never narrated, never rendered as on-screen text):"]
+        role = _vip_visual_role(seg, authored, prod, imgs or auds or vids or incoming[i]) if visual else ""
         same_take = incoming[i]
         if single_take and (i == 0 or same_take) and n_scene == 1:
             prompt = _vip_bind_only_scene(prompt, primary_label)
@@ -1198,14 +1298,16 @@ def _vip_mw_main():
             lines.append("Continue the authored single take with the same camera position, framing, scene and person. No cutaway or change of camera.")
         elif i > 0:
             lines.append("This window opens on a new camera angle of the same scene, a deliberate cut; it does not continue from any previous frame.")
-        if use:
+        if use and role != "product_only":
             appearance = "face, hair, and body" if wardrobe_slots else "face, hair, body and clothing"
             lines.append("The person is exactly the supplied character reference in every window: same " + appearance + "; the person is never replaced.")
             lines.append("Clothing is only worn; it is never held up, hung on a hanger, laid out or presented as an item.")
-            lines.append("The lips are closed on the first frame; they open only while a line in this window's dialogue tags is being spoken, close during every pause, and stay closed after the last line until the window ends.")
+            if not role:
+                lines.append("The lips are closed on the first frame; they open only while a line in this window's dialogue tags is being spoken, close during every pause, and stay closed after the last line until the window ends.")
         if prod:
             lines.append("The product is exactly the supplied product reference in every window: same shape, color, buttons and printed details.")
-        lines.append("Speak only this window's tagged dialogue lines, verbatim, once, in order; do not add, repeat or invent lines.")
+        if not role:
+            lines.append("Speak only this window's tagged dialogue lines, verbatim, once, in order; do not add, repeat or invent lines.")
         lines.append("No subtitles, captions, lower-thirds, title cards or burned-in text at any time.")
         if primary_label is not None:
             lines.append("The room is only the supplied environment reference; do not invent new furniture, walls, windows or a different room.")
@@ -1224,7 +1326,7 @@ def _vip_mw_main():
         g["length"] = frames
         g["vip_in_multi_window"] = True
         try:
-            b = _vip_entry(cache)
+            b = _vip_entry(cache, role, reuse_decode) if visual else _vip_entry(cache)
         finally:
             g.pop("vip_in_multi_window", None)
             g.pop("vip_authored_wardrobe_only", None)
@@ -1247,11 +1349,11 @@ def _vip_mw_main():
     return {"positive": positives, "report": _mw_report}
 
 
-def _vip_mw_safe():
+def _vip_mw_safe(visual=False, reuse_decode=False):
     import builtins, json, traceback
     g = globals()
     try:
-        return _vip_mw_main()
+        return _vip_mw_main(visual, reuse_decode) if visual else _vip_mw_main()
     except BaseException as e:
         _vip_record_private_reference_failure(e, "多窗人物、商品及参考素材处理阶段")
         msg = _vip_public_reference_failure(e, "多窗人物、商品及参考素材处理阶段")
@@ -1395,3 +1497,30 @@ class PPCRefModMultiWindow:
             count = min(10, max(1, int(inputs.get("window_count") or 1)))
             edges = [{"guide": False, "carry": False} for _ in range(count)]
         return result, json.dumps({"windows": edges}, separators=(",", ":"))
+
+class PPCRefModVisualWindowV2(PPCRefModMultiWindow):
+    DESCRIPTION = "Silent insert and closed-mouth direction for explicit visual-only windows."
+    _reuse_decode = False
+
+    def run(self, **inputs):
+        import json
+        result = invoke(_run_cached_visual if self._reuse_decode else _run_visual, _prepare_call(inputs))
+        report = json.loads(result["report"])
+        edges = report.get("continuity")
+        if not edges:
+            count = min(10, max(1, int(inputs.get("window_count") or 1)))
+            edges = [{"guide": False, "carry": False} for _ in range(count)]
+        return result, json.dumps({"windows": edges}, separators=(",", ":"))
+
+
+def _run_visual():
+    return _vip_mw_safe(True, False)
+
+
+def _run_cached_visual():
+    return _vip_mw_safe(True, True)
+
+
+class PPCRefModVisualReuseV2(PPCRefModVisualWindowV2):
+    DESCRIPTION = "Visual-only direction plus bounded, invocation-local reuse of matching decoded references."
+    _reuse_decode = True

@@ -14,7 +14,6 @@ def denoise_reference(
 ):
     import numpy as np
     import torch
-    from pyrnnoise import RNNoise
     from torchaudio.functional import resample
 
     if isinstance(audio, torch.Tensor):
@@ -43,13 +42,8 @@ def denoise_reference(
             normalized = dry.detach().cpu().numpy()
             signal = (np.clip(normalized, -1.0, 1.0) * 32767.0).astype(np.int16)
             padded = np.pad(signal, (0, (-length) % 480))
-            engine = RNNoise(sample_rate=48000)
-            probabilities_and_frames = list(engine.denoise_chunk(padded[np.newaxis, :]))
-            if not probabilities_and_frames:
-                raise RuntimeError("RNNoise returned no audio frames.")
-            probs, frames = zip(*probabilities_and_frames)
-            wet = np.concatenate([np.asarray(frame, dtype=np.int16).reshape(-1) for frame in frames])[:length]
-            voice = np.asarray(probs, dtype=np.float32).reshape(-1)
+            wet, voice = _frames(padded)
+            wet = wet[:length]
             if vad_smooth_ms > 0:
                 alpha = math.exp(-10.0 / vad_smooth_ms)
                 smoothed = np.empty_like(voice)
@@ -105,3 +99,43 @@ def denoise_reference(
         "ceiling": float(ceiling),
     }
     return {"waveform": output.clamp(-1.0, 1.0).contiguous(), "sample_rate": rate, "meta": metadata}
+
+def _frames(padded):
+    """Process 48 kHz mono PCM without importing audiolab or its PyAV filters."""
+    import ctypes as ct
+    from importlib import metadata
+    import platform
+    import numpy as np
+
+    try:
+        dist = metadata.distribution("pyrnnoise")
+    except metadata.PackageNotFoundError as exc:
+        raise RuntimeError("Install pyrnnoise==0.4.6 in the execution worker") from exc
+    if dist.version != "0.4.6":
+        raise RuntimeError("Expected pyrnnoise==0.4.6")
+    names = {"Linux": "librnnoise.so", "Windows": "rnnoise.dll", "Darwin": "librnnoise.dylib"}
+    binary = dist.locate_file("pyrnnoise/" + names[platform.system()])
+    lib = ct.CDLL(str(binary.resolve(strict=True)))
+    ptr = ct.POINTER(ct.c_float)
+    lib.rnnoise_get_frame_size.argtypes = []
+    lib.rnnoise_get_frame_size.restype = ct.c_int
+    if lib.rnnoise_get_frame_size() != 480:
+        raise RuntimeError("Unsupported RNNoise frame size")
+    lib.rnnoise_create.argtypes = [ct.c_void_p]
+    lib.rnnoise_create.restype = ct.c_void_p
+    lib.rnnoise_destroy.argtypes = [ct.c_void_p]
+    lib.rnnoise_destroy.restype = None
+    lib.rnnoise_process_frame.argtypes = [ct.c_void_p, ptr, ptr]
+    lib.rnnoise_process_frame.restype = ct.c_float
+    frames = np.array(padded, dtype=np.float32, order="C", copy=True).reshape(-1, 480)
+    probabilities = np.empty(len(frames), dtype=np.float32)
+    state = lib.rnnoise_create(None)
+    if not state:
+        raise RuntimeError("Cannot allocate RNNoise state")
+    try:
+        for idx, frame in enumerate(frames):
+            buf = frame.ctypes.data_as(ptr)
+            probabilities[idx] = lib.rnnoise_process_frame(state, buf, buf)
+    finally:
+        lib.rnnoise_destroy(state)
+    return frames.ravel().astype(np.int16), probabilities

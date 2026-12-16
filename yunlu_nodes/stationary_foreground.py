@@ -32,18 +32,20 @@ def _segment_ok(data, count):
         return False
 
 
-def _path(d, lo, hi):
+def _path(d, lo, hi, radius=1):
     import cv2
     import numpy as np
     # Find a continuous path with minimum temporal change, penalizing high-contrast crossings.
     a = d[lo:hi].astype("float32")
-    cost = cv2.blur(a, (3, 3)) ** 1.5 + np.abs(np.arange(len(a))[:, None] + lo - 204) * .24
+    cost = cv2.blur(a, (3 if radius == 1 else 9, 3)) ** 1.5 + np.abs(np.arange(len(a))[:, None] + lo - 204) * .24
     cost += (a > 85) * 1e6 + (a > 40) * 3000
     v, path = cost[:, 0], []
     for i in range(1, a.shape[1]):
-        z = np.pad(v, (1, 1), constant_values=np.inf)
-        opts = np.stack((z[:-2] + 2, v, z[2:] + 2))
-        path.append(opts.argmin(0) - 1)
+        z = np.pad(v, radius, constant_values=np.inf)
+        penalty = 2 if radius == 1 else 8
+        opts = np.stack([z[radius+j:radius+j+len(v)] + penalty * j * j
+                         for j in range(-radius, radius + 1)])
+        path.append(opts.argmin(0) - radius)
         v = cost[:, i] + opts.min(0)
     k = v.argmin()
     line = [k]
@@ -116,7 +118,29 @@ def _find(frames, original):
             # Require a quiet join above the changed foreground.
             residual = np.sum((np.arange(320)[:, None] < s + 3) & (np.arange(320)[:, None] >= 208) & (d > 32))
             candidates.append((residual, np.mean(v), s))
-    return min(candidates, key=lambda c: c[:2])[2] if candidates else None
+    if candidates:
+        return min(candidates, key=lambda c: c[:2])[2]
+    return _fine_path(d, lo, region, original.shape[2])
+
+
+def _fine_path(d, lo, region, width):
+    """Try a finer horizontal grid around moving sleeves on a locked shot."""
+    import cv2
+    import numpy as np
+    if not 540 <= width <= 1440 or not region.any() or lo + 12 >= 205:
+        return None
+    # Evaluate at every output column, including the steep parts of the path.
+    high = cv2.resize(d.astype('float32'), (width, 320), interpolation=cv2.INTER_LINEAR)
+    s = _path(high, lo, 205, radius=3)
+    v = high[s, np.arange(width)]
+    if np.quantile(v, .95) > 40 or v.max() > 85:
+        return None
+    line = cv2.resize(s.astype('float32')[None, :], (180, 1), interpolation=cv2.INTER_AREA)
+    y = np.arange(320)[:, None]
+    if np.sum(region & (y >= line + 3)) <= .96 * region.sum():
+        return None
+
+    return s
 
 
 class PPCStationaryForeground:

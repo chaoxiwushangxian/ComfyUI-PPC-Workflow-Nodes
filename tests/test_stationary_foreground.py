@@ -71,3 +71,27 @@ class TestStationaryForeground(unittest.TestCase):
             for faces in ([], [(40, 130, 60, 60)], [(20, 20, 30, 30), (90, 40, 40, 40)]):
                 detector.detectMultiScale.return_value = faces
                 self.assertFalse(self.node.apply(x, json.dumps(self.data), True, True)[1])
+
+    @unittest.skipIf(cv2 is None, 'optional OpenCV missing')
+    def test_fine_path_with_steep_corridor(self):
+        d = np.zeros((320, 180), dtype=np.uint8)
+        d[230:290, 60:120] = 160
+        region = d > 0
+        # The only quiet corridor rises too fast for the coarse grid.
+        d[160:225, 70:90] = 155
+        for x in range(70, 90):
+            y = 167 + min(29, (x - 70) * 2)
+            d[y-3:y+4, x] = 0
+        coarse = mod._path(d, 160, 205)
+        self.assertGreater(d[coarse, np.arange(180)].max(), 85)
+        fine = mod._fine_path(d, 160, region, 672)
+        self.assertEqual(fine.shape, (672,))
+        self.assertGreaterEqual(fine.min(), 160)
+        self.assertLess(fine.max(), 205)
+        self.assertLessEqual(np.abs(np.diff(fine)).max(), 3)
+        self.assertIsNone(mod._fine_path(d, 160, region, 360))
+        self.assertIsNone(mod._fine_path(d, 160, region, 2000))
+        self.assertIsNone(mod._fine_path(d, 160, region & False, 672))
+        self.assertIsNone(mod._fine_path(d, 160, ~region, 672))
+        d[160:225, 75:80] = 200
+        self.assertIsNone(mod._fine_path(d, 160, region, 672))

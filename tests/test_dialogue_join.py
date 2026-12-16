@@ -1,0 +1,180 @@
+import json
+import unittest
+
+import torch
+from yunlu_nodes.dialogue_join import PPCDialogueJoinProbe, PPCDialogueJoinReview
+
+
+def segment(i, text):
+    line = f"<d>[Chinese]{text}</d>"
+    return {
+        "segment_index": i,
+        "shot": i,
+        "text": text,
+        "native_audio": True,
+        "visual_only": False,
+        "guide_enabled": False,
+        "continuation": False,
+        "carry_image": False,
+        "source_blocks": [i],
+        "speaker_units": [{"subject": "1", "voice": 1, "source_block": i}],
+        "source_metadata": {
+            "header": "Voice timbre only.",
+            "tail": "Low nonverbal room tone.\nnon_diegetic_music:\nNone.",
+        },
+        "prompt": f"[Shot 1] <Subject 1> (S1) speaks softly: {line}",
+        "action_provenance": [
+            {
+                "source_block": i,
+                "original_action": "The subject speaks.",
+                "raw_dialogue": line,
+            }
+        ],
+    }
+
+
+class JoinTests(unittest.TestCase):
+    def setUp(self):
+        self.probe = PPCDialogueJoinProbe()
+        self.review = PPCDialogueJoinReview()
+        self.a = segment(0, "风景真漂亮。")
+        self.b = segment(1, "我们继续出发。")
+        self.plan = {"count": 2, "mode": "with_voice", "segments": [self.a, self.b]}
+        self.state = {
+            "paths": ["a"],
+            "records": [
+                {
+                    "sample_rate": 32000,
+                    "output_start": 0,
+                    "segment_index": 0,
+                    "retained_count": 24,
+                    "decoded_count": 24,
+                    "keep_count": 24,
+                    "keep_start": 0,
+                    "source_blocks": [0],
+                    "text": self.a["text"],
+                }
+            ],
+        }
+        self.clock = {
+            "segment_index": 1,
+            "output_start": 24,
+            "retained_count": 24,
+            "pad_samples": 0,
+            "native_samples": 32000,
+            "target_samples": 32000,
+            "clock": "cumulative_video_24fps_32000hz",
+            "audio_origin": "native_vae_before_aac",
+        }
+        self.wave = torch.zeros(1, 2, 32000)
+        self.prev = torch.zeros_like(self.wave)
+        self.signal = torch.sin(torch.arange(32000) * 0.2) * 0.15
+        self.wave[..., 640:3840] = self.signal[640:3840]
+        self.wave[..., 11520:] = self.signal[11520:]
+
+    def args(self):
+        return {
+            "current": {"waveform": self.wave, "sample_rate": 32000},
+            "previous": {"waveform": self.prev, "sample_rate": 32000},
+            "plan": json.dumps(self.plan),
+            "state": json.dumps(self.state),
+            "clock": json.dumps(self.clock),
+            "live": json.dumps(self.b),
+            "mixed": False,
+            "narration": False,
+            "visual": False,
+            "special": False,
+            "enabled": True,
+        }
+
+    def bypass(self, **updates):
+        args = self.args() | updates
+        review, *clips = self.probe.inspect_join(**args)
+        self.assertEqual(self.review.check_lazy_status(review), [])
+        out, flag = self.review.choose(review)
+        self.assertFalse(flag)
+        self.assertIs(out, args["current"])
+        self.assertTrue(all(x is out for x in clips))
+
+    def test_preserve_timing_and_onset_isolation(self):
+        for channels in [2, 1]:
+            self.wave = self.wave[:, :channels]
+            self.prev = self.prev[:, :channels]
+            before = self.wave.clone()
+            rv, orig, one, two, preview = self.probe.inspect_join(**self.args())
+            self.assertEqual(
+                [x["waveform"].shape[-1] for x in (orig, one, two, preview)],
+                [32000, 25920, 24000, 32000],
+            )
+            out, flag = self.review.choose(
+                rv, **dict.fromkeys(self.review.keys, "我们继续出发")
+            )
+            self.assertTrue(flag)
+            self.assertIs(out, preview)
+            self.assertTrue(torch.equal(before, self.wave))
+            self.assertTrue(
+                torch.equal(before[..., 5760:], out["waveform"][..., 5760:])
+            )
+            self.assertLess(out["waveform"][..., 640:3840].abs().max().item(), 0.006)
+
+    def test_reject_each_mismatch_and_missing(self):
+        rv, *_ = self.probe.inspect_join(**self.args())
+        values = {}
+        for key in self.review.keys:
+            self.assertEqual(self.review.check_lazy_status(rv, **values), [key])
+            for bad in ["我们出发", "我们继续出发啊", "", None]:
+                test = values | {key: bad}
+                if bad is not None:
+                    self.assertEqual(self.review.check_lazy_status(rv, **test), [])
+                out, flag = self.review.choose(rv, **test)
+                self.assertFalse(flag)
+                self.assertIs(out, rv[1])
+            values[key] = self.b["text"]
+
+    def test_protected_routes(self):
+        self.bypass(enabled=False)
+        for key in ("special", "visual", "mixed", "narration"):
+            self.bypass(**{key: True})
+        for key in ("state", "plan", "clock", "live"):
+            self.bypass(**{key: "{"})
+        self.b["speaker_units"][0]["voice"] = 2
+        self.bypass()
+
+    def test_timing(self):
+        for key, bad in {
+            "segment_index": 0,
+            "output_start": 25,
+            "native_samples": 30000,
+            "clock": "unknown",
+            "pad_samples": 1,
+        }.items():
+            self.bypass(clock=json.dumps(self.clock | {key: bad}))
+        self.state["records"][0]["keep_start"] = 1
+        self.bypass()
+
+    def test_effects(self):
+        for key in ("header", "tail"):
+            self.setUp()
+            self.b["source_metadata"][key] = (
+                "Bell ringing. " + self.b["source_metadata"][key]
+            )
+            self.bypass()
+        self.setUp()
+        self.b["prompt"] += " A door slams."
+        self.bypass()
+        self.setUp()
+        self.a["source_metadata"]["tail"] = "Quiet ambience. non_diegetic_music: piano"
+        self.bypass()
+
+    def test_natural_onsets(self):
+        self.prev[..., -100:] = 0.5
+        self.bypass()
+        self.prev.zero_()
+        self.wave[:] = self.signal
+        self.bypass()
+        self.wave.zero_()
+        self.bypass()
+        self.setUp()
+        self.b = segment(1, "啊，我们继续出发。")
+        self.plan["segments"][1] = self.b
+        self.bypass()

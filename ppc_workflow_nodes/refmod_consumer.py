@@ -1282,7 +1282,8 @@ def _vip_native_failure_bundle(message):
 def _oral_mode():
     if globals().get("vip_in_multi_window"):
         return None
-    return {'{"ip_oral":1,"wardrobe":true}': True,
+    return {'{"ip_oral":1,"wardrobe":true,"route_slot_1":1}': True,
+            '{"ip_oral":1,"wardrobe":true}': True,
             '{"ip_oral":1,"wardrobe":false}': False}.get(globals().get("reference_routing_json"))
 
 

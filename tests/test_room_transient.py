@@ -80,3 +80,19 @@ class LocalRoom(unittest.TestCase):
             SCRIPT.replace("steady room tone", "rain"),
         ):
             self.assertFalse(self.call(72000, script=script)[2])
+
+    def test_global_audio_directions_outside_dialogue(self):
+        for cue in (
+            "Keep the original track.",
+            "Retain location recording.",
+            "Include a muted thud.",
+            "BGM and a faint jingle.",
+            "A metallic clang.",
+            "保留同期声。",
+            "结尾加一段配乐。",
+            "留一声叮。",
+        ):
+            with self.subTest(cue=cue):
+                self.assertFalse(self.call(72000, script=cue + "\n" + SCRIPT)[2])
+                spoken = SCRIPT.replace("Example.", cue)
+                self.assertTrue(self.call(72000, script=spoken)[2])

@@ -8,6 +8,20 @@ import numpy as np
 def eligible_tail(script):
     # In addition to the parent node's script gate, reject unrecognized tail actions.
     visible = re.sub(r"<d>.*?</d>", "", script, flags=re.S | re.I)
+    # Global directions can override a generic room-tone field. Ignore spoken
+    # words and reference IDs, but preserve explicit soundtrack instructions.
+    directions = re.sub(r"<audio\s+\d+>", "", visible, flags=re.I)
+    if re.search(
+        r"\b(?:original|location|live|source|production|direct|sync|ambient|background)"
+        r"[\s_-]+(?:tracks?|recordings?|audio|ambience|vocals?|effects?|mix)\b"
+        r"|\b(?:bgm|ost|soundtrack|doorbells?|jingles?|percussive|percussion|beats?|"
+        r"thud\w*|clang\w*|pop(?:s|ped|ping)?|bang\w*|snap\w*|swoosh\w*|"
+        r"bump\w*|clunk\w*|clink\w*|bleep\w*|ding\w*|rattl\w*|toll\w*)\b"
+        r"|声|原音|配乐|鼓点|画外音|旁白|伴奏|音轨|音频|混音|叮|砰|咚",
+        directions,
+        flags=re.I,
+    ):
+        return False
     if re.search(
         r"(?i)\b(?:heard|audible|tapping|knocking|clicking|ticking|rustling|banging|popping|rumble|hiss|rubbing|clinking|ping|distant|background voices|vocal|singing|chimes?)\b|响声|敲|环境声|摩擦|脚步|铃声",
         visible,

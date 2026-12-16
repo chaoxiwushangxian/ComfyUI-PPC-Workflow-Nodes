@@ -604,6 +604,17 @@ def _vip_entry(cache=None):
             raise ValueError("VIP_CHARACTER_BASE64_BINDING_REQUIRED")
     else:
         raise ValueError("VIP_CHARACTER_TRANSPORT_INVALID")
+    wardrobe = _oral_mode()
+    if wardrobe is not None:
+        from .oral_reference import validate
+        if use is True:
+            validate("character", encoded, digest, size)
+        if prod:
+            validate("product", product_base64, product_sha256, int(product_bytes))
+            if use is True and digest == product_sha256:
+                raise ValueError("VIP_ONE_FILE_CANNOT_BE_PERSON_AND_PRODUCT")
+        if wardrobe and use is not True:
+            raise ValueError("VIP_WARDROBE_IDENTITY")
     # Keep 0003 already-remapped <Picture N>/<Video N>/<Audio N> tokens. Do not rewrite them.
     model_prompt = generation_prompt if type(generation_prompt) is str else ""
     owner = "ea6d1efb1552512bb85994cefdd1d8c0"
@@ -668,6 +679,8 @@ def _vip_entry(cache=None):
     if n_vid > 3 - int(use is True) - int(prod):
         raise ValueError("VIP_VIDEO_BUDGET_CHARACTER_ALLOWS_MAX_2_ORDINARY_VIDEOS" if not prod else "VIP_VIDEO_BUDGET_PERSON_PRODUCT_ALLOWS_MAX_1_ORDINARY_VIDEO")
     ordinary_images = [i for i in range(1, 10) if values["image_" + str(i)]]
+    if wardrobe and ordinary_images != [1]:
+        raise ValueError("VIP_WARDROBE_REQUIRED")
     scene_slot = None
     try:
         scene = scene_image
@@ -680,7 +693,12 @@ def _vip_entry(cache=None):
                 break
         if scene_slot is None:
             raise ValueError("VIP_SCENE_NO_FREE_IMAGE_SLOT")
-        fname, binding = _vip_encode_image(scene, "vip_scene", cache)
+        try:
+            fname, binding = _vip_encode_image(scene, "vip_scene", cache)
+        except ValueError:
+            if wardrobe is not None:
+                raise ValueError("VIP_SCENE_INVALID") from None
+            raise
         values["image_" + str(scene_slot)] = fname
         bindings["image_" + str(scene_slot)] = binding
         n_img += 1
@@ -689,7 +707,11 @@ def _vip_entry(cache=None):
         raise ValueError("VIP_MIXED_REF_BUDGET_EXCEEDED")
     values["input_bindings_json"] = json.dumps(bindings, separators=(",", ":")) if bindings else "{}"
     wardrobe_only = False
-    if use is True and g.get("authored_prompt") and not g.get("vip_in_multi_window"):
+    if wardrobe:
+        model_prompt, wardrobe_only = _vip_single_authored_prompt(
+            model_prompt, "<Picture 1> as wardrobe only", scene_slot, ordinary_images
+        )
+    elif use is True and g.get("authored_prompt") and not g.get("vip_in_multi_window"):
         model_prompt, wardrobe_only = _vip_single_authored_prompt(
             model_prompt, g["authored_prompt"], scene_slot, ordinary_images, g.get("reference_routing_json", "")
         )
@@ -1257,10 +1279,20 @@ def _vip_native_failure_bundle(message):
     failure = VipReferenceFailure(message)
     return {"positive": failure, "latent": failure, "report": message, "video_prefix": ""}
 
+def _oral_mode():
+    if globals().get("vip_in_multi_window"):
+        return None
+    return {'{"ip_oral":1,"wardrobe":true}': True,
+            '{"ip_oral":1,"wardrobe":false}': False}.get(globals().get("reference_routing_json"))
+
+
 def _vip_entry_public_safe():
     try:
         return _vip_entry()
     except Exception as error:
+        if _oral_mode() is not None:
+            from .oral_reference import public
+            return _vip_native_failure_bundle(public(error))
         _vip_record_private_reference_failure(error, "人物、商品及参考素材准备阶段")
         message = _vip_public_reference_failure(error, "人物、商品及参考素材准备阶段")
         return _vip_native_failure_bundle(message)

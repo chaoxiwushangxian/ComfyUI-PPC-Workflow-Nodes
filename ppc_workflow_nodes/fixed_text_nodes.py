@@ -1009,13 +1009,66 @@ class PPCFixed400441:
     def run(self, input_text, input_json):
         return _fixed_400441(input_text, input_json)
 
-def _fixed_500049(input_text, input_json=""):
+# Only self-contained, explicitly numbered statements in the retention field.
+# Dialogue, reference assignments and cross-shot continuity are not local edits.
+_LOCAL_RETENTION = re.compile(
+    r"(?:(?<=\. )|(?<=\n)|\A)[ \t]*"
+    r"(Shot[ \t]+[0-9]{1,4}(?:[ \t]*(?:,|and|&)[ \t]*(?:Shot[ \t]+)?[0-9]{1,4})*)"
+    r"[ \t]+(?:remains|retains|uses|shows|features|keeps|contains|has|requires)\b"
+    r"(?:[^.?!;:\n]|(?<=\d):(?=\d)){1,240}\.(?=\s|$)"
+)
+_SHARED_RETENTION = re.compile(
+    r"\b(?:shots?(?!\.$)|previous|next|other|all|every|except|across|throughout|"
+    r"following|preceding|same as|continues?|cuts? to|match(?:es)?|transition|"
+    r"instead|respectively|until|before|after|elsewhere|always|globally|"
+    r"both|entire|subsequent|earlier|later|between|also|unless|reference)\b|[<>]",
+    re.I,
+)
+
+
+def _has_ordered_shots(shots):
+    """Avoid inferring an authored shot number from the generated segment index."""
+    if not isinstance(shots, list) or len(shots) < 2:
+        return False
+    for i, shot in enumerate(shots):
+        if not isinstance(shot, dict) or type(shot.get("shot")) is not int or shot["shot"] != i:
+            return False
+        body = shot.get("body")
+        if not isinstance(body, str) or not body.lstrip().startswith(f"[Shot {i+1}]"):
+            return False
+        if len(re.findall(r"\[Shot\s+\d+\]", body, re.I)) != 1:
+            return False
+    return True
+
+
+def _local_retention(text, index, count):
+    if type(index) is not int or not 0 <= index < count:
+        return text
+    if re.search(r'<d\b|["“”]|\[Shot|<Video|<Audio', text, re.I):
+        return text
+
+    def select(match):
+        clause = match.group()
+        if _SHARED_RETENTION.search(text[match.end(1):match.end()]):
+            return clause
+        numbers = [int(n) for n in re.findall(r"[0-9]+", match[1])]
+        if index + 1 in numbers or not all(1 <= n <= count for n in numbers):
+            return clause
+        if re.match(r"\s*(?:It|This|These|They|Its|Their|Then)\b", text[match.end():], re.I):
+            return clause
+        return ""
+
+    return _LOCAL_RETENTION.sub(select, text)
+
+
+def _fixed_500049(input_text, input_json="", scope_numbered_retention=False):
     result = ""
     try:
         plan=json.loads(input_text)
         result=input_text
         if plan['mode']=='with_voice' and plan['count']>1:
             p=json.loads(input_json)
+            scoped = scope_numbered_retention is True and _has_ordered_shots(p['shots'])
             for s in plan['segments']:
                 prompt=s['prompt'];head,sep,body=prompt.partition('detailed_description:\n')
                 assert sep, 'missing_visual_section'
@@ -1043,6 +1096,8 @@ def _fixed_500049(input_text, input_json=""):
                 for picture,sid in identity:
                     retention=retention.replace('<Picture '+picture+'>: fully_preserved', '<Subject '+sid+'> (identity and clothing from <Picture '+picture+'>): fully_preserved')
                 shot_pattern=r'\bShot\s+\d+(?:\s*(?:,|and|&)\s*(?:Shot\s+)?\d+)*'
+                if scoped:
+                    retention = _local_retention(retention, s['shot'], len(p['shots']))
                 retention=re.sub(shot_pattern,'this shot',retention)
                 summary=re.sub(r'\n\s*<Subject \d+>\s*\(S\d+\):\s*$', '\n',summary)
                 summary_lines=summary.splitlines(True)
@@ -1071,15 +1126,16 @@ class PPCFixed500049:
             "required": {
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True})
-            }
+            },
+            "optional": {"scope_numbered_retention": ("BOOLEAN", {"default": False})},
         }
     RETURN_TYPES = RUNNER_RETURN
     RETURN_NAMES = RUNNER_NAMES
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Fixed text/JSON planning for node 500049."
-    def run(self, input_text, input_json):
-        return _fixed_500049(input_text, input_json)
+    def run(self, input_text, input_json, scope_numbered_retention=False):
+        return _fixed_500049(input_text, input_json, scope_numbered_retention)
 
 def _local_single_shot_beats(body, require_leading_beat=False):
     """Project continuous numbered action beats onto a standalone clip clock."""

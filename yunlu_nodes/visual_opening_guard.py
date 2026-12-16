@@ -81,7 +81,7 @@ AUTHORED_OPENING_GRAPHIC = re.compile(
 )
 
 
-def short_overlay_prefix(images, segment, fps):
+def short_overlay_prefix(images, segment, fps, bright_surface=False):
     """Recognize a brief player overlay lifting off a continuing, textured scene."""
     body = silent_shot_body(segment)
     if (not body.strip() or AUTHORED_OPENING_GRAPHIC.search(body)
@@ -115,7 +115,16 @@ def short_overlay_prefix(images, segment, fps):
     # A wide bright control strip must disappear at the same instant.
     strip = probe[:k+confirm, round(.86*h):round(.95*h)].float().mean(-1)
     fill = (strip > .75).float().mean((1, 2))
-    if fill[:k].min().item() < .22 or fill[k:].max().item() > .14:
+    if bright_surface:
+        # A pale table can be brighter than the controls. Require a textured
+        # strip that disappears into a consistently bright, smooth surface.
+        before = strip[:k].std(dim=(1, 2))
+        after = strip[k:].std(dim=(1, 2))
+        if (fill[:k].min() < .22 or fill[:k].max() > .8 or before.min() < .09
+                or not ((fill[k:].min() > .85 and after.max() < .07)
+                        or fill[k:].max() <= .14)):
+            return 0
+    elif fill[:k].min().item() < .22 or fill[k:].max().item() > .14:
         return 0
     # Never bridge a scene change. Compare both ends of the prefix with the
     # immediate successor, rather than matching to a future frame.
@@ -123,10 +132,11 @@ def short_overlay_prefix(images, segment, fps):
     if not torch.isfinite(patch).all().item() or (patch[:2] - patch[2]).abs().mean((1, 2, 3)).max().item() > .04:
         return 0
     centered = patch - patch.mean((1, 2), keepdim=True)
-    if centered.square().mean((1, 2, 3)).min().item() < .004:
+    min_energy = .0008 if bright_surface else .004
+    if centered.square().mean((1, 2, 3)).min().item() < min_energy:
         return 0
     corr = F.cosine_similarity(centered[:2].flatten(1), centered[2:].flatten(1), dim=1)
-    return k if corr.min().item() > .94 else 0
+    return k if corr.min().item() > (.975 if bright_surface else .94) else 0
 
 
 def fading_device_prefix(images, segment, fps):
@@ -335,6 +345,40 @@ def prefix_length(images, segment, fps):
         return k
     return 0
 
+
+def _moving_device(images, segment, fps):
+    from .visual_opening_continuity import retain_authored_layout, restore_edges
+    if retain_authored_layout(segment):
+        return images, 0
+    if not silent_single_take(segment) or not 8 <= fps <= 120:
+        return images, 0
+    if images.ndim != 4 or len(images) < 6 or min(images.shape[1:3]) < 144:
+        return None
+    h, w = images.shape[1:3]
+    if h <= w * 1.5:
+        return None
+    k = short_overlay_prefix(images, segment, fps, bright_surface=True)
+    if not k:
+        k = fading_device_prefix(images, segment, fps)
+    if not k:
+        # A possible device border with conflicting evidence must not trigger
+        # generic reference-page retiming across a scene cut.
+        top = images[:2, :round(h*.035), :, :3].float().mean(-1)
+        bottom = images[:2, -round(h*.02):, :, :3].float().mean(-1)
+        if ((top < .08).float().mean() > .6 and (bottom < .08).float().mean() > .6
+                and (top > .5).float().mean() > .003 and (bottom > .2).float().mean() > .003):
+            return images, 0
+        return None
+    # Require the same subject in every frame, including occlusion and return.
+    mid = images[:k+1, round(.30*h):round(.70*h), round(.16*w):round(.78*w), :3]
+    probe = F.interpolate(mid.permute(0, 3, 1, 2).float(), size=(40, 32), mode='area')
+    delta = (probe[:-1]-probe[-1]).abs()
+    if (delta.mean((1, 2, 3)).max() > .032 or
+            F.avg_pool2d(delta.mean(1, keepdim=True), 4, 2).max() > .16):
+        return images, 0
+    fixed = restore_edges(images, k)
+    return (images, 0) if fixed is None else (fixed, k)
+
 class PPCVisualOnlyOpeningGuard:
     CATEGORY="PPC/Shot isolation"
     FUNCTION="apply"
@@ -344,9 +388,10 @@ class PPCVisualOnlyOpeningGuard:
     def INPUT_TYPES(cls):
         return {"required":{"images":("IMAGE",),"segment_json":("STRING",{"forceInput":True}),"fps":("FLOAT",{"default":24.0,"min":8.0,"max":120.0})},
                 "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)}, "confirm_reference_page":("BOOLEAN", {"default":False}),
-                            "repair_fading_device_prefix":("BOOLEAN", {"default":False})}}
+                            "repair_fading_device_prefix":("BOOLEAN", {"default":False}),
+                            "preserve_device_motion":("BOOLEAN", {"default":False})}}
     def apply(self, images, segment_json, fps, confirm_reference_page=False,
-              repair_fading_device_prefix=False, **reference_inputs):
+              repair_fading_device_prefix=False, preserve_device_motion=False, **reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
@@ -362,6 +407,10 @@ class PPCVisualOnlyOpeningGuard:
             for start,count in repairs:
                 fixed[start:start+count] = images[start+count:start+count+1]
             return fixed,sum(count for _,count in repairs)
+        if preserve_device_motion and repair_fading_device_prefix:
+            restored = _moving_device(images, segment, fps)
+            if restored is not None:
+                return restored
         k=prefix_length(images,segment,fps)
         if not k:
             chrome = player_chrome_prefix(images, segment, fps)

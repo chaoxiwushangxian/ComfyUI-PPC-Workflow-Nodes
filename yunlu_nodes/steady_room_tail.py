@@ -131,7 +131,8 @@ class PPCSteadyRoomTail:
                 "tail_seconds": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 120.0}),
                 "isolated_static_branch": ("BOOLEAN", {"default": False}),
                 "enabled": ("BOOLEAN", {"default": False}),
-            }
+            },
+            "optional": {"local_transient_only": ("BOOLEAN", {"default": False})},
         }
 
     def apply(
@@ -142,6 +143,7 @@ class PPCSteadyRoomTail:
         tail_seconds,
         isolated_static_branch=False,
         enabled=False,
+        local_transient_only=False,
     ):
         # Caller supplies only an isolated ambient stem from a confirmed static route.
         skip = (ambience, False)
@@ -174,7 +176,14 @@ class PPCSteadyRoomTail:
         ):
             return skip
         x = wave[0, :, start:].detach().cpu().T.contiguous().numpy()
-        y, _ = diffuse(x, 32000)
+        if local_transient_only is True:
+            from .room_transient import eligible_tail, repair
+
+            if not eligible_tail(source):
+                return skip
+            y, _ = repair(x, 32000)
+        else:
+            y, _ = diffuse(x, 32000)
         if y is x:
             return skip
         result = wave.clone()

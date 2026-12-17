@@ -1,5 +1,15 @@
 import numpy as np,torch
 from .motion import pair,mae
+
+def _channel_peak(delta):
+    """Keep the exact uint8 channel maximum before the float32 box filter."""
+    if delta.ndim == 3 and delta.shape[2] == 3:
+        import cv2
+        red, green, blue = cv2.split(delta)
+        return cv2.max(cv2.max(red, green), blue).astype('f')
+    return delta.max(axis=2).astype('f')
+
+
 def bridge(frames,a,b):
  n=b-a
  if not 1<=n<=4 or a<n+2 or b+n+2>len(frames):return None,'range'
@@ -17,7 +27,7 @@ def bridge(frames,a,b):
    if min(x.shape[:2])>=256:
     import cv2
     size=max(16,round(min(x.shape[:2])*.05))
-    local=cv2.absdiff(est,x).max(axis=2).astype('f')
+    local=_channel_peak(cv2.absdiff(est,x))
     peak=float(cv2.blur(local,(size,size)).max())
     if peak>88:return None,dict(reject='local_distortion',peak=peak)
    if error>9 or error>max(1.,hold*.98):return None,vals

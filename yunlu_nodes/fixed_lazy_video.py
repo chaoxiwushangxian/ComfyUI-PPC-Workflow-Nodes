@@ -1,0 +1,49 @@
+"""Expand a digest-pinned video fallback only when the merged path is inactive."""
+import hashlib, json
+PIN = '6274ce93827a169ed79051489ea8099b935271f424d583b7d3c5c735a6bb3056'
+
+class PPCFixedLazyVideo8:
+    CATEGORY = 'PPC/Video'
+    FUNCTION = 'expand'
+    RETURN_TYPES = ('VIDEO',)
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float('nan')
+
+    def expand(self, merged, plan, **flags):
+        if merged is not False or hashlib.sha256(plan.encode()).hexdigest() != PIN:
+            raise RuntimeError('PRIVATE_PLAN_GUARD')
+        from comfy_execution.graph_utils import GraphBuilder
+        spec = json.loads(plan)
+        opts = {tuple(edge): flags['flag%d' % i] for i, edge in enumerate(spec['controls']) if type(flags.get('flag%d' % i)) is bool}
+        src = spec['nodes']
+        pending = [spec['root']]
+        selected = {}
+        while pending:
+            k = pending.pop()
+            if k in selected or k not in src:
+                continue
+            n = src[k]
+            p = n['inputs']
+            selected[k] = n
+            if n['class_type'] == 'easy ifElse' and isinstance(p.get('boolean'), list):
+                flag = opts.get(tuple(p['boolean']))
+                if flag is not None:
+                    link = p['on_true' if flag else 'on_false']
+                    if isinstance(link, list):
+                        p['on_true'] = p['on_false'] = link
+            pending.extend((x[0] for x in p.values() if isinstance(x, list)))
+        graph = GraphBuilder()
+        nodes = {k: graph.node(i['class_type'], id=k) for k, i in selected.items()}
+        for k, i in selected.items():
+            for name, x in i['inputs'].items():
+                if isinstance(x, list) and x[0] in nodes:
+                    x = nodes[x[0]].out(x[1])
+                nodes[k].set_input(name, x)
+        return {'result': (nodes[spec['root']].out(0),), 'expand': graph.finalize()}
+NODE_CLASS_MAPPINGS = {'PPCFixedLazyVideo8': PPCFixedLazyVideo8}

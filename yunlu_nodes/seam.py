@@ -38,7 +38,7 @@ def analyse(x,edges):
    found.append(('flash',i,j));used.add(j)
   else:found.append(('unclassified',i,j))
  return found,d
-def plan(x,edges,text,*,trusted_still=False,protected=True,fps=24):
+def plan(x,edges,text,*,trusted_still=False,protected=True,fps=24,local_retime=False):
  events,d=analyse(x,edges)
  result={'events':events,'mapping':None}
  if not events or fps!=24 or not trusted_still or protected:return result
@@ -50,6 +50,12 @@ def plan(x,edges,text,*,trusted_still=False,protected=True,fps=24):
  if len(events)!=1:return result
  kind,t,i=events[0]
  if kind not in ('early','carry','tail_scale','flash') or abs(i-t)>4:return result
+ # Only a known two-shot boundary may be retimed locally. Never sample across it.
+ local=local_retime is True and len(edges)==3 and kind in ('early','carry')
+ if local:
+  if int(d.argmax())!=i or t!=edges[1]:return result
+  lo,hi=min(t,i)-12,max(t,i)+12
+  if lo<12 or hi>len(x)-12:return result
  src=edges.copy()
  if kind in ('early','carry'):src[src.index(t)]=i
  if kind=='tail_scale':src[-1]=t
@@ -62,7 +68,18 @@ def plan(x,edges,text,*,trusted_still=False,protected=True,fps=24):
   if max(np.abs(np.diff(v,axis=0)).mean((1,2,3)))>2 or np.abs(v-v[0]).mean((1,2,3)).max()>3:return result
   drift=np.abs(v-v[0]).mean(3)
   if (drift.max(0)>35).mean()>.035:return result
+  if local:
+   # Keep whole-shot motion limits. Check finer motion only in the pixels we resample.
+   start,end=max(a,lo),min(b,hi)
+   region=x[start:end].astype('f')
+   drift=np.abs(region-region[0]).mean(3)
   if any(cv2.blur(frame,(5,5)).max()>24 for frame in drift):return result
+  if local:
+   left,right=max(l,lo),min(r,hi)
+   mapping.extend(range(l,left))
+   mapping.extend(np.linspace(start,end-1,right-left).tolist())
+   mapping.extend(range(right,r))
+   continue
   mapping.extend(np.interp(np.linspace(0,len(good)-1,r-l),np.arange(len(good)),good).tolist())
   if kind=='flash' and a<=t<b:
    # Do not interpolate through a missing frame.

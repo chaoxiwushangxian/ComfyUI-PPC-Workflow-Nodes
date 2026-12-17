@@ -25,8 +25,9 @@ class PPCStillBoundaryGuard:
  CATEGORY='PPC/Shot isolation'
  @classmethod
  def INPUT_TYPES(cls):
-  return {'required':{'images':('IMAGE',),'first':('INT',{'forceInput':True}),'second':('INT',{'forceInput':True}),'source':('STRING',{'forceInput':True}),'selected':('BOOLEAN',{'forceInput':True}),'enabled':('BOOLEAN',{'default':False})}}
- def run(self,images,first,second,source,selected,enabled):
+  return {'required':{'images':('IMAGE',),'first':('INT',{'forceInput':True}),'second':('INT',{'forceInput':True}),'source':('STRING',{'forceInput':True}),'selected':('BOOLEAN',{'forceInput':True}),'enabled':('BOOLEAN',{'default':False})},
+          'optional':{'local_retime':('BOOLEAN',{'default':False})}}
+ def run(self,images,first,second,source,selected,enabled,local_retime=False):
   def skip(reason):return images,json.dumps({'status':reason})
   if selected is not True or enabled is not True:return skip('inactive')
   if type(first)!=int or type(second)!=int or first+second!=len(images):return skip('clock_mismatch')
@@ -35,7 +36,7 @@ class PPCStillBoundaryGuard:
   from .seam import plan,analyse
   edges=[0,first,first+second]
   x=preview(images)
-  result=plan(x,edges,source,trusted_still=True,protected=False)
+  result=plan(x,edges,source,trusted_still=True,protected=False,local_retime=local_retime)
   mapping=result['mapping']
   if mapping is None:return skip('review' if result['events'] else 'unchanged')
   # Keep the original clip untouched. Interpolate only between approved same-shot samples.

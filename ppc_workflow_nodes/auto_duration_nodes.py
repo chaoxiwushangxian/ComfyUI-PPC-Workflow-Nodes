@@ -11,7 +11,7 @@ from .auto_duration_plan import (
 )
 from .auto_duration_scope import run_empty_scene_scope, run_shot_opening, run_shot_scope
 from .auto_duration_text import run_clip_timing, run_duration_projection, run_projection_apply
-from .auto_duration_timing import run_causal_pace, run_duration_estimate, run_timing_hints
+from .auto_duration_timing import run_causal_pace, run_duration_estimate, run_frame_timing_hints, run_timing_hints
 
 _RUNNER = ("STRING", "STRING", "BOOLEAN")
 _NAMES = ("result_text", "result_json", "has_error")
@@ -120,7 +120,9 @@ class PPCTimingHints:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return _pair()
+        ports = _pair()
+        ports["optional"] = {"summary_frames": ("BOOLEAN", {"default": False})}
+        return ports
 
     RETURN_TYPES = _RUNNER
     RETURN_NAMES = _NAMES
@@ -128,7 +130,9 @@ class PPCTimingHints:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Read authored clocks. Does not accept code."
 
-    def run(self, input_text, input_json):
+    def run(self, input_text, input_json, summary_frames=False):
+        if summary_frames is True:
+            return run_frame_timing_hints(input_text, input_json)
         return run_timing_hints(input_text, input_json)
 
 

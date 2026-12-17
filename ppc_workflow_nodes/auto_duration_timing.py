@@ -22,7 +22,35 @@ def _run(builder):
     return run
 
 
-def build_timing_hints(plan_text: str, options_text: str):
+_FRAME_DURATION = re.compile(
+    r"(?:^|[\n.!?。；;])\s*(?:"
+    r"(?:total\s+)?duration\s*(?:is\b|[:=：])?\s*([0-9]{1,6})\s*frames?\b"
+    r"|(?:总|视频)?时长\s*[:：为=]?\s*([0-9]{1,6})\s*帧"
+    r"|(?:a\s+)?([0-9]{1,6})-frame\s+(?:video|clip|film|take))"
+    r"(?:\s*(?:at|@|，)\s*([0-9]{1,3}(?:\.[0-9]+)?)\s*(?:fps|帧/秒))?"
+    r"(?=\s*(?:$|[.!?。；;\n]))",
+    re.I,
+)
+
+
+def _summary_frame_seconds(summary):
+    # Only unambiguous total lengths, never frame indices, footage labels or dialogue.
+    if len(summary) > 8192 or re.search(r"</?d>", summary, re.I):
+        return None
+    match = _FRAME_DURATION.search(summary)
+    if not match:
+        return None
+    rest = summary[:match.start()] + summary[match.end():]
+    if re.search(r"\b(?:duration|frames?|fps|seconds?|minutes?)\b|\d\s*s\b|时长|帧|秒|分钟", rest, re.I):
+        return None
+    count = int(next(group for group in match.groups()[:3] if group))
+    fps = float(match[4] or 24)
+    if not count or not 1 <= fps <= 240 or count > 60 * fps:
+        return None
+    return count / fps
+
+
+def build_timing_hints(plan_text: str, options_text: str, *, summary_frames=False):
     plan = json.loads(plan_text)
     options = json.loads(options_text)
     if plan["mode"] == "without_voice":
@@ -73,6 +101,11 @@ def build_timing_hints(plan_text: str, options_text: str):
             )
             if film or before.endswith(("duration is", "duration:", "duration =", "duration")):
                 total = clock(match[0].rstrip("."))
+        frame_seconds = None
+        if summary_frames is True and options.get("duration_mode") == "自动时长":
+            frame_seconds = _summary_frame_seconds(summary) if len(plan["shots"]) == 1 else None
+            if frame_seconds is not None and plan["shots"][0].get("authored_end") is None:
+                total = frame_seconds
         hints = []
         errors = []
         global_end = 0.0
@@ -164,6 +197,11 @@ def build_timing_hints(plan_text: str, options_text: str):
             "authored_total": global_end,
             "parallel_minimum": parallel,
         }
+        if (frame_seconds is not None
+                and plan["shots"][0].get("authored_start") in (None, 0)
+                and plan["shots"][0].get("authored_end") is None
+                and 0 < frame_seconds <= 60):
+            options["prompt_timing_hints"]["frame_target_seconds"] = frame_seconds
     return options
 
 
@@ -317,6 +355,8 @@ def build_duration_estimate(plan_text: str, options_text: str):
             original_required = speech + silence + tail
             seconds = original_required
             authored = hint["visual_seconds"] if shot.get("authored_end") is not None else 0.0
+            if duration_mode == "自动时长" and len(plan["shots"]) == 1 and "frame_target_seconds" in hints:
+                authored = max(authored, hints["frame_target_seconds"])
             if duration_mode == "自动时长" and authored > seconds:
                 tail += authored - seconds
                 seconds = authored
@@ -367,6 +407,13 @@ def build_duration_estimate(plan_text: str, options_text: str):
                 authored if all(hint["end"] is not None for hint in hints["shots"]) else 0
             )
             fallback = 4 <= authored <= cap
+        # A sub-four-second target must not fall back to the default canvas.
+        # Keep the original uncertainties and the speech/minimum grid budget.
+        if (duration_mode == "自动时长" and "frame_target_seconds" in hints and len(entries) == 1
+                and unknown and set(unknown) <= {"preserve_authored_due_to_unquantified_actions"}
+                and entries[0]["frames"] <= cap * 24):
+            authored = entries[0]["frames"] / 24
+            fallback = True
         if fallback:
             options["selected_seconds"] = authored
         cursor = 0
@@ -407,5 +454,6 @@ def build_duration_estimate(plan_text: str, options_text: str):
 
 
 run_timing_hints = _run(build_timing_hints)
+run_frame_timing_hints = _run(lambda text, extra: build_timing_hints(text, extra, summary_frames=True))
 run_causal_pace = _run(build_causal_pace)
 run_duration_estimate = _run(build_duration_estimate)

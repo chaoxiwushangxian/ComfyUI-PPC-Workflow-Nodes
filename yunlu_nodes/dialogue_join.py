@@ -52,8 +52,20 @@ def propose(prev, x, sr, t):
     if j < 1 or min(e[j]) <= 10**-3.6 or min(e[j] / (e[j - 1] + 1e-14)) < 10**1.5:
         return
     gap = next((k for k in range(j + 1, 34) if e[k : k + 24].max() < 10**-4.2), None)
-    if gap is None or e[gap + 24 :].max() < 10**-2.9:
+    if gap is None:
         return
+    if e[gap + 24 :].max() < 10**-2.9:
+        # Only a brief isolated onset can use a later speech confirmation.
+        # Leave the original window and all transcript checks intact.
+        if gap > 18 or len(x) < ms(900):
+            return
+        later = x[ms(560) : ms(900)].astype(float)
+        if not np.isfinite(later).all():
+            return
+        energy = (later.reshape(68, ms(5), -1) ** 2).mean(axis=1)
+        voiced = energy.min(axis=1) >= 10**-2.9
+        if not np.any(voiced[:-2] & voiced[1:-1] & voiced[2:]):
+            return
     return (ms(j * 5 - 5), ms(j * 5), ms(gap * 5), ms(min(180, gap * 5 + 65)))
 
 
@@ -333,9 +345,10 @@ def propose_audio(
             return None
         lo, on, end, hi = span
         y = x.copy()
-        y[lo:on] *= np.linspace(1, 0.035, on - lo)[:, None]
-        y[on:end] *= 0.035
-        y[end:hi] *= np.linspace(0.035, 1, hi - end)[:, None]
+        floor = 0.012 if end <= round(sr * 0.09) else 0.035
+        y[lo:on] *= np.linspace(1, floor, on - lo)[:, None]
+        y[on:end] *= floor
+        y[end:hi] *= np.linspace(floor, 1, hi - end)[:, None]
         candidate = dict(current, waveform=a.new_tensor(y.T[None]))
         probes = (
             [current]

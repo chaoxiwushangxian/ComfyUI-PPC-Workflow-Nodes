@@ -178,3 +178,36 @@ class JoinTests(unittest.TestCase):
         self.b = segment(1, "啊，我们继续出发。")
         self.plan["segments"][1] = self.b
         self.bypass()
+
+    def test_short_transient_followed_by_late_speech(self):
+        self.wave.zero_()
+        self.wave[..., 640:2240] = self.signal[640:2240]
+        self.wave[..., 20800:] = self.signal[20800:]
+        before = self.wave.clone()
+        rv, *_, candidate = self.probe.inspect_join(**self.args())
+        checks = dict.fromkeys(self.review.keys, self.b["text"])
+        out, flag = self.review.choose(rv, **checks)
+        self.assertTrue(flag)
+        self.assertIs(out, candidate)
+        self.assertTrue(torch.equal(before, self.wave))
+        self.assertTrue(torch.equal(before[..., 5760:], out["waveform"][..., 5760:]))
+        self.assertLess(out["waveform"][..., 640:2240].abs().max().item(), 0.002)
+        for key in checks:
+            result, flag = self.review.choose(rv, **{**checks, key: "different"})
+            self.assertFalse(flag)
+            self.assertIs(result, rv[1])
+        self.bypass(enabled=False)
+        self.bypass(narration=True)
+        self.bypass(mixed=True)
+        self.bypass(special=True)
+
+    def test_late_window_rejects_long_onset_and_isolated_spike(self):
+        self.wave[..., 11520:20800] = 0
+        self.bypass()
+        self.wave[..., 2240:] = 0
+        self.wave[..., 20800:20960] = self.signal[20800:20960]
+        self.bypass()
+        self.wave[:, 0, 20800:] = self.signal[20800:]
+        self.bypass()
+        self.wave[..., 20800] = float("nan")
+        self.bypass()

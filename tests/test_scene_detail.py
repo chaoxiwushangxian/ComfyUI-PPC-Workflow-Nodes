@@ -51,6 +51,26 @@ class SceneDetail(unittest.TestCase):
             if k not in ("crop_2", "prompt"):
                 self.assertEqual(before[k], out[k])
 
+    def test_trailing_detail_after_two_retained_slots(self):
+        routed = dict(self.plan, scene_condition_slot=2, route_slot_2=3, route_slot_3=0,
+                      compose_scene_1=True)
+        for i in range(2,10):
+            routed[f"compose_scene_{i}"]=False
+        def apply(obj):
+            return json.loads(restore_detail(json.dumps(self.plan), json.dumps(obj),
+                                             json.dumps(self.meta), self.inventory))
+        updated = apply(routed)
+        self.assertTrue(updated["crop_3"])
+        self.assertFalse(updated["crop_4"])
+        self.assertEqual(updated["route_slot_2"],3)
+        self.assertEqual(updated["prompt"],routed["prompt"].replace("Additional <Picture 4>","Additional <Picture 3>"))
+        self.assertEqual(apply(updated),updated)
+        for patch in [dict(route_slot_2=1),dict(crop_3=True),dict(compose_scene_2=True),
+                      dict(prompt=routed["prompt"]+"<Picture 3>"),
+                      dict(prompt=routed["prompt"].replace("Good morning.", "Changed."))]:
+            item = {**routed,**patch}
+            self.assertEqual(apply(item),item)
+
     def test_exclusions(self):
         old = self.invoke()
         for name in ("first_frame_enabled", "last_frame_enabled", "visual_only",

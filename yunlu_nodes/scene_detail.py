@@ -42,6 +42,41 @@ def restore_detail(original, routed, metadata, inventory):
                 or actor not in slots or scene not in slots
                 or binding["local_picture"] != slots.index(actor) + 1):
             return routed
+        # A second foreground image can survive background composition.
+        # Move only the authored detail tag and its flag into a verified gap.
+        retained = [out[f"route_slot_{i}"] for i in range(1, 10) if out[f"route_slot_{i}"]]
+        target = len(retained) + 1
+        if 2 < target < slot and out.get(f"crop_{slot}") is True:
+            if retained != [v for v in slots if v != scene] or retained[0] != actor:
+                return routed
+            for i in range(1, 10):
+                if (before[f"crop_{i}"] is not (i == slot)
+                        or out[f"crop_{i}"] is not (i == slot)
+                        or before[f"route_slot_{i}"] != (slots[i-1] if i < slot else 0)
+                        or out[f"route_slot_{i}"] != (retained[i-1] if i < target else 0)
+                        or (i > 1 and out.get(f"compose_scene_{i}"))
+                        or (i < target and flags[retained[i-1]-1] not in ("false", "0"))):
+                    return routed
+            if any(before.get(k) != out.get(k) for k in set(before) | set(out)
+                   if k.startswith(("route_audio_slot_", "reference_audio_"))):
+                return routed
+            token = f"<Picture {slot}>"
+            tag = f"Additional {token} is a literal face-detail crop of the same <Subject {subject}>."
+            text = out["prompt"]
+            refs = re.findall(r"<Picture\s+(\d+)>", text, re.I)
+            if (text.count(tag) != 1 or before["prompt"].count(tag) != 1
+                    or refs.count(str(slot)) != 1
+                    or any(not (0 < int(v) < target or int(v) == slot) for v in refs)):
+                return routed
+            edited = text.replace(token, f"<Picture {target}>")
+            lines = lambda x: re.findall(r"<d>.*?</d>", x, re.S | re.I)
+            if (len(lines(edited)) != 1 or lines(edited) != lines(text)
+                    or lines(edited) != lines(before["prompt"])):
+                return routed
+            out[f"crop_{slot}"] = False
+            out[f"crop_{target}"] = True
+            out["prompt"] = edited
+            return json.dumps(out, ensure_ascii=False)
         for i in range(1, 10):
             if (before[f"crop_{i}"] is not (i == slot)
                     or before[f"route_slot_{i}"] != (slots[i-1] if i < slot else 0)

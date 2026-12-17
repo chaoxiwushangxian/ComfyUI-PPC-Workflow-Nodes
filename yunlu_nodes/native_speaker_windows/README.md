@@ -85,3 +85,16 @@ short speeches. The input passes through unchanged when it includes authored
 clocks, lacks an unambiguous binding, or cannot fit the estimated speech,
 pauses and final hold. This planning uses no recorded ASR, and it leaves final
 delivery and speech-completeness checks in place.
+
+### Experimental dual-reference isolation
+
+On PPCNativeSpeakerCapture, leave seal_references off for the original behavior.
+Enabling it requires separate A and B references and complete speaker timing.
+On routed positive passes each speaker can attend to shared context and its own
+reference and timed audio. Shared text, video and gaps cannot read private
+tokens. Negative-only passes remain native. Ambiguous conditioning or missing
+references on positive passes raise an error. Check reference_isolation
+(sealed_v1) together with route_called, attention_calls and bypass_reasons.
+The marker alone indicates configuration. This controls attention paths only.
+Check actual speaker identity, lip sync, timing, image quality and runtime
+independently, since video also loses direct access to private speech tokens.

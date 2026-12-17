@@ -99,7 +99,7 @@ class PPCNativeSpeakerWindows:
         return self._apply(model, prompt, diagnose_sampling, single_reference_role=single_reference_role)
 
     def _apply(self, model, prompt, diagnose_sampling=False, report=None, head_tile=4,
-               single_reference_role="disabled"):
+               single_reference_role="disabled", seal_references=False):
         if single_reference_role not in ("disabled", "A", "B"):
             raise ValueError("Invalid single reference role")
         reference_roles = ("A", "B") if single_reference_role == "disabled" else (single_reference_role,)
@@ -108,6 +108,8 @@ class PPCNativeSpeakerWindows:
                      else parse_single_reference_turns(prompt, single_reference_role))
         except ValueError:
             turns = None
+        if seal_references and turns is None:
+            raise ValueError("Reference isolation requires complete A/B timing")
         if turns is None:
             logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
             if report is not None:
@@ -143,13 +145,17 @@ class PPCNativeSpeakerWindows:
             if reason is not None:
                 if diagnostics is not None:
                     diagnostics.bypass(reason)
+                if seal_references and reason != "negative_condition":
+                    raise ValueError("Cannot isolate references: " + reason)
                 # The host callback already owns the current attention
                 # implementation. Keep its arguments and overrides intact.
                 return callbacks["original_block"](args)
             key = layout.signature, tuple(layout.segments)
             if key not in routes:
                 windows = windows_for(turns, layout.signature[-1])
-                routes[key] = build_speaker_attention(layout, windows, reference_roles, head_tile=head_tile), windows
+                routes[key] = build_speaker_attention(
+                    layout, windows, reference_roles, head_tile=head_tile, seal_references=seal_references
+                ), windows
             route, windows = routes[key]
             on_routed = None
             if diagnostics is not None:
@@ -179,6 +185,7 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
     def INPUT_TYPES(cls):
         inputs = super().INPUT_TYPES()
         inputs["optional"]["head_tile"] = ("INT", {"default": 4, "min": 4, "max": 8, "step": 4})
+        inputs["optional"]["seal_references"] = ("BOOLEAN", {"default": False})
         return inputs
 
     @classmethod
@@ -187,14 +194,17 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
         return float("nan")
 
     def capture(self, model, prompt, diagnose_sampling=False, head_tile=4,
-                single_reference_role="disabled"):
+                single_reference_role="disabled", seal_references=False):
         from .speaker_diagnostics import SamplingReport
 
         if type(head_tile) is not int or head_tile not in (4, 8):
             raise ValueError("Speaker attention head tile must be 4 or 8")
+        if type(seal_references) is not bool or (seal_references and single_reference_role != "disabled"):
+            raise ValueError("Isolation requires a boolean switch and two separate references")
         report = SamplingReport()
+        report.seal_references = seal_references
         routed, = self._apply(model, prompt, diagnose_sampling, report, head_tile=head_tile,
-                              single_reference_role=single_reference_role)
+                              single_reference_role=single_reference_role, seal_references=seal_references)
         return routed, report
 
 

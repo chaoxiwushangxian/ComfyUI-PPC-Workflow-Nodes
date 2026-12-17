@@ -486,3 +486,45 @@ class NativeSpeakerWindowsTest(unittest.TestCase):
         torch.testing.assert_close(output, tensor)
         self.assertEqual(model.attention.forward_calls, 1)
         self.assertEqual(original.attention.forward_calls, 0)
+
+
+class IsolationTests(unittest.TestCase):
+    def test_requires_explicit_dual_timing(self):
+        node = PPCNativeSpeakerCapture()
+        self.assertFalse(node.INPUT_TYPES()["optional"]["seal_references"][1]["default"])
+        with self.assertRaises(ValueError):
+            node.capture(SageModel(), "", seal_references=True)
+        with self.assertRaises(ValueError):
+            node.capture(SageModel(), PROMPT, seal_references=True, single_reference_role="A")
+
+    def test_multilayer_reference_relay(self):
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15, segments=(
+            (0, 1, "text"), (1, 3, "ref_audio"), (3, 4, "ref_audio"),
+            (4, 14, "audio"), (14, 15, "video")))
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
+        source = torch.randn(1, 15, 9, 3, generator=torch.Generator().manual_seed(17)) * .1
+        for enabled in (False, True):
+            clone, report = PPCNativeSpeakerCapture().capture(
+                SageModel(), PROMPT, seal_references=enabled)
+            patch = clone.patches["double_block", 0]
+            self.assertEqual(json.loads(report.to_json()).get("reference_isolation"),
+                             "sealed_v1" if enabled else None)
+
+            def step(x):
+                def block(params):
+                    return params["attention"]([x.clone() for _ in range(3)],
+                                               transformer_options=params["transformer_options"])
+                return patch(args, {"original_block": block}).reshape_as(x)
+
+            for ref, own in (([1, 2], [5, 10]), ([3], [7, 12])):
+                other = [i for i in range(4, 14) if i not in own]
+                a, b = source.clone(), source.clone()
+                b[:, ref] += .75
+                for layer in range(4):
+                    a, b = step(a), step(b)
+                    delta = (a - b).abs()
+                    self.assertGreater(delta[:, own].min().item(), 0)
+                    self.assertEqual(delta[:, other].max().item() == 0, enabled or layer == 0)
+                    if enabled:
+                        neutral_or_other = [i for i in range(15) if i not in ref + own]
+                        self.assertEqual(delta[:, neutral_or_other].max().item(), 0)

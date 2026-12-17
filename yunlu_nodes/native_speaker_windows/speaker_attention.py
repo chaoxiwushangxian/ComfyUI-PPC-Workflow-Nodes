@@ -15,9 +15,36 @@ class PackedRange:
     scope: tuple[tuple[int, int], ...]
 
 
-def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4):
+def _sealed_rows(layout, roles, rows):
+    """Shared tokens must not relay either private stream across blocks."""
+    if len(roles) != 2:
+        raise ValueError("Isolation requires two references")
+    refs = [(a, b) for a, b, kind in layout.segments if kind == "ref_audio"]
+    private = [(a, b, role) for (a, b), role in zip(refs, roles)]
+    for start, stop, excluded in rows:
+        for ref, role in zip(refs, roles):
+            if ref not in excluded:
+                private.append((start, stop, role))
+    private.sort()
+    denied = {role: tuple((a, b) for a, b, owner in private if owner != role)
+              for role in (None, *roles)}
+    cursor = 0
+    for start, stop, role in private:
+        if not cursor <= start < stop <= layout.seq_len:
+            raise ValueError("Invalid private attention spans")
+        if start > cursor:
+            yield cursor, start, denied[None]
+        yield start, stop, denied[role]
+        cursor = stop
+    if cursor < layout.seq_len:
+        yield cursor, layout.seq_len, denied[None]
+
+
+def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4, seal_references=False):
     audio_times = layout.signature[-1]
     blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles)
+    if seal_references:
+        blocked_rows = _sealed_rows(layout, ordered_reference_roles, blocked_rows)
     spans = []
     matrix_end = layout.seq_len
     cursor = 0

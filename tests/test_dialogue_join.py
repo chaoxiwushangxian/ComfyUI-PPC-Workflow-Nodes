@@ -182,6 +182,83 @@ class JoinTests(unittest.TestCase):
                         target[field] = cue + ". " + target[field] if field == "tail" else target[field] + " " + cue
                         self.bypass()
 
+    def return_fixture(self):
+        for row, mode in (
+            (self.a, "says in an off-screen voiceover"),
+            (self.b, "speaks"),
+        ):
+            row["source_metadata"]["tail"] = "Quiet room tone. non_diegetic_music: None."
+            action = row["action_provenance"][0]
+            action["original_action"] = "<Subject 1> (S1) " + mode + ": "
+            row["prompt"] = "[Shot 1] " + action["original_action"] + action["raw_dialogue"]
+        self.wave[..., 640:3840] *= 0.08
+
+    def test_quiet_return_is_reviewed_without_changing_dialogue_gain(self):
+        self.return_fixture()
+        original = self.wave.clone()
+        review, *clips = self.probe.inspect_join(**self.args())
+        self.assertEqual(self.review.check_lazy_status(review), ["full"])
+        values = {k: self.b["text"] for k in self.review.keys}
+        out, ok = self.review.choose(review, **values)
+        self.assertTrue(ok)
+        self.assertTrue(torch.equal(self.wave, original))
+        self.assertTrue(torch.equal(out["waveform"][..., 5760:], original[..., 5760:]))
+        self.assertLess(out["waveform"][..., 640:3840].abs().max(), 0.001)
+        for key in values:
+            fallback, ok = self.review.choose(review, **(values | {key: "缺字"}))
+            self.assertFalse(ok)
+            self.assertIs(fallback["waveform"], self.wave)
+
+    def test_voiceover_return_scope(self):
+        self.return_fixture()
+        self.bypass(enabled=False)
+        for key in ("mixed", "visual", "special", "narration"):
+            self.bypass(**{key: True})
+        self.prev[..., -320:] = 0.05
+        self.bypass()
+        for side in ("a", "b"):
+            for key, value in (("subject", "2"), ("voice", 3), ("voice", True)):
+                self.setUp()
+                self.return_fixture()
+                getattr(self, side)["speaker_units"][0][key] = value
+                self.bypass()
+            for key in ("continuation", "guide_enabled", "carry_image", "visual_only"):
+                self.setUp()
+                self.return_fixture()
+                getattr(self, side)[key] = True
+                self.bypass()
+            for cue in ("foley", "overlapping voices", "clapping", "原声", "咳嗽"):
+                for field in ("prompt", "header", "tail", "original_action"):
+                    self.setUp()
+                    self.return_fixture()
+                    row = getattr(self, side)
+                    if field == "prompt":
+                        row[field] += " " + cue
+                    elif field == "original_action":
+                        row["action_provenance"][0][field] += " " + cue
+                    else:
+                        row["source_metadata"][field] += " " + cue
+                    self.bypass()
+        self.setUp()
+        self.return_fixture()
+        self.b["prompt"] += " off-camera narration"
+        self.bypass()
+        self.setUp()
+        self.return_fixture()
+        self.b["prompt"] += " overall_soundscape: tapping. Quiet room tone. non_diegetic_music: None."
+        self.bypass()
+
+    def test_conflicting_references_or_speakers(self):
+        for prefix in ("<Audio 2> ", "overlapping voices ", "foley "):
+            self.setUp()
+            self.return_fixture()
+            self.a["prompt"] = prefix + self.a["prompt"]
+            self.bypass()
+        self.setUp()
+        self.return_fixture()
+        self.b["prompt"] += " <Subject 2> interrupts."
+        self.bypass()
+
     def test_natural_onsets(self):
         self.prev[..., -100:] = 0.5
         self.bypass()

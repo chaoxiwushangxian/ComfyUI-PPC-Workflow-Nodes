@@ -134,6 +134,85 @@ RISK = re.compile(
 )
 
 
+_RETURN_FX = re.compile(
+    r"(?i)\b(?:foley|sfx|click\w*|chime\w*|rustl\w*|footsteps?|laugh\w*|"
+    r"breath\w*|cough\w*|sigh\w*|whisper\w*|overlap\w*|simultaneous\w*|"
+    r"sing\w*|music|sound effects?|original audio|source audio|duet)\b"
+    r"|原声|音效|拟音|笑声|耳语|叹气|齐声|合唱|音乐"
+)
+
+
+def _return_line(row, on_camera):
+    """Recognize a single attributed line with only quiet room tone."""
+    if any(row.get(k) is not False for k in (
+        "guide_enabled", "continuation", "visual_only", "carry_image"
+    )) or row.get("native_audio") is not True:
+        return False
+    (unit,) = row["speaker_units"]
+    (action,) = row["action_provenance"]
+    who = str(unit["subject"])
+    if (
+        not re.fullmatch("[1-9][0-9]*", who)
+        or type(unit["voice"]) is not int or unit["voice"] <= 0
+        or type(unit["source_block"]) is not int
+        or row["source_blocks"] != [unit["source_block"]]
+    ):
+        return False
+    src = row["source_metadata"]
+    if not re.search(r"(?i)\b(?:voice timbre and pace|timbre|voice identity) only\b", src["header"]):
+        return False
+    if not re.fullmatch(
+        r"(?i)\s*(?:(?:soft|low|quiet)\s+)?(?:indoor\s+)?room tone"
+        r"(?: under the voice)?\.?\s*non_diegetic_music:\s*(?:N/A|None)\.?\s*",
+        src["tail"],
+    ):
+        return False
+    prompt = row["prompt"]
+    if prompt.count("<d>") != 1 or prompt.count("</d>") != 1:
+        return False
+    head, body = prompt.split("[Shot 1]")
+    refs = re.findall(r"<Audio (\d+)>", head)
+    if any(ref != str(unit["voice"]) for ref in refs):
+        return False
+    if "overall_soundscape:" in body:
+        body, sound = body.split("overall_soundscape:")
+        if not " ".join(sound.split()).endswith(" ".join(src["tail"].split())):
+            return False
+        if RISK.search(sound) or _RETURN_FX.search(re.sub(
+            r"(?i)natural breathing|background music must not", "", sound
+        )):
+            return False
+    original = action["original_action"]
+    if RISK.search(body + " " + head) or _RETURN_FX.search(
+        " ".join([src["header"], head, original, body])
+    ):
+        return False
+    label = re.escape(f"<Subject {who}> (S{who}) ")
+    role = r"speaks\b" if on_camera else r"says in an off-screen voiceover\b"
+    if len(re.findall(r"<Subject [0-9]+>", body)) != 1:
+        return False
+    if on_camera and re.search(r"(?i)voice[ -]?over|off[ -]?(?:screen|camera)|narrat|旁白|画外音", original + " " + body):
+        return False
+    return bool(
+        re.search(label + role, original)
+        and re.search(label + role + "[^<>]*" + re.escape(action["raw_dialogue"]), body)
+    )
+
+
+def _quiet_return_span(prev, audio, sr, text):
+    """Adjust only the analysis copy. Never normalize the delivered dialogue."""
+    if sr != 32000 or len(audio) < 17920 or len(prev) < 2560:
+        return
+    if (prev[-2560:].astype(float) ** 2).mean(axis=0).max() > 10**-4.8:
+        return
+    head = audio[:1440].astype(float).reshape(9, 160, -1)
+    peak = (head ** 2).mean(axis=1).min(axis=1).max()
+    if not np.isfinite(peak) or peak < 10**-4.4:
+        return
+    gain = np.clip(10**(-26 / 20) / np.sqrt(peak), 0.5, 2.82)
+    return propose(prev, audio[:sr] * gain, sr, text)
+
+
 def pair(
     plan,
     history,
@@ -209,11 +288,13 @@ def pair(
         return
     if l["shot"] + 1 != r["shot"] or l["source_blocks"][0] + 1 != r["source_blocks"][0]:
         return
+    returning = not (eligible(l) and eligible(r))
+    if returning and not (_return_line(l, False) and _return_line(r, True)):
+        return
     for j, q in enumerate((l, r), i - 1):
         if (
             type(q["shot"]) != int
             or type(q["segment_index"]) != int
-            or not eligible(q)
             or q["segment_index"] != j
             or q.get("internal_split_origin") is not None
         ):
@@ -246,7 +327,10 @@ def pair(
         for k in ("voice", "subject")
     ):
         return
-    return propose(prev, audio, sr, r["text"])
+    span = propose(prev, audio, sr, r["text"])
+    if span or not returning:
+        return span
+    return _quiet_return_span(prev, audio, sr, r["text"])
 
 
 def assess(*args, **kwargs):

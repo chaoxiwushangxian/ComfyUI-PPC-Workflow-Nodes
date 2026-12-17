@@ -130,7 +130,7 @@ def eligible(r):
 
 
 RISK = re.compile(
-    r"(?i)\b(?:bang\w*|clink\w*|ding|bell|clatter\w*|thud|slam\w*|ringing|hammer\w*|punch\w*|crash\w*|pop(?:s|ping)?|splash\w*|cheer\w*|beep\w*|rattle\w*|claps?|crack\w*|groan\w*|sniff\w*|gasp\w*|shout\w*|yell(?:s|ed|ing)?|breathes? audibly|audible|exclaim\w*|exhal\w*|inhal\w*|sings?|duet|simultane\w*|chorus|lip[- ]sync|soundtrack|background score|keep original|source sound|echo|percussion|sync sound|diegetic effect\w*)\b|掌声|拍手|碰杯|声效|敲|铃声|叮|喷嚏|惊呼|齐声|合唱|吸气|呼气|拍桌|重叠|笑着说|原音"
+    r"(?i)\b(?:bang\w*|clink\w*|ding|bell|clatter\w*|thud|slam\w*|ringing|hammer\w*|punch\w*|crash\w*|pop(?:s|ping)?|splash\w*|cheer\w*|beep\w*|rattle\w*|(?:hand)?clap(?:s|ped|ping)?|applause|tap(?:s|ped|ping)?|knock(?:s|ed|ing)?|cough(?:s|ed|ing)?|crack\w*|groan\w*|sniff\w*|gasp\w*|shout\w*|yell(?:s|ed|ing)?|breathes? audibly|audible|exclaim\w*|exhal\w*|inhal\w*|sings?|duet|simultane\w*|chorus|lip[- ]sync|soundtrack|background score|keep original|source sound|echo|percussion|sync sound|diegetic effect\w*)\b|掌声|鼓掌|咳嗽|拍手|碰杯|声效|敲|铃声|叮|喷嚏|惊呼|齐声|合唱|吸气|呼气|拍桌|重叠|笑着说|原音"
 )
 
 

@@ -166,6 +166,22 @@ class JoinTests(unittest.TestCase):
         self.a["source_metadata"]["tail"] = "Quiet ambience. non_diegetic_music: piano"
         self.bypass()
 
+    def test_protect_requested_sounds_at_both_sides(self):
+        for side in ("a", "b"):
+            for cue in ("clapping", "clapped", "handclaps", "applause", "taps",
+                        "tapping", "knocked", "coughing", "敲门", "鼓掌", "咳嗽"):
+                for field in ("header", "tail", "original_action", "prompt"):
+                    with self.subTest(side=side, cue=cue, field=field):
+                        self.setUp()
+                        segment = getattr(self, side)
+                        target = segment["source_metadata"]
+                        if field == "original_action":
+                            target = segment["action_provenance"][0]
+                        elif field == "prompt":
+                            target = segment
+                        target[field] = cue + ". " + target[field] if field == "tail" else target[field] + " " + cue
+                        self.bypass()
+
     def test_natural_onsets(self):
         self.prev[..., -100:] = 0.5
         self.bypass()

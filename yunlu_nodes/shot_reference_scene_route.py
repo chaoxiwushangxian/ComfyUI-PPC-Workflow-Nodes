@@ -188,8 +188,9 @@ class PPCShotReferenceSceneRoute:
                             'spoken_action_timing':('BOOLEAN',{'default':False}),
                             'scope_texture_labels':('BOOLEAN',{'default':False}),
                             'restore_scoped_wardrobe':('BOOLEAN',{'default':False}),
-                            'scope_still_intent':('BOOLEAN',{'default':False})}}
-    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False):
+                            'scope_still_intent':('BOOLEAN',{'default':False}),
+                            'preserve_scene_detail':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False):
         result=route(plan,source,metadata,inventory)
         if scene_condition_contract:
             from .shot_scene_conditions import contract
@@ -215,6 +216,9 @@ class PPCShotReferenceSceneRoute:
                 if restored != prompt:
                     compiled['prompt'] = restored
                     result = json.dumps(compiled, ensure_ascii=False)
+        if preserve_scene_detail is True and scene_condition_contract is True:
+            from .scene_detail import restore_detail
+            result=restore_detail(plan,result,metadata,inventory)
         return (result,)
 from .authored_still_presentation import PPCAuthoredStillPresentation
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,

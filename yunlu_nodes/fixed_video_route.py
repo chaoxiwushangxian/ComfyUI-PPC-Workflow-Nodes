@@ -1,0 +1,89 @@
+"""Expand an approved video plan without accepting arbitrary node definitions."""
+
+import hashlib
+import json
+import math
+
+
+_PLAN_SHA256 = "e8b75a262a392c41b0edca7a09940e6c80ab2f1e5ccf00d39ce76145134977d1"
+
+
+def _check_outer(prompt, node_id, plan, spec):
+    clean = {}
+    for key, node in prompt.items():
+        args = dict(node["inputs"])
+        if key in spec["fields"]:
+            field = spec["fields"][key]
+            value = args[field]
+            if field == "index":
+                if type(value) is not int or "value" + str(value) not in args:
+                    raise ValueError("Invalid menu selection")
+            elif field == "value" and node["class_type"] != "PrimitiveStringMultiline":
+                if type(value) not in (float, int) or not math.isfinite(value) or value < 0:
+                    raise ValueError("Invalid duration")
+            elif type(value) is not str:
+                raise ValueError("Invalid form input")
+            args[field] = None
+        if key == node_id:
+            if args["plan"] != plan:
+                raise ValueError("Plan input mismatch")
+            args["plan"] = ""
+        clean[key] = [node["class_type"], args]
+    data = json.dumps(clean, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    if hashlib.sha256(data.encode()).hexdigest() != spec["outer"]:
+        raise ValueError("Unexpected exterior graph")
+
+
+class PPCFixedVideoRoute:
+    CATEGORY = "PPC/Video"
+    RETURN_TYPES = ("VIDEO",)
+    FUNCTION = "assemble"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        required = {"plan": ("STRING", {"multiline": True})}
+        for i in range(6):
+            required[f"flag{i}"] = ("BOOLEAN", {"forceInput": True})
+        return {
+            "required": required,
+            "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
+        }
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def assemble(self, plan, prompt, unique_id, **flags):
+        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() != _PLAN_SHA256:
+            raise ValueError("Unrecognized video plan")
+        spec = json.loads(plan)
+        _check_outer(prompt, unique_id, plan, spec)
+        values = [flags.get(f"flag{i}") for i in range(6)]
+        if len(flags) != 6 or any(type(v) is not bool for v in values):
+            raise ValueError("Non-boolean route")
+        selector = "".join("1" if v else "0" for v in values)
+        route = spec["routes"].get(selector)
+        records = spec["base"]
+        keys = route["order"] if route else list(records)
+        edits = route["links"] if route else {}
+        end, port = route["end"] if route else spec["default"]
+        from comfy_execution.graph_utils import GraphBuilder, is_link
+
+        graph = GraphBuilder()
+        nodes = {k: graph.node(records[k][0], id=k) for k in keys}
+        for k, node in nodes.items():
+            params = records[k][1]
+            params.update(edits.get(k, {}))
+            for name, value in params.items():
+                if is_link(value):
+                    source, index = value
+                    if source in nodes:
+                        value = nodes[source].out(index)
+                    elif source not in prompt:
+                        raise ValueError("Unresolved link")
+                node.set_input(name, value)
+        return {"expand": graph.finalize(), "result": (nodes[end].out(port),)}
+
+
+NODE_CLASS_MAPPINGS = {"PPCFixedVideoRoute": PPCFixedVideoRoute}
+NODE_DISPLAY_NAME_MAPPINGS = {"PPCFixedVideoRoute": "PPC Fixed Video Route"}

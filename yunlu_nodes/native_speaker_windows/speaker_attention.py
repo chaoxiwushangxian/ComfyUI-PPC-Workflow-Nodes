@@ -40,7 +40,8 @@ def _sealed_rows(layout, roles, rows):
         yield cursor, layout.seq_len, denied[None]
 
 
-def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4, seal_references=False):
+def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4, seal_references=False,
+                            voice_weights=(1, 1)):
     audio_times = layout.signature[-1]
     blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles)
     if seal_references:
@@ -72,6 +73,17 @@ def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_ti
         if cursor < matrix_end:
             allowed.append((cursor, matrix_end))
         route.allowed[excluded] = allowed
+    if voice_weights != (1, 1):
+        refs = [(lo, hi) for lo, hi, kind in layout.segments if kind == "ref_audio"]
+        if seal_references or len(refs) != 2:
+            raise ValueError("Weighted attention needs two unsealed references")
+        # Only a speaking audio query excludes exactly the other reference.
+        # Repeating post-RoPE K/V pairs adds log(weight) to the matching
+        # softmax logits without allocating a dense bias or altering positions.
+        for index, weight in enumerate(voice_weights):
+            scope = (refs[1 - index],)
+            if scope in route.allowed:
+                route.allowed[scope].extend([refs[index]] * (weight - 1))
     return route
 
 

@@ -528,3 +528,59 @@ class IsolationTests(unittest.TestCase):
                     if enabled:
                         neutral_or_other = [i for i in range(15) if i not in ref + own]
                         self.assertEqual(delta[:, neutral_or_other].max().item(), 0)
+
+
+class SpeakerWeightTests(unittest.TestCase):
+    def test_defaults_and_rejections(self):
+        node = PPCNativeSpeakerCapture()
+        for slot in (1, 2):
+            self.assertEqual(node.INPUT_TYPES()["optional"][f"voice_weight_{slot}"][1]["default"], 1)
+        for bad in (True, 0, -1, 5, 2.5, "2"):
+            with self.assertRaises(ValueError):
+                node.capture(SageModel(), PROMPT, voice_weight_2=bad)
+        for extra in ({"seal_references": True}, {"single_reference_role": "A"}):
+            with self.assertRaises(ValueError):
+                node.capture(SageModel(), PROMPT, voice_weight_1=2, **extra)
+        with self.assertRaises(ValueError):
+            node.capture(SageModel(), "", voice_weight_2=2)
+
+    def test_weighted_sage_matches_explicit_log_bias(self):
+        import math
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15, segments=(
+            (0, 1, "text"), (1, 3, "ref_audio"), (3, 4, "ref_audio"),
+            (4, 14, "audio"), (14, 15, "video")))
+        gen = torch.Generator().manual_seed(91)
+        qkv = [torch.randn(1, 15, 9, 3, generator=gen) for _ in range(3)]
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
+        ctx = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
+        swapped = PROMPT.replace("Audio 1", "Audio X").replace("Audio 2", "Audio 1").replace("Audio X", "Audio 2")
+        for text, slots in ((PROMPT, [1, 2]), (swapped, [2, 1])):
+            for weights in ((1, 1), (1, 3), (2, 4), (4, 2)):
+                clone, report = PPCNativeSpeakerCapture().capture(
+                    SageModel(), text, head_tile=8, voice_weight_1=weights[0], voice_weight_2=weights[1])
+                patch = clone.patches["double_block", 0]
+
+                def block(params):
+                    return params["attention"]([v.clone() for v in qkv],
+                                               transformer_options=params["transformer_options"])
+
+                def predict(*_):
+                    return patch(args, {"original_block": block})
+
+                actual = clone.model_options["model_function_wrapper"](predict, ctx)
+                bias = torch.zeros(15, 15)
+                bias[4:14, 1:4] = -torch.inf
+                for row, slot in zip([5, 7, 10, 12], slots * 2):
+                    col = slice(1, 3) if slot == 1 else slice(3, 4)
+                    bias[row, col] = math.log(weights[slot - 1])
+                expected = torch.nn.functional.scaled_dot_product_attention(
+                    *(v.transpose(1, 2) for v in qkv), attn_mask=bias).transpose(1, 2)
+                torch.testing.assert_close(actual, expected)
+                info = json.loads(report.to_json())["packed_routes"][0]
+                if weights == (1, 1):
+                    self.assertNotIn("weight_mode", info)
+                else:
+                    self.assertEqual(info["weight_mode"], "speaker_kv_v1")
+                    self.assertEqual([x["voice_weight"] for x in info["windows"]],
+                                     [None, weights[slots[0]-1], None, weights[slots[1]-1], None])
+                    self.assertTrue(all(x["applications"] == 1 for x in info["windows"]))

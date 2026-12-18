@@ -98,3 +98,25 @@ references on positive passes raise an error. Check reference_isolation
 The marker alone indicates configuration. This controls attention paths only.
 Check actual speaker identity, lip sync, timing, image quality and runtime
 independently, since video also loses direct access to private speech tokens.
+
+### Optional per-turn reference weights
+
+PPCNativeSpeakerCapture accepts voice_weight_1 and voice_weight_2 (integer 1–4,
+both default to 1). They follow packed audio slots, even when the second
+speaker talks first. Use two separate references, complete timed turns,
+single_reference_role disabled and seal_references off.
+
+For the active speaker's target audio rows only, the grouped attention kernel
+receives additional copies of the matching rotated keys and their values.
+For softmax this multiplies the unnormalized attention mass of those keys by
+the selected factor. It does not multiply volume or the final voice similarity.
+The usual exclusion of the other reference remains. No token positions,
+shared video/text queries, gap queries or links between generated turns are
+removed. Context costs increase for the affected audio queries. Quantized
+kernels can introduce numerical differences. A successful route does not
+certify speaker identity or synchronization.
+
+For non-default weights check packed_routes[].weight_mode (speaker_kv_v1),
+the voice_weight and applications of each window, attention_calls and
+bypass_reasons. A gap has null weight. Only sampling on the returned model
+is covered. Independent later models do not inherit its attention patch.

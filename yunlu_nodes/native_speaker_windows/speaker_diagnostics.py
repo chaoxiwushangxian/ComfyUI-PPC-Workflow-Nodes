@@ -114,7 +114,8 @@ class SamplingDiagnostics:
         if current is not None:
             current[1][reason] += 1
 
-    def block(self, layout, windows, index, backend, head_tile, reference_roles=("A", "B")):
+    def block(self, layout, windows, index, backend, head_tile, reference_roles=("A", "B"),
+              voice_weights=(1, 1)):
         current = self.current.get()
         if current is None:
             return None
@@ -126,7 +127,10 @@ class SamplingDiagnostics:
             audio_times = layout.signature[-1]
             reference_spans = [(lo, hi) for lo, hi, kind in segments if kind == "ref_audio"]
             slots = {role: slot for slot, role in enumerate(reference_roles, 1)}
+            weighted = voice_weights != (1, 1)
+            weights = dict(zip(reference_roles, voice_weights))
             state[key] = {
+                **({"weight_mode": "speaker_kv_v1"} if weighted else {}),
                 "references": {
                     role: {"audio_slot": slot, "packed_keys": span}
                     for slot, (role, span) in enumerate(zip(reference_roles, reference_spans), 1)
@@ -139,6 +143,7 @@ class SamplingDiagnostics:
                     {
                         "role": window.speaker,
                         "audio_slot": slots.get(window.speaker),
+                        **({"voice_weight": weights.get(window.speaker)} if weighted else {}),
                         "audio_tokens": (window.start, window.stop),
                         "packed_queries": [
                             (offset + window.start, offset + window.stop)

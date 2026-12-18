@@ -40,7 +40,7 @@ def denoise_reference(
         channels = []
         for dry in batch:
             normalized = dry.detach().cpu().numpy()
-            signal = (np.clip(normalized, -1.0, 1.0) * 32767.0).astype(np.int16)
+            signal = _pcm16(normalized * 32767.0)
             padded = np.pad(signal, (0, (-length) % 480))
             wet, voice = _frames(padded)
             wet = wet[:length]
@@ -144,7 +144,19 @@ def _frames(padded):
         lib.rnnoise_destroy(state)
     if not np.isfinite(frames).all() or not np.isfinite(probabilities).all():
         raise RuntimeError(f"Non-finite RNNoise output from pyrnnoise {dist.version}")
-    return frames.ravel().astype(np.int16), probabilities
+    return _pcm16(frames.ravel()), probabilities
+
+
+def _pcm16(samples):
+    """Leave headroom for overshoots without wrapping signed PCM or pumping per frame."""
+    import numpy as np
+
+    peak = float(np.max(np.abs(samples)))
+    if not math.isfinite(peak):
+        raise ValueError("Non-finite PCM input")
+    if peak > 32767.0:
+        samples = samples * (0.95 * 32767.0 / peak)
+    return np.clip(samples, -32768, 32767).astype(np.int16)
 
 
 def _check_native_api(lib):

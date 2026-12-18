@@ -58,3 +58,14 @@ class NativeContractTest(unittest.TestCase):
         self.assertEqual(wet.shape, (960,))
         self.assertEqual(vad.shape, (2,))
         self.assertTrue(np.isfinite(vad).all())
+
+class PeakProtectionTest(unittest.TestCase):
+    def test_both_polarities_and_constant_gain(self):
+        import numpy as np
+        from yunlu_nodes.rnnoise_backend import _pcm16
+        x = np.array([40000, 20000, -40000, -20000], dtype=np.float32)
+        y = _pcm16(x)
+        np.testing.assert_array_equal(y, [31128, 15564, -31128, -15564])
+        np.testing.assert_array_equal(_pcm16(x[1::2]), [20000, -20000])
+        with self.assertRaises(ValueError):
+            _pcm16(np.array([np.nan]))

@@ -190,8 +190,9 @@ class PPCShotReferenceSceneRoute:
                             'restore_scoped_wardrobe':('BOOLEAN',{'default':False}),
                             'scope_still_intent':('BOOLEAN',{'default':False}),
                             'preserve_scene_detail':('BOOLEAN',{'default':False}),
-                            'restore_visible_wardrobe':('BOOLEAN',{'default':False})}}
-    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False):
+                            'restore_visible_wardrobe':('BOOLEAN',{'default':False}),
+                            'scope_silent_references':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False):
         result=route(plan,source,metadata,inventory)
         if scene_condition_contract:
             from .shot_scene_conditions import contract
@@ -228,6 +229,9 @@ class PPCShotReferenceSceneRoute:
             if restored != prompt:
                 compiled["prompt"] = restored
                 result = json.dumps(compiled, ensure_ascii=False)
+        if scope_silent_references is True and scene_condition_contract is True:
+            from .silent_reference_scope import apply_scope
+            result=apply_scope(plan, source, metadata, inventory, result, enabled=True)
         return (result,)
 from .authored_still_presentation import PPCAuthoredStillPresentation
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,

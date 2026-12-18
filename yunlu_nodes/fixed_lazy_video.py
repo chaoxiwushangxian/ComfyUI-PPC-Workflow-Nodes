@@ -3,6 +3,7 @@ import hashlib, json
 PIN = '6274ce93827a169ed79051489ea8099b935271f424d583b7d3c5c735a6bb3056'
 
 class PPCFixedLazyVideo8:
+    _plan_digest = PIN
     CATEGORY = 'PPC/Video'
     FUNCTION = 'expand'
     RETURN_TYPES = ('VIDEO',)
@@ -16,7 +17,7 @@ class PPCFixedLazyVideo8:
         return float('nan')
 
     def expand(self, merged, plan, **flags):
-        if merged is not False or hashlib.sha256(plan.encode()).hexdigest() != PIN:
+        if merged is not False or hashlib.sha256(plan.encode()).hexdigest() != self._plan_digest:
             raise RuntimeError('PRIVATE_PLAN_GUARD')
         from comfy_execution.graph_utils import GraphBuilder
         spec = json.loads(plan)
@@ -46,4 +47,14 @@ class PPCFixedLazyVideo8:
                     x = nodes[x[0]].out(x[1])
                 nodes[k].set_input(name, x)
         return {'result': (nodes[spec['root']].out(0),), 'expand': graph.finalize()}
-NODE_CLASS_MAPPINGS = {'PPCFixedLazyVideo8': PPCFixedLazyVideo8}
+
+
+class PPCFixedLazyVideo13(PPCFixedLazyVideo8):
+    """Separate plan for silent inserts and fixed-camera returns."""
+    _plan_digest = '42fbce12a234db884117e4c79da9902b8d320f171b5626269f76cb1f1993b8dc'
+
+
+NODE_CLASS_MAPPINGS = {
+    'PPCFixedLazyVideo8': PPCFixedLazyVideo8,
+    'PPCFixedLazyVideo13': PPCFixedLazyVideo13,
+}

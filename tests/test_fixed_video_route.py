@@ -122,3 +122,49 @@ class RouteTest(unittest.TestCase):
             text["value"] = "a"
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+
+    def test_inventory_routes_and_unchanged_fallback(self):
+        spec = json.loads(self.plan)
+        spec["fields"] = {"t": "value"}
+        exterior = {
+            "x": ["Fixture", {"plan": "", "inventory": ["s", 0]}],
+            "t": ["PrimitiveStringMultiline", {"value": None}],
+            "s": ["Source", {}],
+        }
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        spec["single"] = {"000001": {
+            "extra": {"d": ["Extra", {"value": ["a", 0]}]},
+            "order": ["a", "d", "c"],
+            "links": {"c": {"image": ["d", 0]}},
+            "end": ["c", 0],
+        }}
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"].update(plan=plan, inventory=["s", 0])
+        self.outer["s"] = {"class_type": "Source", "inputs": {}}
+        self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "ok"}}
+
+        def dispatch(value):
+            return self.obj.assemble(plan, self.outer, "x", inventory=value, **self.flags)["expand"]
+
+        with patch.object(route, "_INVENTORY_SHA256", digest(plan)):
+            one = ",".join(["True"] * 8 + ["False"])
+            chosen = dispatch(one)
+            self.assertEqual(list(chosen), ["a", "d", "c"])
+            self.assertEqual(chosen["c"].inputs["image"], ["local.d", 0])
+            self.assertEqual(chosen["d"].inputs["value"], ["local.a", 0])
+            for invalid in (None, 1, [], "", "true", one + ",", one + " ", "0," * 8 + "0"):
+                self.assertEqual(list(dispatch(invalid)), ["a", "c"])
+            self.outer["t"]["inputs"]["value"] = " "
+            self.assertEqual(list(dispatch(one)), ["a", "b", "c"])
+            self.outer["t"]["inputs"]["value"] = "ok"
+            self.flags["flag0"] = True
+            self.assertEqual(list(dispatch(one)), ["a", "b", "c"])
+            self.outer["x"]["inputs"]["inventory"] = ["t", 0]
+            with self.assertRaises(ValueError):
+                dispatch(one)
+
+    def test_inventory_boolean_encodings(self):
+        for mask in range(512):
+            for absent, present in (("1", "0"), ("True", "False")):
+                value = ",".join(present if mask & (1 << i) else absent for i in range(9))
+                self.assertEqual(route._single_image(value), bin(mask).count("1") <= 1)

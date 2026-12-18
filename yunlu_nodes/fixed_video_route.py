@@ -7,6 +7,16 @@ import math
 
 _PLAN_SHA256 = "e8b75a262a392c41b0edca7a09940e6c80ab2f1e5ccf00d39ce76145134977d1"
 _COMPACT_SHA256 = "955ab89a8a7b354b0e144b7f6ae171a4a33d2c07cf9c6a944b777e50939f569c"
+_INVENTORY_SHA256 = "280e65432dd086142b245a132bbc814d7864805302eb1d8b053f3ba14eb855af"
+
+
+def _single_image(inventory):
+    if type(inventory) is not str or len(inventory) > 53:
+        return False
+    flags = inventory.lower().split(",")
+    if len(flags) != 9 or any(v not in ("true", "false", "0", "1") for v in flags):
+        return False
+    return sum(v in ("false", "0") for v in flags) <= 1
 
 
 def _check_outer(prompt, node_id, plan, spec):
@@ -47,6 +57,7 @@ class PPCFixedVideoRoute:
             required[f"flag{i}"] = ("BOOLEAN", {"forceInput": True})
         return {
             "required": required,
+            "optional": {"inventory": ("STRING", {"forceInput": True})},
             "hidden": {"prompt": "PROMPT", "unique_id": "UNIQUE_ID"},
         }
 
@@ -54,9 +65,9 @@ class PPCFixedVideoRoute:
     def IS_CHANGED(cls, **kwargs):
         return float("nan")
 
-    def assemble(self, plan, prompt, unique_id, **flags):
+    def assemble(self, plan, prompt, unique_id, inventory=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest not in (_PLAN_SHA256, _COMPACT_SHA256):
+        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _INVENTORY_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -65,7 +76,7 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
-        if digest == _COMPACT_SHA256:
+        if digest in (_COMPACT_SHA256, _INVENTORY_SHA256):
             text, = (
                 prompt[key]["inputs"][field]
                 for key, field in spec["fields"].items()
@@ -74,6 +85,9 @@ class PPCFixedVideoRoute:
             if not text.strip() or len(text) > 32000:
                 route = None
         records = spec["base"]
+        if digest == _INVENTORY_SHA256 and route and _single_image(inventory):
+            route = spec["single"].get(selector, route)
+            records.update(route.get("extra", {}))
         keys = route["order"] if route else list(records)
         edits = route["links"] if route else {}
         end, port = route["end"] if route else spec["default"]

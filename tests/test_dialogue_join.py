@@ -304,3 +304,42 @@ class JoinTests(unittest.TestCase):
         self.bypass()
         self.wave[..., 20800] = float("nan")
         self.bypass()
+
+    def test_delayed_edge_only_with_sustained_quiet(self):
+        for start, end, accept in [(20, 95, True), (20, 100, True),
+                                   (15, 100, False), (25, 105, False)]:
+            with self.subTest(start=start, end=end):
+                self.wave.zero_()
+                sl = slice(start * 32, end * 32)
+                self.wave[..., sl] = self.signal[sl]
+                self.wave[..., 20800:] = self.signal[20800:]
+                if not accept:
+                    self.bypass()
+                    continue
+                rv, before, _, _, after = self.probe.inspect_join(**self.args())
+                self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+                self.assertTrue(torch.equal(before["waveform"][..., 5760:],
+                                            after["waveform"][..., 5760:]))
+                for key in self.review.keys:
+                    values = dict.fromkeys(self.review.keys, self.b["text"])
+                    values[key] = "我们出发"
+                    out, ok = self.review.choose(rv, **values)
+                    self.assertFalse(ok)
+                    self.assertIs(out, before)
+                self.wave[..., 8480:8640] = self.signal[8480:8640] * 0.1
+                self.bypass()
+
+    def test_requested_join_sounds_are_preserved(self):
+        for side in ("a", "b"):
+            for cue in ("快门声", "咔哒", "轻响", "脚步声", "shutter", "click", "chimes"):
+                for field in ("header", "tail", "original_action", "prompt"):
+                    with self.subTest(side=side, cue=cue, field=field):
+                        self.setUp()
+                        row = getattr(self, side)
+                        target = row["source_metadata"]
+                        if field == "original_action":
+                            target = row["action_provenance"][0]
+                        elif field == "prompt":
+                            target = row
+                        target[field] = cue + ". " + target[field] if field == "tail" else target[field] + " " + cue
+                        self.bypass()

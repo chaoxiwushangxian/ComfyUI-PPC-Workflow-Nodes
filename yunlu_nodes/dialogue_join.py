@@ -57,7 +57,11 @@ def propose(prev, x, sr, t):
     if e[gap + 24 :].max() < 10**-2.9:
         # Only a brief isolated onset can use a later speech confirmation.
         # Leave the original window and all transcript checks intact.
-        if gap > 18 or len(x) < ms(900):
+        # Permit a delayed onset only for an equally short pulse, followed
+        # by continuous quiet through the first 300 ms of the new shot.
+        if gap > 18 and (gap > 20 or gap - j > 16 or e[gap:60].max() >= 10**-4.2):
+            return
+        if len(x) < ms(900):
             return
         later = x[ms(560) : ms(900)].astype(float)
         if not np.isfinite(later).all():
@@ -130,7 +134,7 @@ def eligible(r):
 
 
 RISK = re.compile(
-    r"(?i)\b(?:bang\w*|clink\w*|ding|bell|clatter\w*|thud|slam\w*|ringing|hammer\w*|punch\w*|crash\w*|pop(?:s|ping)?|splash\w*|cheer\w*|beep\w*|rattle\w*|(?:hand)?clap(?:s|ped|ping)?|applause|tap(?:s|ped|ping)?|knock(?:s|ed|ing)?|cough(?:s|ed|ing)?|crack\w*|groan\w*|sniff\w*|gasp\w*|shout\w*|yell(?:s|ed|ing)?|breathes? audibly|audible|exclaim\w*|exhal\w*|inhal\w*|sings?|duet|simultane\w*|chorus|lip[- ]sync|soundtrack|background score|keep original|source sound|echo|percussion|sync sound|diegetic effect\w*)\b|掌声|鼓掌|咳嗽|拍手|碰杯|声效|敲|铃声|叮|喷嚏|惊呼|齐声|合唱|吸气|呼气|拍桌|重叠|笑着说|原音"
+    r"(?i)\b(?:bang\w*|clink\w*|ding|bell|clatter\w*|thud|slam\w*|ringing|hammer\w*|punch\w*|crash\w*|pop(?:s|ping)?|splash\w*|cheer\w*|beep\w*|rattle\w*|(?:hand)?clap(?:s|ped|ping)?|applause|tap(?:s|ped|ping)?|knock(?:s|ed|ing)?|cough(?:s|ed|ing)?|crack\w*|groan\w*|sniff\w*|gasp\w*|shout\w*|yell(?:s|ed|ing)?|breathes? audibly|audible|exclaim\w*|exhal\w*|inhal\w*|sings?|duet|simultane\w*|chorus|lip[- ]sync|soundtrack|background score|keep original|source sound|echo|percussion|sync sound|diegetic effect\w*)\b|\b(?:shutter|click\w*|snap(?:s|ped|ping)?|footsteps?|chimes?|rustl\w*|sfx|foley)\b|咔[哒嚓嗒]|喀[哒嚓嗒]|啪[嗒哒]|快门声|按键声|脚步声|轻响|摩擦声|碰撞声|滴答声|掌声|鼓掌|咳嗽|拍手|碰杯|声效|敲|铃声|叮|喷嚏|惊呼|齐声|合唱|吸气|呼气|拍桌|重叠|笑着说|原音"
 )
 
 
@@ -306,7 +310,7 @@ def pair(
         ):
             return
         if RISK.search(
-            act["original_action"]
+            q["prompt"] + " " + act["original_action"]
             + " "
             + q["source_metadata"]["tail"]
             + " "

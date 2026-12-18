@@ -111,16 +111,20 @@ def _frames(padded):
         dist = metadata.distribution("pyrnnoise")
     except metadata.PackageNotFoundError as exc:
         raise RuntimeError("Install pyrnnoise==0.4.6 in the execution worker") from exc
-    if dist.version != "0.4.6":
-        raise RuntimeError("Expected pyrnnoise==0.4.6")
     names = {"Linux": "librnnoise.so", "Windows": "rnnoise.dll", "Darwin": "librnnoise.dylib"}
-    binary = dist.locate_file("pyrnnoise/" + names[platform.system()])
-    lib = ct.CDLL(str(binary.resolve(strict=True)))
+    system = platform.system()
+    if system not in names:
+        raise RuntimeError(f"Unsupported RNNoise platform: {system}")
+    binary = dist.locate_file("pyrnnoise/" + names[system])
+    try:
+        lib = ct.CDLL(str(binary.resolve(strict=True)))
+        _check_native_api(lib)
+    except (OSError, AttributeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Incompatible pyrnnoise {dist.version} on {system}. "
+            "Install pyrnnoise==0.4.6 with the 480-sample RNNoise library."
+        ) from exc
     ptr = ct.POINTER(ct.c_float)
-    lib.rnnoise_get_frame_size.argtypes = []
-    lib.rnnoise_get_frame_size.restype = ct.c_int
-    if lib.rnnoise_get_frame_size() != 480:
-        raise RuntimeError("Unsupported RNNoise frame size")
     lib.rnnoise_create.argtypes = [ct.c_void_p]
     lib.rnnoise_create.restype = ct.c_void_p
     lib.rnnoise_destroy.argtypes = [ct.c_void_p]
@@ -138,4 +142,19 @@ def _frames(padded):
             probabilities[idx] = lib.rnnoise_process_frame(state, buf, buf)
     finally:
         lib.rnnoise_destroy(state)
+    if not np.isfinite(frames).all() or not np.isfinite(probabilities).all():
+        raise RuntimeError(f"Non-finite RNNoise output from pyrnnoise {dist.version}")
     return frames.ravel().astype(np.int16), probabilities
+
+
+def _check_native_api(lib):
+    """Check the PCM API used here, independently of the Python wrapper version."""
+    import ctypes as ct
+
+    for name in ("rnnoise_create", "rnnoise_destroy", "rnnoise_process_frame",
+                 "rnnoise_get_frame_size"):
+        getattr(lib, name)
+    lib.rnnoise_get_frame_size.argtypes = []
+    lib.rnnoise_get_frame_size.restype = ct.c_int
+    if lib.rnnoise_get_frame_size() != 480:
+        raise ValueError("Unsupported RNNoise frame size")

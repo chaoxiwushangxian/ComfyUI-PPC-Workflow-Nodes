@@ -26,3 +26,35 @@ class RNNoiseWorkerTest(unittest.TestCase):
             self.assertEqual(vad.shape, (3,))
             self.assertTrue(np.isfinite(vad).all())
             self.assertEqual(int(np.max(np.abs(wet))), 0)
+
+class NativeContractTest(unittest.TestCase):
+    def test_missing_symbol_or_wrong_frame_size(self):
+        from unittest.mock import Mock
+        from yunlu_nodes.rnnoise_backend import _check_native_api
+        for name in ("rnnoise_create", "rnnoise_destroy", "rnnoise_process_frame",
+                     "rnnoise_get_frame_size"):
+            lib = Mock()
+            delattr(lib, name)
+            with self.assertRaises(AttributeError):
+                _check_native_api(lib)
+        lib = Mock()
+        lib.rnnoise_get_frame_size.return_value = 160
+        with self.assertRaises(ValueError):
+            _check_native_api(lib)
+        lib.rnnoise_get_frame_size.return_value = 480
+        _check_native_api(lib)
+
+    def test_existing_wrapper_with_compatible_library(self):
+        try:
+            dist = importlib.metadata.distribution("pyrnnoise")
+        except importlib.metadata.PackageNotFoundError:
+            self.skipTest("Optional pyrnnoise extra is absent")
+        import numpy as np
+        from unittest.mock import Mock
+        from yunlu_nodes.rnnoise_backend import _frames
+        wrapper = Mock(version="0.4.3", locate_file=dist.locate_file)
+        with patch.object(importlib.metadata, "distribution", return_value=wrapper):
+            wet, vad = _frames(np.zeros(960, dtype=np.int16))
+        self.assertEqual(wet.shape, (960,))
+        self.assertEqual(vad.shape, (2,))
+        self.assertTrue(np.isfinite(vad).all())

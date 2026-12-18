@@ -168,3 +168,46 @@ class RouteTest(unittest.TestCase):
             for absent, present in (("1", "0"), ("True", "False")):
                 value = ",".join(present if mask & (1 << i) else absent for i in range(9))
                 self.assertEqual(route._single_image(value), bin(mask).count("1") <= 1)
+
+    def test_form_conditioned_routing(self):
+        spec = json.loads(self.plan)
+        spec["fields"] = {"t": "value", "p": "image", "m": "index"}
+        exterior = {
+            "x": ["Fixture", {"plan": "", "inventory": ["s", 0]}],
+            "t": ["PrimitiveStringMultiline", {"value": None}],
+            "p": ["Picture", {"image": None}],
+            "m": ["Menu", {"index": None, "value0": "a", "value1": "b"}],
+            "s": ["Source", {}],
+        }
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        spec["single"] = {}
+        spec["conditioned"] = {"000001": {
+            "tests": {"fixed": {"m": 0}, "filled": ["p"],
+                      "require": ["circle", "green"], "exclude": ["square"]},
+            "choice": {"extra": {"d": ["Special", {"value": ["a", 0]}]},
+                       "order": ["a", "d", "c"], "links": {"c": {"image": ["d", 0]}},
+                       "end": ["c", 0]},
+        }}
+        plan = json.dumps(spec)
+        outer = {k: {"class_type": t, "inputs": dict(v)} for k, (t, v) in exterior.items()}
+        outer["x"]["inputs"]["plan"] = plan
+        one = "0," + ",".join(["1"] * 8)
+
+        def run(text="green circle", picture="image.png", menu=0, inv=one):
+            outer["t"]["inputs"]["value"] = text
+            outer["p"]["inputs"]["image"] = picture
+            outer["m"]["inputs"]["index"] = menu
+            return list(self.obj.assemble(plan, outer, "x", inventory=inv, **self.flags)["expand"])
+
+        with patch.object(route, "_CONDITIONED_SHA256", digest(plan)):
+            self.assertEqual(run(), ["a", "d", "c"])
+            for args in (dict(text="green"), dict(text="green circle square"),
+                         dict(picture="None"), dict(picture=" "), dict(menu=1),
+                         dict(inv=None), dict(inv="1,0,1,1,1,1,1,1,1"),
+                         dict(inv="0,0,1,1,1,1,1,1,1"), dict(inv="1,1,1,1,1,1,1,1,1")):
+                self.assertEqual(run(**args), ["a", "c"])
+            self.assertEqual(run(text=" "), ["a", "b", "c"])
+            self.assertEqual(run(text="green circle" * 4000), ["a", "b", "c"])
+            self.assertEqual(run(), ["a", "d", "c"])
+        with self.assertRaises(ValueError):
+            run()

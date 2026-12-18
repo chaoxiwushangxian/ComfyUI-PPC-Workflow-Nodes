@@ -45,6 +45,7 @@ from .yunlu_nodes import (
     scene_pagination_cleanup,
     explicit_empty_scene,
     shot_reference_scene_route,
+    shot_return_window,
     wenxi_dialogue_guard,
     wenxi_product_reference,
 )
@@ -76,6 +77,7 @@ for group in (
     scene_pagination_cleanup,
     explicit_empty_scene,
     shot_reference_scene_route,
+    shot_return_window,
     regex_sequence,
     scoped_loop,
     fixed_lazy_video,

@@ -6,6 +6,7 @@ import math
 
 
 _PLAN_SHA256 = "e8b75a262a392c41b0edca7a09940e6c80ab2f1e5ccf00d39ce76145134977d1"
+_COMPACT_SHA256 = "955ab89a8a7b354b0e144b7f6ae171a4a33d2c07cf9c6a944b777e50939f569c"
 
 
 def _check_outer(prompt, node_id, plan, spec):
@@ -54,7 +55,8 @@ class PPCFixedVideoRoute:
         return float("nan")
 
     def assemble(self, plan, prompt, unique_id, **flags):
-        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() != _PLAN_SHA256:
+        digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
+        if digest not in (_PLAN_SHA256, _COMPACT_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -63,6 +65,14 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
+        if digest == _COMPACT_SHA256:
+            text, = (
+                prompt[key]["inputs"][field]
+                for key, field in spec["fields"].items()
+                if prompt[key]["class_type"] == "PrimitiveStringMultiline"
+            )
+            if not text.strip() or len(text) > 32000:
+                route = None
         records = spec["base"]
         keys = route["order"] if route else list(records)
         edits = route["links"] if route else {}

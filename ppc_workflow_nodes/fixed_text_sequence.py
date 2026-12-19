@@ -1,0 +1,65 @@
+"""Execute a fixed chain of text operations with a common JSON context."""
+from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS
+
+
+_GROUPS = {'500100': ('7801121',
+            '7801551',
+            '7801552',
+            '7801553',
+            '7801554',
+            '7801555',
+            '7801556',
+            '7801123',
+            '7801122',
+            '500100'),
+ '765200': ('7801102',
+            '7801591',
+            '7801592',
+            '7801103',
+            '7801531',
+            '7801532',
+            '7801104',
+            '7801105',
+            '7801541',
+            '7801542',
+            '7801543',
+            '7801544',
+            '7801545',
+            '7801546',
+            '7801113',
+            '7801106',
+            '760014',
+            '760015',
+            '762020',
+            '760019',
+            '765200'),
+ '7801101': ('760018', '760021', '760013', '7801521', '7801522', '7801101'),
+ '7801108': ('7801581', '7801107', '7801108'),
+ '7801111': ('7801601', '7801631', '7801111'),
+ '7801683': ('7801643', '7801645', '7801683'),
+ '7801684': ('7801651', '7801661', '7801671', '7801684'),
+ '7801685': ('762009', '7801685')}
+
+
+class PPCFixedTextSequence:
+    CATEGORY = "PPC/Fixed workflow operations"
+    FUNCTION = "run"
+    RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "group": (list(_GROUPS),),
+            "input_text": ("STRING", {"forceInput": True}),
+            "input_json": ("STRING", {"forceInput": True}),
+        }}
+
+    def run(self, group, input_text, input_json):
+        if type(group) is not str or group not in _GROUPS:
+            raise ValueError("Unknown fixed text group")
+        # The original edges forward output zero even for a packed error.
+        for key in _GROUPS[group]:
+            op = FIXED_TEXT_CLASS_MAPPINGS["PPCFixed" + key]()
+            result = op.run(input_text=input_text, input_json=input_json)
+            input_text = result[0]
+        return result

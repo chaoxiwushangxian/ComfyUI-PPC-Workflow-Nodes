@@ -35,6 +35,7 @@ def _matches_form(tests, fields, prompt, text):
     )
 
 
+_PROTECTED_SLOT_SHA256 = "a2ea15969690bce80b7e2c0010ada8eed6efc80667ebdee3d6ce6475dd505938"
 _SLOT_SHA256 = "5d6663d4abc84a98421b236493fc9e145d8881f43c6a5ad784b5f339b9a1a2bb"
 _FORMAL18_TEST_SHA256 = "5608813e56dea3d430e4e2c538a0a20ce2163cbf7c232353b1ddd5be75fcc170"
 
@@ -87,7 +88,7 @@ class PPCFixedVideoRoute:
 
     def assemble(self, plan, prompt, unique_id, inventory=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -96,7 +97,7 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
-        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             text, = (
                 prompt[key]["inputs"][field]
                 for key, field in spec["fields"].items()
@@ -116,7 +117,7 @@ class PPCFixedVideoRoute:
                 ):
                     route = case["choice"]
             records.update(route.get("extra", {}))
-        if digest == _SLOT_SHA256 and route:
+        if digest in (_SLOT_SHA256, _PROTECTED_SLOT_SHA256) and route:
             records.update(route.get("extra", {}))
         keys = route["order"] if route else list(records)
         edits = route["links"] if route else {}

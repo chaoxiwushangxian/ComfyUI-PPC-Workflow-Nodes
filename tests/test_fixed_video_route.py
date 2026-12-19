@@ -281,3 +281,90 @@ class RouteTest(unittest.TestCase):
             self.assertEqual(run()["a"].kind, "Input")
         with self.assertRaises(ValueError):
             run()
+
+    def partition_fixture(self):
+        fields = {"t": "value"}
+        spec = {
+            "fields": fields,
+            "base": {
+                "a": ["A", {"x": ["t", 0]}],
+                "b": ["B", {"x": ["a", 0]}],
+                "c": ["C", {"x": ["a", 0], "y": ["b", 0], "z": ["t", 0]}],
+            },
+            "routes": {"000001": {"order": ["a", "b", "c"], "links": {}, "end": ["c", 0]}},
+            "default": ["c", 0],
+            "partition": {"timing": "a", "context": "b", "child": "next", "selectors": ["000001"]},
+        }
+        spec["ordinary"] = json.loads(json.dumps(spec["routes"]))
+        spec["ordinary"]["000001"]["links"]["c"] = {"fourth": ["xtra", 0]}
+        spec["ordinary"]["000001"]["extra"] = {"xtra": ["Extra", {"text": ["b", 0]}]}
+        spec["ordinary"]["000001"]["order"].append("xtra")
+        prompt = {
+            "x": {"class_type": "PPCFixedVideoRoute", "inputs": {"plan": ""}},
+            "t": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": None}},
+        }
+        exterior = {k: [v["class_type"], v["inputs"]] for k, v in prompt.items()}
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        prompt["t"]["inputs"]["value"] = "fixture"
+        override = patch.object(route, "_PARTITION_SHA256", digest(plan))
+        override.start()
+        self.addCleanup(override.stop)
+        return prompt, plan
+
+    def stage(self, prompt, plan, voice):
+        result = self.obj.assemble(plan, prompt, "x", continuous_dialogue=voice,
+                                   **{"flag" + str(i): i == 5 for i in range(6)})
+        self.assertEqual(result["result"], (["local.next", 0],))
+        self.assertEqual(set(result["expand"]), {"a", "b", "next"})
+        child = result["expand"]["next"].inputs
+        dyn = SimpleNamespace(
+            get_original_prompt=lambda: prompt,
+            get_node=lambda key: {"inputs": child},
+            get_parent_node_id=lambda key: "x",
+        )
+        return dict(section=child["section"], selector=child["selector"],
+                    dynprompt=dyn, unique_id="local.next")
+
+    def test_interleaved_continuations(self):
+        prompt, plan = self.partition_fixture()
+        first = self.stage(prompt, plan, False)
+        other = self.stage(json.loads(json.dumps(prompt)), plan, True)
+        node = route.PPCFixedVideoContinuation()
+        for params, value in ((other, "two"), (first, "one"), (other, "other")):
+            result = node.resume(value, value + " context", **params)
+            self.assertEqual(result["result"], (["local.c", 0],))
+            items = result["expand"]
+            self.assertEqual(items["c"].inputs["x"], value)
+            self.assertEqual(items["c"].inputs["y"], value + " context")
+            self.assertEqual(items["c"].inputs["z"], ["t", 0])
+            self.assertEqual("xtra" in items, params is first)
+
+    def test_continuation_requires_exact_false(self):
+        prompt, plan = self.partition_fixture()
+        for voice in (0, None, True, "false"):
+            self.assertEqual(self.stage(prompt, plan, voice)["section"], "routes")
+
+    def test_continuation_checks_origin_and_ports(self):
+        prompt, plan = self.partition_fixture()
+        args = self.stage(prompt, plan, False)
+        node = route.PPCFixedVideoContinuation()
+        for changes in ({"unique_id": "local.other"}, {"section": "routes"},
+                        {"selector": "000000"}, {"timing": 1}):
+            with self.assertRaises(ValueError):
+                node.resume(**dict(dict(args, timing="a", context="b"), **changes))
+        args["dynprompt"].get_node("local.next")["inputs"]["context"] = ["local.a", 0]
+        with self.assertRaises(ValueError):
+            node.resume("a", "b", **args)
+
+    def test_continuation_rejects_wrong_parent_or_plan(self):
+        prompt, plan = self.partition_fixture()
+        args = self.stage(prompt, plan, True)
+        node = route.PPCFixedVideoContinuation()
+        prompt["x"]["inputs"]["plan"] += " "
+        with self.assertRaises(ValueError):
+            node.resume("a", "b", **args)
+        args["dynprompt"].get_parent_node_id = lambda key: None
+        with self.assertRaises(ValueError):
+            node.resume("a", "b", **args)

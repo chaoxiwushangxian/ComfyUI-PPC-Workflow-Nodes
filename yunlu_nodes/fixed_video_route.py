@@ -35,6 +35,7 @@ def _matches_form(tests, fields, prompt, text):
     )
 
 
+_PARTITION_SHA256 = "d2411cc3c1027278d2392eeaf7f06000162522fc8d496d0399bb4e11808e4171"
 _PREPARED_SHA256 = "1ba8a0b54527d00439b803b367eabfc96663979077ed43599667bcb0397281b4"
 _AUDIO_SCOPE_SHA256 = "32a33d43546730635b9cf55d83e17f3bcb235709c559c49a7d584b30b492b424"
 _SEQUENCE_SHA256 = "efffd694bf83288afdf298973cef169c4bee0857b3525848b34535005a5743d1"
@@ -94,7 +95,7 @@ class PPCFixedVideoRoute:
 
     def assemble(self, plan, prompt, unique_id, inventory=None, continuous_dialogue=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -103,7 +104,7 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
-        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             text, = (
                 prompt[key]["inputs"][field]
                 for key, field in spec["fields"].items()
@@ -111,8 +112,12 @@ class PPCFixedVideoRoute:
             )
             if not text.strip() or len(text) > 32000:
                 route = None
-        if digest in (_ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256) and route and continuous_dialogue is False:
+        if digest in (_ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256) and route and continuous_dialogue is False:
             route = spec["ordinary"][selector]
+        if (digest == _PARTITION_SHA256 and route
+                and selector in spec["partition"]["selectors"]):
+            section = "ordinary" if continuous_dialogue is False else "routes"
+            return _expand_part(spec, section, selector, prompt)
         records = spec["base"]
         if digest in (_INVENTORY_SHA256, _CONDITIONED_SHA256) and route and _single_image(inventory):
             route = spec["single"].get(selector, route)
@@ -125,7 +130,7 @@ class PPCFixedVideoRoute:
                 ):
                     route = case["choice"]
             records.update(route.get("extra", {}))
-        if digest in (_SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256) and route:
+        if digest in (_SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256) and route:
             records.update(route.get("extra", {}))
         keys = route["order"] if route else list(records)
         edits = route["links"] if route else {}
@@ -148,5 +153,114 @@ class PPCFixedVideoRoute:
         return {"expand": graph.finalize(), "result": (nodes[end].out(port),)}
 
 
-NODE_CLASS_MAPPINGS = {"PPCFixedVideoRoute": PPCFixedVideoRoute}
-NODE_DISPLAY_NAME_MAPPINGS = {"PPCFixedVideoRoute": "PPC Fixed Video Route"}
+def _expand_part(spec, section, selector, prompt, captured=None):
+    from comfy_execution.graph_utils import GraphBuilder, is_link
+
+    boundary = spec["partition"]
+    route = spec[section][selector]
+    records = {**spec["base"], **route.get("extra", {})}
+    args = {k: {**records[k][1], **route["links"].get(k, {})} for k in route["order"]}
+    anchors = (boundary["timing"], boundary["context"])
+    upstream = set()
+    pending = list(anchors)
+    while pending:
+        key = pending.pop()
+        if key in upstream:
+            continue
+        upstream.add(key)
+        pending.extend(v[0] for v in args[key].values() if is_link(v) and v[0] in args)
+    end, port = route["end"]
+    if end in upstream or len(set(anchors)) != 2:
+        raise ValueError("Invalid partition")
+    first = captured is None
+    graph = GraphBuilder()
+    nodes = {k: graph.node(records[k][0], id=k) for k in args if (k in upstream) == first}
+    for key, node in nodes.items():
+        for field, value in args[key].items():
+            if is_link(value):
+                source, index = value
+                if source in nodes:
+                    value = nodes[source].out(index)
+                elif not first and source in upstream:
+                    prefix, values = captured
+                    if source in values:
+                        if index != 0:
+                            raise ValueError("Unexpected text output")
+                        value = values[source]
+                    else:
+                        value = [prefix + source, index]
+                elif source not in prompt:
+                    raise ValueError("Unresolved external input")
+            node.set_input(field, value)
+    if first:
+        child = graph.node("PPCFixedVideoContinuation", id=boundary["child"])
+        child.set_input("timing", nodes[anchors[0]].out(0))
+        child.set_input("context", nodes[anchors[1]].out(0))
+        child.set_input("section", section)
+        child.set_input("selector", selector)
+        output = child.out(0)
+    else:
+        output = nodes[end].out(port)
+    return {"expand": graph.finalize(), "result": (output,)}
+
+
+class PPCFixedVideoContinuation:
+    """Consume only frozen route text outputs in the current dynamic prompt."""
+    CATEGORY = "PPC/Video"
+    RETURN_TYPES = ("VIDEO",)
+    FUNCTION = "resume"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "timing": ("STRING", {"forceInput": True}),
+                "context": ("STRING", {"forceInput": True}),
+                "section": ("STRING", {}),
+                "selector": ("STRING", {}),
+            },
+            "hidden": {"dynprompt": "DYNPROMPT", "unique_id": "UNIQUE_ID"},
+        }
+
+    @classmethod
+    def IS_CHANGED(cls, **kwargs):
+        return float("nan")
+
+    def resume(self, timing, context, section, selector, dynprompt, unique_id):
+        parent = dynprompt.get_parent_node_id(unique_id)
+        prompt = dynprompt.get_original_prompt()
+        if parent not in prompt or prompt[parent]["class_type"] != "PPCFixedVideoRoute":
+            raise ValueError("Requires a fixed parent route")
+        plan = prompt[parent]["inputs"]["plan"]
+        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() != _PARTITION_SHA256:
+            raise ValueError("Unrecognized continuation")
+        spec = json.loads(plan)
+        _check_outer(prompt, parent, plan, spec)
+        boundary = spec["partition"]
+        if section not in ("routes", "ordinary") or selector not in boundary["selectors"]:
+            raise ValueError("Invalid continuation branch")
+        suffix = "." + boundary["child"]
+        if not unique_id.endswith(suffix):
+            raise ValueError("Invalid child")
+        prefix = unique_id[:-len(suffix)] + "."
+        expected = {"section": section, "selector": selector}
+        values = {}
+        for name, value in (("timing", timing), ("context", context)):
+            key = boundary[name]
+            if type(value) is not str or dynprompt.get_parent_node_id(prefix + key) != parent:
+                raise ValueError("Invalid continuation input")
+            expected[name] = [prefix + key, 0]
+            values[key] = value
+        if dynprompt.get_node(unique_id)["inputs"] != expected:
+            raise ValueError("Unexpected continuation wiring")
+        return _expand_part(spec, section, selector, prompt, (prefix, values))
+
+
+NODE_CLASS_MAPPINGS = {
+    "PPCFixedVideoRoute": PPCFixedVideoRoute,
+    "PPCFixedVideoContinuation": PPCFixedVideoContinuation,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCFixedVideoRoute": "PPC Fixed Video Route",
+    "PPCFixedVideoContinuation": "PPC Fixed Video Continuation",
+}

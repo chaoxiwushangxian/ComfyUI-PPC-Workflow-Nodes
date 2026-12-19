@@ -341,7 +341,7 @@ def isolate_planned_silent_scene(plan, source, meta, inventory):
     return isolate_silent_scene(plan, body, available)
 
 
-def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False):
+def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False,separate_speaker_scene=False):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
     def finish(p,scene=0,composed=(),plate=0,labels=None):
@@ -472,5 +472,9 @@ def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False):
     job=choose(source,meta,plan)
     if not job:
         return finish(plan)
+    if separate_speaker_scene is True:
+        from .speaker_scene import keep_separate
+        if keep_separate(source, meta, plan, job):
+            return finish(plan)
     scene,composed,revised=job
     return finish(revised,scene,composed) if {scene,*composed}<=available else finish(plan)

@@ -89,7 +89,8 @@ def late(noun="vase", opening=None):
 class TestScope(unittest.TestCase):
     def test_compatible(self):
         opts = PPCShotReferenceSceneRoute.INPUT_TYPES()["optional"]
-        self.assertEqual(list(opts)[-2:], ["scope_silent_references", "restore_visible_identity"])
+        self.assertEqual(list(opts)[-3:], ["scope_silent_references", "restore_visible_identity", "separate_speaker_scene"])
+        self.assertIs(opts["separate_speaker_scene"][1]["default"], False)
         self.assertIs(opts["scope_silent_references"][1]["default"], False)
         for inputs in [sample(), late()]:
             self.assertIs(apply_scope(*inputs), inputs[-1])

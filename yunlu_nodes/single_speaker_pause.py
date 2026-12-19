@@ -162,7 +162,8 @@ class PPCSingleSpeakerPauseContact:
                 "audio": ("AUDIO",),
                 "face_landmarks": ("FACE_LANDMARKS",),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0}),
-            }
+            },
+            "optional": {"pause_only": ("BOOLEAN", {"default": False})},
         }
 
     FUNCTION = "apply"
@@ -170,7 +171,7 @@ class PPCSingleSpeakerPauseContact:
     RETURN_NAMES = ("images", "modified_frames")
     CATEGORY = "PPC/Video"
 
-    def apply(self, images, audio, face_landmarks, fps):
+    def apply(self, images, audio, face_landmarks, fps, pause_only=False):
         import torch
 
         n, h, w, c = images.shape
@@ -201,6 +202,8 @@ class PPCSingleSpeakerPauseContact:
             np.asarray(f[0]["landmarks_xy"], dtype=np.float32) if f else None
             for f in frames
         ]
+        if pause_only:
+            return _quiet_frames(images, points, levels, fps)
         levels = motion_levels(points, levels, fps)
         links = pairs(points, levels)
         if not links:
@@ -281,7 +284,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 }
 
 
-def patch(image, xy, gain):
+def patch(image, xy, gain, *, gentle=False):
     if gain <= 0:
         return
     h, w = image.shape[:2]
@@ -334,8 +337,8 @@ def patch(image, xy, gain):
         np.clip(1 - (x / (span * 0.72)) ** 2, 0, 1) ** 2
         * np.clip(1 - (y / (span * 0.52)) ** 2, 0, 1) ** 2
     )
-    widen = -x * 0.26 * gain * fade
-    delta += gain * (y - mid) * 0.36 * fade
+    widen = -x * (0.05 if gentle else 0.26) * gain * fade
+    delta += gain * (y - mid) * (0.10 if gentle else 0.36) * fade
     sx = xx + delta * v[0] + widen * u[0]
     sy = yy + delta * v[1] + widen * u[1]
     sx = np.clip(sx, 0, w - 1.01)
@@ -466,3 +469,97 @@ def stabilize(k, points, frames, entry):
         aligned = bilinear(frames[t], uv @ b * s + c)
         blended += aligned * v
     return reg, np.clip(base + alpha * (blended - base), 0, 255)
+
+
+def pause_plan(points, levels):
+    # Restrict both reads and writes to a contiguous quiet interval.
+    pp = [pose(p) for p in points]
+    out = {}
+    for k in range(2, len(pp)-2):
+        window = slice(k-2,k+3)
+        if not np.all(levels[window] > 0):
+            continue
+        local = pp[window]
+        if not all(local):
+            continue
+        origin, _, size, z, _ = pp[k]
+        if any(np.linalg.norm(a-origin) > .35*size or abs(s/size-1) > .15 or
+               np.linalg.norm(b[:2]-z[:2]) > .18 for a,_,s,b,_ in local):
+            continue
+        gaps = np.maximum(0, [p[-1] for p in local])
+        # A transient reverses within the pause. Leave smooth openings and
+        # anticipatory motion alone, including the first and last two frames.
+        dl = gaps[2] - gaps[:2].mean()
+        dr = gaps[2] - gaps[3:].mean()
+        if dl*dr <= 0:
+            continue
+        excursion = min(abs(dl),abs(dr))
+        if excursion <= .045:
+            continue
+        weight = min(.76,(excursion-.045)*9)
+        coeff = np.array([.15,.35,0,.35,.15])*weight
+        coeff[2] = 1-weight
+        out[k] = coeff,gaps
+    return out
+
+def early_open(points, levels, fps):
+    # Only intervene when the mouth opens early and stays wide during a long break.
+    gains = {}
+    edges = np.diff(np.r_[0,(levels>0).astype(int),0])
+    for i,j in zip(np.where(edges==1)[0],np.where(edges==-1)[0]):
+        if j-i < max(9, round(.47*fps)):
+            continue
+        seq = [pose(p) for p in points[i:j]]
+        if not all(seq):continue
+        if any(np.linalg.norm(a[0]-b[0])>.30*a[2] or abs(b[2]/a[2]-1)>.12 or
+               np.linalg.norm(b[3][:2]-a[3][:2])>.11 for a,b in zip(seq,seq[1:])):
+            continue
+        gaps=np.array([z[-1] for z in seq])
+        if min(gaps)<.018 or np.median(gaps[len(gaps)//2:-1])<.195:continue
+        if max(np.diff(gaps))<.035:continue
+        if np.max(gaps)-min(gaps[:len(gaps)//2])<.085:continue
+        for k in range(i+1,j-1):
+            u=(k-i)/(j-i-1)
+            gains[k]=.74*np.sin(np.pi*u)**2
+    return gains
+
+
+
+def _quiet_frames(images, points, levels, fps):
+    import torch
+
+    n, h, w, _ = images.shape
+    # Reject scene changes even when both subjects occupy a similar position.
+    thumb = (
+        images[:, :: max(1, h // 24), :: max(1, w // 24), :]
+        .detach()
+        .float()
+        .cpu()
+        .numpy()
+    )
+    if (
+        np.max(np.mean(np.abs(np.diff(thumb, axis=0)), axis=(1, 2, 3)), initial=0)
+        > 0.30
+    ):
+        return images, 0
+
+    adjustments = pause_plan(points, levels)
+    gains = early_open(points, levels, fps)
+    if not adjustments and not gains:
+        return images, 0
+    result = images.clone()
+    changed = 0
+    for k, entry in adjustments.items():
+        frames = {t:images[t].detach().float().cpu().numpy()*255 for t in range(k-2,k+3)}
+        correction = stabilize(k,points,frames,entry)
+        if correction is not None:
+            reg,tile = correction
+            result[k][reg] = torch.as_tensor(tile/255, device=images.device, dtype=images.dtype)
+            changed += 1
+    for k,gain in gains.items():
+        tile=patch(result[k].detach().float().cpu().numpy(),points[k],gain,gentle=True)
+        if tile is not None:
+            reg,region=tile
+            result[k][reg]=torch.as_tensor(region,device=images.device,dtype=images.dtype)
+            if k not in adjustments:changed+=1
+    return (result if changed else images), changed

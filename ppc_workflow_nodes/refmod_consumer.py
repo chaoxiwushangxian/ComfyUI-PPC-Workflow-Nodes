@@ -1134,7 +1134,7 @@ def _vip_visual_role(seg, authored, prod, media):
 
 
 
-def _vip_mw_main(visual=False, reuse_decode=False):
+def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
     cache = {}
     import builtins, json, re, traceback
     g = globals()
@@ -1278,6 +1278,11 @@ def _vip_mw_main(visual=False, reuse_decode=False):
         primary = scenes[i % n_scene] if n_scene else None
         secondary = scenes[(i + 1) % n_scene] if n_scene >= 2 else None
         slot_imgs = [v for _, v in imgs]
+        if (isolate_scene and use and not prod and not wardrobe and not vids
+                and not seg.get("raw_passthrough") and not incoming[i]
+                and _explicit_separate_scene(authored, prompt, slot_imgs, primary, secondary,
+                                             i + 1, count, single_take)):
+            secondary = None
         second_label = None
         if secondary is not None and len(slot_imgs) < 8:
             slot_imgs.append(secondary)
@@ -1349,10 +1354,12 @@ def _vip_mw_main(visual=False, reuse_decode=False):
     return {"positive": positives, "report": _mw_report}
 
 
-def _vip_mw_safe(visual=False, reuse_decode=False):
+def _vip_mw_safe(visual=False, reuse_decode=False, isolate_scene=False):
     import builtins, json, traceback
     g = globals()
     try:
+        if isolate_scene:
+            return _vip_mw_main(isolate_scene=True)
         return _vip_mw_main(visual, reuse_decode) if visual else _vip_mw_main()
     except BaseException as e:
         _vip_record_private_reference_failure(e, "多窗人物、商品及参考素材处理阶段")
@@ -1524,3 +1531,66 @@ def _run_cached_visual():
 class PPCRefModVisualReuseV2(PPCRefModVisualWindowV2):
     DESCRIPTION = "Visual-only direction plus bounded, invocation-local reuse of matching decoded references."
     _reuse_decode = True
+
+
+def _explicit_separate_scene(authored, prompt, slot_imgs, primary, secondary, shot, count, same_take):
+    '''Suppress only a duplicated next scene with unambiguous per-shot bindings.'''
+    import re
+    import torch
+
+    if same_take or count < 2 or primary is None or secondary is None or not isinstance(authored, str):
+        return False
+    if re.search(r'(?i)another angle|same room|same location|continuous shot|same space|'
+                 r'同一房间|另一角度|连续长镜头|<Video |<Motion ', authored):
+        return False
+    rows = re.findall(r'(?im)^Setting:[^\n]*', prompt)
+    if len(rows) != 1:
+        return False
+    labels = re.findall(r'<Picture (\d+)>', rows[0])
+    if len(labels) != 1 or len(labels[0]) != 1:
+        return False
+    idx = int(labels[0])
+    if not 1 <= idx <= len(slot_imgs):
+        return False
+
+    def equal(x, y):
+        return (type(x) is torch.Tensor and type(y) is torch.Tensor and x.shape == y.shape
+                and x.dtype == y.dtype and x.device == y.device and torch.equal(x, y))
+
+    if not equal(slot_imgs[idx - 1], primary) or equal(primary, secondary):
+        return False
+    links = [j for j, image in enumerate(slot_imgs, 1) if equal(image, secondary)]
+    if len(links) != 1 or re.search(rf'(?i)<Picture\s+0*{links[0]}\s*>', prompt):
+        return False
+    specs = re.findall(r'(?im)^<Picture ([1-9])>: scene reference for '
+                       r'\[Shot (\d{1,2}(?:,\s*(?:Shot )?\d{1,2})*)\]', authored)
+    bindings = {}
+    for picture, shots in specs:
+        for number in map(int, re.findall(r'\d+', shots)):
+            if number in bindings or not 1 <= number <= count:
+                return False
+            bindings[number] = int(picture)
+    return (len(bindings) == count and bindings.get(shot) == idx
+            and bindings.get(shot % count + 1) == links[0])
+
+
+def _person_reuse_call():
+    return _vip_mw_safe(isolate_scene=True)
+
+
+class PPCRefModPersonReuseV1(PPCRefModMultiWindow):
+    """Reuse exact person decodes per invocation. Respect explicit distinct settings."""
+    DESCRIPTION = "Person-only decode reuse and explicit separate scene protection v1."
+
+    def run(self, **inputs):
+        import json
+        count = inputs.get("window_count")
+        if not (inputs.get("use_character") is True and inputs.get("use_product") is False
+                and type(count) is int and 2 <= count <= 10 and inputs.get("vae") is not None):
+            return super().run(**inputs)
+        inputs["vae"] = _WindowVAE(inputs["vae"])
+        result = invoke(_person_reuse_call, _prepare_call(inputs))
+        edges = json.loads(result["report"]).get("continuity")
+        if not edges:
+            edges = [{"guide": False, "carry": False} for _ in range(count)]
+        return result, json.dumps({"windows": edges}, separators=(",", ":"))

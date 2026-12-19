@@ -1,0 +1,91 @@
+"""Keep explicitly assigned identity references after shot timing is fixed."""
+import json
+import re
+
+from .shot_group_metadata import has_grouped_shots
+
+
+_SUBJECT = re.compile(r"^<Subject (\d+)>[, ]+the (?:sole|only) on-screen (?:woman|man|person)\b", re.I | re.M)
+_SHEET = re.compile(
+    r"^<Picture ([1-9])> is one (?:woman|man|person)['’]s multi-angle reference sheet, "
+    r"used for (?:her|his|their) identity only(?: and never split into several people)?\.[ \t]*$",
+    re.I | re.M,
+)
+_EXCLUDE = re.compile(
+    r"\b(?:back[- ]view|from behind|rear view|behind (?:her|him|them)|only (?:his|her|their) back|"
+    r"away from the camera|face (?:hidden|obscured|covered|concealed|not visible|out of)|"
+    r"(?:no|hidden|covered|obscured|cropped) face|unseen|out of view|only hands|hands? only|"
+    r"without showing|body double|turns? away|(?:second|another|different) (?:woman|man|person)|"
+    r"no (?:woman|man|person|people|visible person)|mirror|silhouette|off[- ](?:screen|camera)|"
+    r"voice[- ]?over|out of frame|change clothes|new outfit|replace\w* (?:her|his) face|"
+    r"avoid (?:using )?(?:the )?(?:face|portrait|reference)|do not (?:show|use)|"
+    r"never (?:show|use)|instead of|masked|face mask|turned away|not in frame)\b"
+    r"|不露脸|背影|画外音|无人|不出镜|只拍手|换人|遮脸|换装", re.I
+)
+
+
+def restore(source, metadata, inventory, result):
+    if not all(isinstance(s, str) for s in (source, metadata, inventory, result)):
+        return result
+    try:
+        return _restore(source, json.loads(metadata), inventory, json.loads(result), result)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return result
+
+
+def _restore(source, meta, inventory, route, result):
+    head, sep, _ = source.partition("\nsummary:")
+    subjects = _SUBJECT.findall(head)
+    refs = _SHEET.findall(head)
+    if not sep or len(subjects) != 1 or len(refs) != 1 or source.count("subject_definitions:") != 1:
+        return result
+    subject, ref = subjects[0], int(refs[0])
+    if (set(re.findall(r"<Subject (\d+)>", source)) != {subject}
+            or meta.get("identity_subjects") != [subject] or meta.get("declared_subjects") != [subject]
+            or meta.get("subject_roles") != {subject: "person"}):
+        return result
+    if has_grouped_shots(meta) or meta.get("last_frame_enabled"):
+        return result
+    if any(meta.get(k) for k in ("raw_passthrough", "continuation", "guide_enabled", "carry_image",
+                                  "boundary_image_inherit", "crop_source", "first_frame_enabled")):
+        return result
+    if any(v for k, v in route.items() if k.startswith(("crop_", "compose_scene_", "authored_insert", "scene_condition"))):
+        return result
+    available = [flag.strip().lower() for flag in inventory.split(",")]
+    if len(available) != 9 or set(available) - {"true", "false"} or available[ref - 1] != "false":
+        return result
+    if (head.count(f"<Picture {ref}>") != 1 or meta["original_slots"].count(ref) != 1
+            or meta["slot_indices"].count(ref) != 1):
+        return result
+    prompt = route["prompt"]
+    if (prompt.count("[Shot ") != 1 or prompt.count("\nsummary:") != 1
+            or prompt.count("detailed_description:") != 1 or "<Video " in prompt):
+        return result
+    body = prompt.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
+    body = re.sub(r"<d>[^<>]*</d>", "", body)
+    if _EXCLUDE.search(body) or set(re.findall(r"<Subject (\d+)>", prompt)) - {subject}:
+        return result
+    if "<d>" in body or "</d>" in body:
+        return result
+    tag = f"<Subject {subject}>"
+    if tag not in body and not (meta.get("visual_only") is True and
+                                re.search(r"\b(?:She|He) (?:walks|stands|looks|smiles|faces|sits)\b", body)):
+        return result
+    if not re.search(r"\b(?:frontal|side-front|face toward the camera|her face|his face)\b", body, re.I):
+        return result
+    slots = [route[f"route_slot_{i}"] for i in range(1, 10)]
+    if any(type(n) is not int or not 0 <= n <= 9 for n in slots):
+        return result
+    active = [n for n in slots if n]
+    if (not active or len(active) >= 9 or ref in active or len(set(active)) != len(active)
+            or slots != active + [0] * (9 - len(active))
+            or any(available[n - 1] != "false" for n in active)):
+        return result
+    if any(not 1 <= int(n) <= len(active) for n in re.findall(r"<Picture (\d+)>", prompt)):
+        return result
+    index = len(active) + 1
+    route[f"route_slot_{index}"] = ref
+    cue = (f"\n<Picture {index}> supplies only the identity of {tag}. "
+           "Keep the specified clothing and scene. Show one person, never a reference sheet.")
+    route["prompt"] = prompt.replace("\nsummary:", cue + "\nsummary:", 1)
+    return json.dumps(route, ensure_ascii=False)

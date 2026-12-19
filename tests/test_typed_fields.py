@@ -2,7 +2,7 @@ import json
 import unittest
 
 from yunlu_nodes.typed_fields import (PPCTypedFields, PPCWindowFrameFields,
-                                      PPCWindowContextFields, PPCWindowDeliveryFields, PPCWindowAudioFields)
+                                      PPCWindowContextFields, PPCWindowDeliveryFields, PPCWindowAudioFields, PPCWindowSelectionFields)
 
 
 class TypedFieldsTest(unittest.TestCase):
@@ -83,6 +83,8 @@ class WindowFrameFieldsTest(unittest.TestCase):
 
 class WindowScalarTest(unittest.TestCase):
     examples = (
+        (PPCWindowSelectionFields, {"carry_image": True, "first_frame_enabled": False, "model_frames": 81,
+                                    "keep_count": 74, "keep_start": 7}),
         (PPCWindowContextFields, {"enabled": False, "crop_enabled": True, "context_seconds": 0, "donor_start": 0.5}),
         (PPCWindowDeliveryFields, {"delivered_frames": 73, "crop_start_frames": 3, "delivered_seconds": 73 / 24,
                                    "crop_start_seconds": 3 / 24}),
@@ -111,3 +113,8 @@ class WindowScalarTest(unittest.TestCase):
             for raw in ("null", "[]", "{"):
                 with self.assertRaises(ValueError):
                     cls().read(raw)
+
+    def test_selection_does_not_reinterpret_speech_metadata(self):
+        row = dict(carry_image=False, first_frame_enabled=True, model_frames=49, keep_count=48, keep_start=1)
+        for extra in ({}, {"final_spoken_segment": True}, {"final_spoken_segment": False}):
+            self.assertEqual(PPCWindowSelectionFields().read(json.dumps({**row, **extra})), (False, True, 49, 48, 1))

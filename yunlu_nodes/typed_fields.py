@@ -99,7 +99,14 @@ class PPCWindowAudioFields(_WindowFields):
     RETURN_TYPES = ("INT", "INT", "FLOAT", "FLOAT")
 
 
+
+class PPCWindowSelectionFields(_WindowFields):
+    RETURN_NAMES = ("carry_image", "first_frame_enabled", "model_frames", "keep_count", "keep_start")
+    RETURN_TYPES = ("BOOLEAN", "BOOLEAN", "INT", "INT", "INT")
+
+
 NODE_CLASS_MAPPINGS = {
+    "PPCWindowSelectionFields": PPCWindowSelectionFields,
     "PPCWindowAudioFields": PPCWindowAudioFields,
     "PPCWindowDeliveryFields": PPCWindowDeliveryFields,
     "PPCWindowContextFields": PPCWindowContextFields,
@@ -107,6 +114,7 @@ NODE_CLASS_MAPPINGS = {
     "PPCWindowFrameFields": PPCWindowFrameFields,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCWindowSelectionFields": "PPC Window Selection Fields",
     "PPCWindowAudioFields": "PPC Window Audio Fields",
     "PPCWindowDeliveryFields": "PPC Window Delivery Fields",
     "PPCWindowContextFields": "PPC Window Context Fields",

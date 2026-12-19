@@ -55,7 +55,7 @@ def _path(d, lo, hi, radius=1):
     return np.array(line[::-1]) + lo
 
 
-def _find(frames, original):
+def _find(frames, original, separate_motion=False):
     import cv2
     import numpy as np
     gray = [cv2.cvtColor(x, cv2.COLOR_RGB2GRAY) for x in frames]
@@ -84,6 +84,7 @@ def _find(frames, original):
     storage.release()
     if detector.empty():
         return None
+    centers = []
     bottom = 0
     for index, frame in enumerate(gray):
         faces = detector.detectMultiScale(frame, 1.1, 5, minSize=(28, 28))
@@ -98,6 +99,7 @@ def _find(frames, original):
                 return None
             scale = 1.5
         x, y0, w, h = faces[0]
+        centers.append((int((y0 + h / 2) / scale), int((x + w / 2) / scale)))
         bottom = max(bottom, int(np.ceil((y0 + h) / scale)))
     if bottom > 153:
         return None
@@ -120,7 +122,45 @@ def _find(frames, original):
             candidates.append((residual, np.mean(v), s))
     if candidates:
         return min(candidates, key=lambda c: c[:2])[2]
-    return _fine_path(d, lo, region, original.shape[2])
+    width = original.shape[2]
+    line = _fine_path(d, lo, region, width)
+    if line is not None or separate_motion is not True:
+        return line
+    return _separate_path(d, lo, region, width, centers)
+
+
+def _separate_path(d, lo, region, width, centers):
+    """Keep head-connected motion above the blend on a locked shot."""
+    import cv2
+    import numpy as np
+    if not 540 <= width <= 1440 or lo + 12 >= 205 or not centers:
+        return None
+    motion = cv2.blur((d > 64).astype("float32"), (9, 9)) > .18
+    _, labels = cv2.connectedComponents(motion.astype("uint8"))
+    face = int(labels[centers[0]])
+    if not face or any(labels[center] != face for center in centers):
+        return None
+    upper = labels == face
+    if upper[192:].any() or not (upper & region).any():
+        return None
+    lower = region & ~upper
+    if lower[208:].sum() < 200 or lower.sum() < .8 * region.sum():
+        return None
+    high = cv2.resize(d.astype("float32"), (width, 320), interpolation=cv2.INTER_LINEAR)
+    blocked = cv2.dilate(upper.astype("uint8"), np.ones((5, 3), np.uint8))
+    cost = high.copy()
+    cost[cv2.resize(blocked, (width, 320), interpolation=cv2.INTER_NEAREST) > 0] = 255
+    s = _path(cost, lo, 205, radius=3)
+    v = high[s, np.arange(width)]
+    if np.quantile(v, .95) > 40 or v.max() > 85:
+        return None
+    line = cv2.resize(s.astype("float32")[None, :], (180, 1), interpolation=cv2.INTER_AREA)
+    y = np.arange(320)[:, None]
+    if np.any(upper & (y > line - 5)) or np.any(lower[208:] & (y[208:] < line + 3)):
+        return None
+    if np.sum(lower & (y >= line + 3)) <= .96 * lower.sum():
+        return None
+    return s
 
 
 def _fine_path(d, lo, region, width):
@@ -155,9 +195,10 @@ class PPCStationaryForeground:
     def INPUT_TYPES(cls):
         return {"required": {"images": ("IMAGE",), "segment_json": ("STRING", {"forceInput": True}),
                              "stationary_authorized": ("BOOLEAN", {"default": False}),
-                             "enabled": ("BOOLEAN", {"default": False})}}
+                             "enabled": ("BOOLEAN", {"default": False})},
+                "optional": {"separate_motion": ("BOOLEAN", {"default": False})}}
 
-    def apply(self, images, segment_json, stationary_authorized=False, enabled=False):
+    def apply(self, images, segment_json, stationary_authorized=False, enabled=False, separate_motion=False):
         if enabled is not True or stationary_authorized is not True:
             return images, False
         try:
@@ -181,7 +222,7 @@ class PPCStationaryForeground:
                 if not np.isfinite(small).all() or small.min() < -.001 or small.max() > 1.001:
                     return images, False
                 frames.append(np.rint(small * 255).clip(0, 255).astype(np.uint8))
-            s = _find(np.stack(frames), images)
+            s = _find(np.stack(frames), images, separate_motion)
             if s is None:
                 return images, False
             line = cv2.resize(s.astype(np.float32)[None, :], (w, 1)) * h / 320

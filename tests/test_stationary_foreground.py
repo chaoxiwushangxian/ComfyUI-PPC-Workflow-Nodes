@@ -95,3 +95,28 @@ class TestStationaryForeground(unittest.TestCase):
         self.assertIsNone(mod._fine_path(d, 160, ~region, 672))
         d[160:225, 75:80] = 200
         self.assertIsNone(mod._fine_path(d, 160, region, 672))
+
+    @unittest.skipIf(cv2 is None, 'optional OpenCV missing')
+    def test_separate_motion_requires_isolated_upper_track(self):
+        option = self.node.INPUT_TYPES()['optional']['separate_motion']
+        self.assertIs(option[1]['default'], False)
+        d = np.zeros((320, 180), dtype=np.int16)
+        d[60:176, 62:115] = 140
+        d[222:262, 53:126] = 180
+        region = cv2.blur((d > 64).astype('float32'), (9, 9)) > .18
+        region[:167] = False
+        centers = [(100, 85), (115, 90)]
+        path = mod._separate_path(d, 153, region, 672, centers)
+        self.assertEqual(path.shape, (672,))
+        self.assertGreater(path.min(), 180)
+        self.assertLess(path.max(), 205)
+        for bad in ([], [(42, 30)], centers + [(240, 75)]):
+            self.assertIsNone(mod._separate_path(d, 153, region, 672, bad))
+        self.assertIsNone(mod._separate_path(d, 153, region, 320, centers))
+        self.assertIsNone(mod._separate_path(d, 153, region & False, 672, centers))
+        joined = d.copy()
+        joined[170:235, 78:98] = 180
+        self.assertIsNone(mod._separate_path(joined, 153, region, 672, centers))
+        blocked = d.copy()
+        blocked[151:210, 5:15] = 180
+        self.assertIsNone(mod._separate_path(blocked, 153, region, 672, centers))

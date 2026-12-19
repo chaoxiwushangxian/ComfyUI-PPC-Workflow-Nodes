@@ -11,6 +11,7 @@ import ppc_workflow_nodes
 
 from .yunlu_nodes import (
     h3_pause_guard,
+    single_speaker_pause,
     h3_timed_shot_headers,
     native_speaker_windows,
     structured_drama,
@@ -99,6 +100,7 @@ for group in (
     same_take_plan,
     submitted_take_plan,
     h3_pause_guard,
+    single_speaker_pause,
     h3_timed_shot_headers,
     native_speaker_windows,
     structured_drama,

@@ -40,7 +40,36 @@ def _declared_setting(source, visual, scene):
                 and not re.search(r"\b(?:not|never|ignore|exclude|without|avoid)\b[^.\n]*<Picture 2>", shot, re.I))
 
 
-def keep_separate(source, meta, plan, job):
+def _solo_location(visual, slots, bindings):
+    if not _solo_shot(visual):
+        return False
+    if not slots[2]:
+        return True
+    extra = slots[2]
+    matches = [b for b in bindings if b.get("original_slot") == extra or b.get("local_picture") == 3]
+    if len(matches) != 1:
+        return False
+    b = matches[0]
+    if (type(b.get("original_slot")) is not int or b["original_slot"] != extra
+            or type(b.get("local_picture")) is not int or b["local_picture"] != 3
+            or b.get("subject_ids") != [] or b.get("role") != "declared_reference"
+            or b.get("roles") != ["declared_reference"]):
+        return False
+    shot = visual.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
+    return bool(re.search(
+        r"\b(?:people|figures|persons) (?:inside|in) <Picture (2|3)> and <Picture (?!\1>)[23]> "
+        r"are replaced by (?:her|him|the speaker)\b", shot, re.I))
+
+
+def _solo_shot(visual):
+    if visual.count("[Shot ") != 1:
+        return False
+    shot = visual.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
+    return bool(re.search(r"\b(?:is|remains) the only person in (?:the )?frame\b", shot, re.I)
+                and not re.search(r"\b(?:product|package|logo|poster|mirror|reflection|back view|hands only|not true|additional speaker)\b", shot, re.I))
+
+
+def keep_separate(source, meta, plan, job, *, location=False):
     if not isinstance(source, str) or not isinstance(meta, dict) or not isinstance(plan, dict):
         return False
     if not isinstance(job, (tuple, list)) or len(job) != 3:
@@ -52,7 +81,12 @@ def keep_separate(source, meta, plan, job):
     if scene == actor or not all(type(v) is int and 1 <= v <= 9 for v in (actor, scene)):
         return False
     slots = [plan.get(f"route_slot_{i}") for i in range(1, 10)]
-    if any(type(v) is not int for v in slots) or slots != [actor, scene] + [0] * 7:
+    if any(type(v) is not int for v in slots):
+        return False
+    if location and slots[2]:
+        if not 1 <= slots[2] <= 9 or slots[2] in (actor, scene) or slots != [actor, scene, slots[2]] + [0] * 6:
+            return False
+    elif slots != [actor, scene] + [0] * 7:
         return False
     if plan.get("crop_used") or any(plan.get(f"crop_{i}") for i in range(1, 10)):
         return False
@@ -87,6 +121,11 @@ def keep_separate(source, meta, plan, job):
         return False
     visual = re.sub(r"<d>.*?</d>", "", text, flags=re.S)
     visual = visual.replace("Do not add subtitles, captions, dialogue text, or graphic text overlays.", "")
+    if location:
+        return (not CONFLICT.search(source) and not CONFLICT.search(visual)
+                and set(re.findall(r"<Picture\s+(\d+)>", visual, re.I)) == ({"1", "2", "3"} if slots[2] else {"1", "2"})
+                and _declared_setting(source, visual, scene)
+                and _solo_location(visual, slots, bindings))
     return (not CONFLICT.search(source) and not CONFLICT.search(visual)
             and set(re.findall(r"<Picture\s+(\d+)>", visual, re.I)) == {"1", "2"}
             and ("Render this shot in the setting shown in <Picture 2>." in visual

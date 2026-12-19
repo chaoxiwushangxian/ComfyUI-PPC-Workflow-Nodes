@@ -86,3 +86,60 @@ class SpeakerScene(unittest.TestCase):
         plan = dict(self.plan, prompt=text, route_slot_2=7)
         self.assertTrue(keep_separate(head.replace("2", "7"), self.meta, plan, (7, [1], {})))
         self.assertFalse(keep_separate(head, self.meta, plan, (7, [1], {})))
+
+    def location_example(self):
+        head = ("subject_definitions:\n<Picture 1> is the speaker identity.\n"
+                "<Picture 2> is the gallery background anchor: tall windows.\n")
+        shot = ("[Shot 1]\n<Subject 1> from <Picture 1> is the only person in frame. "
+                "Use the windows from <Picture 2>. ")
+        if self.plan["route_slot_3"]:
+            head += "<Picture 3> supplies the wall color.\n"
+            shot += "The people in <Picture 2> and <Picture 3> are replaced by him. "
+        self.source = head + "summary:\nA presentation.\ndetailed_description:\n" + shot + "<d>Welcome</d>"
+        self.plan["prompt"] = self.source
+
+    def test_single_location(self):
+        self.location_example()
+        self.assertTrue(self.run_route()["compose_scene_1"])
+        route = self.run_route(separate_speaker_scene=True)
+        self.assertFalse(route["compose_scene_1"])
+        self.assertEqual(route["route_slot_2"], 2)
+        self.assertEqual(route["prompt"], self.run_without_contract()["prompt"])
+
+    def test_location_replacement(self):
+        self.plan["route_slot_3"] = 3
+        self.meta["bindings"].append(dict(original_slot=3, local_picture=3, subject_ids=[],
+                                         role="declared_reference", roles=["declared_reference"]))
+        self.location_example()
+
+        def ok(prompt, meta=None):
+            return keep_separate(self.source, meta or self.meta, dict(self.plan, prompt=prompt),
+                                 (2, [1], None), location=True)
+        self.assertTrue(ok(self.source))
+        for a, b in (("only person", "only speaker"), ("only person", "first person"),
+                     ("replaced", "joined"), ("are replaced", "are not replaced"),
+                     ("<Picture 3> are", "<Picture 2> are"), ("windows", "product"),
+                     ("The people", "Picture-in-picture. The people")):
+            self.assertFalse(ok(self.source.replace(a, b)), b)
+        for fields in (dict(role="product_reference"), dict(local_picture=4),
+                       dict(subject_ids=["2"]), dict(roles=["person_identity"])):
+            updated = self.meta["bindings"][:2] + [dict(self.meta["bindings"][2], **fields)]
+            self.assertFalse(ok(self.source, dict(self.meta, bindings=updated)))
+        self.assertFalse(ok(self.source, dict(self.meta, visual_only=True)))
+        self.assertFalse(ok(self.source, dict(self.meta, first_frame_enabled=True)))
+        self.assertFalse(ok(self.source, dict(self.meta, identity_subjects=["1", "2"])))
+
+    def test_three_slot_contract(self):
+        from yunlu_nodes.shot_scene_conditions import contract
+        self.plan["route_slot_3"] = 3
+        self.meta["bindings"].append(dict(original_slot=3, local_picture=3, subject_ids=[],
+                                         role="declared_reference", roles=["declared_reference"]))
+        self.location_example()
+        args = (json.dumps(self.plan), self.source, json.dumps(self.meta), ",".join(["false"]*3 + ["true"]*6))
+        before = json.loads(contract(*args))
+        self.assertTrue(before["compose_scene_1"])
+        after = json.loads(contract(*args, separate_speaker_scene=True))
+        self.assertFalse(after["compose_scene_1"])
+        self.assertEqual([after[f"route_slot_{i}"] for i in range(1, 4)], [1, 2, 3])
+        self.assertEqual(after["prompt"], self.source)
+        self.assertEqual(after["route_audio_slot_1"], 1)

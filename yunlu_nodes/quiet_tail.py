@@ -303,7 +303,26 @@ def _parse(tokens, duration):
     return result
 
 
-def _clean(x, spec, low, high):
+def _after_action(y, left, right, boundary):
+    """Trim only leading detector padding, leaving the protected action intact."""
+    if boundary - left > 0.12 or right - boundary < 0.6:
+        return None
+    first = round(boundary * rate)
+    chunk = rate // 50
+    probe = y[first : first + 20 * chunk]
+    if len(probe) != 20 * chunk:
+        return None
+    energy = np.mean(probe.reshape(20, chunk, -1) ** 2, axis=(1, 2))
+    # Require 100 ms of sustained energy after at least 120 ms of separation.
+    floor = max(0.04 ** 2, 16 * float(np.median(energy[:6])))
+    peaks = np.flatnonzero(np.convolve(energy > floor, np.ones(5), "valid") == 5)
+    if not len(peaks) or peaks[0] < 6:
+        return None
+    onset = boundary + int(peaks[0]) * 0.02
+    return onset - 0.12
+
+
+def _clean(x, spec, low, high, protect_actions_separately=False):
     rows, ends, j, actions = spec
     a = round(rate * ends[j] / 24)
     y = x[a:]
@@ -325,12 +344,23 @@ def _clean(x, spec, low, high):
         overlap = sum(max(0, min(b, r) - max(u, l)) for u, b in votes[1])
         if overlap < 0.65 * (r - l):
             continue
-        if actions and l < edges[1] and l < max(1.7, 0.52 * edges[1]):
-            return
+        edit_start = l - 0.17
+        boundary = max(1.7, 0.52 * edges[1])
+        if actions and l < edges[1] and l < boundary:
+            if protect_actions_separately is not True:
+                return
+            edit_start = _after_action(y, l, r, boundary)
+            if edit_start is None:
+                continue
+            # Both detectors must support the remaining interval independently.
+            onset = edit_start + 0.12
+            support = sum(max(0, min(b, r) - max(u, onset)) for u, b in votes[1])
+            if r - onset < 0.28 or support < 0.65 * (r - onset):
+                continue
         if strong and l - strong[-1][1] < 0.42:
             strong[-1][1] = r
         else:
-            strong.append([l, r])
+            strong.append([edit_start, r])
     if not strong:
         return
     donor = findbed(y, edges, votes, rows[j:])
@@ -353,7 +383,7 @@ def _clean(x, spec, low, high):
     fade = int(0.08 * rate)
     ramp = np.linspace(0, np.pi / 2, fade)[:, None]
     for l, r in strong:
-        u = round((l - 0.17) * rate)
+        u = round(l * rate)
         b = min(len(y), round((r + 0.20) * rate))
         if b > len(y) - 0.1 * rate:
             b = len(y)
@@ -411,7 +441,8 @@ class PPCQuietTail:
                     k: ("STRING", {"forceInput": True, "lazy": True})
                     for k in ("low", "high")
                 },
-            }
+            },
+            "optional": {"protect_actions_separately": ("BOOLEAN", {"default": False})},
         }
 
     @staticmethod
@@ -461,6 +492,7 @@ class PPCQuietTail:
         high=None,
         mixed=True,
         previously_selected=True,
+        protect_actions_separately=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if not spec:
@@ -483,13 +515,14 @@ class PPCQuietTail:
         high=None,
         mixed=True,
         previously_selected=True,
+        protect_actions_separately=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if spec:
             x = audio["waveform"][0].detach().resolve_neg().T.numpy()
             if not np.isfinite(x).all():
                 return audio, False
-            result = _clean(x, spec, low, high)
+            result = _clean(x, spec, low, high, protect_actions_separately)
             if result is not None:
                 return {
                     **audio,

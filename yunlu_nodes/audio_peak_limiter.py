@@ -15,9 +15,11 @@ class PPCAudioPeakLimiter:
         return {"required": {
             "audio": ("AUDIO",),
             "ceiling": ("FLOAT", {"default": 0.84, "min": 0.1, "max": 1.0, "step": 0.01}),
+        }, "optional": {
+            "suppress_isolated_bursts": ("BOOLEAN", {"default": False}),
         }}
 
-    def limit(self, audio, ceiling=0.84):
+    def limit(self, audio, ceiling=0.84, suppress_isolated_bursts=False):
         import numpy as np
         import torch
 
@@ -30,6 +32,20 @@ class PPCAudioPeakLimiter:
             raise ValueError("Expected floating mono/stereo audio at 8 to 192 kHz")
         if not torch.isfinite(wave).all():
             raise ValueError("Non-finite input audio")
+        if suppress_isolated_bursts and wave.numel():
+            clean = None
+            for idx, sample in enumerate(wave):
+                data = sample.detach().float().cpu().numpy()
+                for start, stop, hop in _isolated_bursts(data, sr):
+                    if clean is None:
+                        clean = wave.clone()
+                    fade = torch.linspace(1., 0., hop, device=wave.device, dtype=wave.dtype)
+                    clean[idx, :, start-hop:start] *= fade
+                    clean[idx, :, start:stop] = 0
+                    clean[idx, :, stop:stop+hop] *= fade.flip(0)
+            if clean is not None:
+                wave = clean
+                audio = {**audio, "waveform": wave}
         if not wave.numel() or wave.abs().max() <= ceiling:
             return (audio,)
         result = wave.clone()
@@ -53,6 +69,43 @@ class PPCAudioPeakLimiter:
             limited = out.reshape(padded.shape)[:len(data)]
             result[idx] = torch.from_numpy(limited.T.copy()).clamp(-ceiling, ceiling)
         return ({**audio, "waveform": result},)
+
+
+def _isolated_bursts(data, sr):
+    """Conservative speech-only cleanup at quiet joins. Never shorten audio."""
+    import numpy as np
+
+    hop = round(sr * 0.005)
+    n = data.shape[-1] // hop
+    if n < 61 or sr < 16000:
+        return
+    energy = np.max(np.abs(data[:, :n * hop]), axis=0).reshape(n, hop)
+    rms = np.sqrt(np.mean(energy.astype(np.float64) ** 2, axis=1))
+
+    def ranges(mask):
+        return np.flatnonzero(np.diff(np.r_[0, mask.astype(int), 0])).reshape(-1, 2)
+
+    active = rms > 10 ** (-42 / 20)
+    # Bridge gaps up to 20 ms to avoid targeting components of a syllable.
+    for i, j in ranges(~active):
+        if j - i <= 4:
+            active[i:j] = True
+    for i, j in ranges(active):
+        if i < 21 or j + 36 > n or j - i > 9:
+            continue
+        if rms[i-21:i].max() >= 0.01 or rms[j:j+36].max() >= 0.01:
+            continue
+        # Require near-digital silence after the event on every channel.
+        if energy[j+4:j+36].max() > 0.0005:
+            continue
+        segment = data[:, i*hop:j*hop]
+        if np.abs(segment).max() < 0.035:
+            continue
+        spectrum = np.abs(np.fft.rfft(segment * np.hanning(segment.shape[1]))) ** 2
+        freq = np.fft.rfftfreq(segment.shape[1], 1 / sr)
+        if np.any(spectrum[:, freq <= 2700].sum(axis=1) > 0.35 * spectrum.sum(axis=1)):
+            continue
+        yield (i-1)*hop, (j+1)*hop, hop
 
 
 NODE_CLASS_MAPPINGS = {"PPCAudioPeakLimiter": PPCAudioPeakLimiter}

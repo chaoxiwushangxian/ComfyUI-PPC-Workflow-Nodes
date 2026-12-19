@@ -59,3 +59,30 @@ class SpeakerScene(unittest.TestCase):
             self.assertFalse(ok(self.meta, dict(self.plan, **changes)))
         for term in ("composite", "overlay", "voice-over", "offscreen", "画中画", "旁白", "<Video 1>"):
             self.assertFalse(ok(self.meta, self.plan, term))
+
+    def test_declared_setting(self):
+        definition = " is the indoor space and background anchor: warm lighting."
+        head = "<Picture 2>" + definition + "\nsummary:\n"
+        text = head + "[Shot 1]\nUse <Picture 1> in front of the wall from <Picture 2>. <d>Hi</d>"
+
+        def ok(source=head, prompt=text):
+            return keep_separate(source, self.meta, dict(self.plan, prompt=prompt), (2, [1], {}))
+
+        self.assertTrue(ok())
+        self.assertTrue(ok(head.replace("\n", "\r\n")))
+        for bad in (head + "voiceover", head.replace("2", "3"), head.replace("warm", "cold"),
+                    head.replace("is the", "is not the"), head + "split-screen",
+                    "<d>" + head + "</d>", "<Picture 2> is an item.\n" + head):
+            self.assertFalse(ok(bad))
+        for bad in (text.replace("from", "not from"), text.replace("from", "ignore"),
+                    text.replace("from <Picture 2>.", "").replace("Hi", "from <Picture 2>"),
+                    text + " [Shot 2]", text + " <Picture 3>", text + " overlay"):
+            self.assertFalse(ok(prompt=bad))
+
+    def test_remapped_setting(self):
+        head = "<Picture 2> is the scene reference.\nsummary:\n"
+        text = head + "[Shot 1]\n<Picture 1> stands in <Picture 2>. <d>Hi</d>"
+        self.meta["bindings"][1]["original_slot"] = 7
+        plan = dict(self.plan, prompt=text, route_slot_2=7)
+        self.assertTrue(keep_separate(head.replace("2", "7"), self.meta, plan, (7, [1], {})))
+        self.assertFalse(keep_separate(head, self.meta, plan, (7, [1], {})))

@@ -13,6 +13,33 @@ PROTECTED = (
 ).split()
 
 
+def _declared_setting(source, visual, scene):
+    """Require matching source and local setting definitions and a shot-local use."""
+    def declaration(text, number):
+        head, marker, _ = text.partition("summary:")
+        if not marker or "[Shot " in head:
+            return None
+        prefix = f"<Picture {number}>"
+        rows = [line.strip() for line in head.splitlines() if line.strip().startswith(prefix)]
+        if len(rows) != 1:
+            return None
+        value = rows[0][len(prefix):].strip()
+        if not re.fullmatch(
+                r"is the (?:[\w-]+ ){0,5}(?:background|scene|setting) (?:anchor|reference)"
+                r"(?:[.:,].*)?", value, re.I):
+            return None
+        if re.search(r"<|\b(?:not|never|no|except|without|ignore|product|actor|person|identity)\b", value, re.I):
+            return None
+        return value
+
+    original = declaration(re.sub(r"<d>.*?</d>", "", source, flags=re.S), scene)
+    if not original or original != declaration(visual, 2) or visual.count("[Shot ") != 1:
+        return False
+    shot = visual.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
+    return bool(re.search(r"\b(?:from|with|in|against|of) +<Picture 2>", shot, re.I)
+                and not re.search(r"\b(?:not|never|ignore|exclude|without|avoid)\b[^.\n]*<Picture 2>", shot, re.I))
+
+
 def keep_separate(source, meta, plan, job):
     if not isinstance(source, str) or not isinstance(meta, dict) or not isinstance(plan, dict):
         return False
@@ -62,4 +89,5 @@ def keep_separate(source, meta, plan, job):
     visual = visual.replace("Do not add subtitles, captions, dialogue text, or graphic text overlays.", "")
     return (not CONFLICT.search(source) and not CONFLICT.search(visual)
             and set(re.findall(r"<Picture\s+(\d+)>", visual, re.I)) == {"1", "2"}
-            and "Render this shot in the setting shown in <Picture 2>." in visual)
+            and ("Render this shot in the setting shown in <Picture 2>." in visual
+                 or _declared_setting(source, visual, scene)))

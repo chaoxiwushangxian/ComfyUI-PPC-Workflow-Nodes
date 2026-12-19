@@ -368,3 +368,45 @@ class RouteTest(unittest.TestCase):
         args["dynprompt"].get_parent_node_id = lambda key: None
         with self.assertRaises(ValueError):
             node.resume("a", "b", **args)
+
+    @staticmethod
+    def timing_rows(n):
+        return [dict(segment_index=i, shot=i, visual_only=False, source_blocks=[i]) for i in range(n)]
+
+    def test_packed_requires_complete_timing(self):
+        for obj in (None, 12, {}, {"count":12,"segments":[{}]*12},
+                    {"schema":"rh-native-plan-v1","count":12,"segments":[{}]*11},
+                    {"schema":"rh-native-plan-v1","count":12,"segments":[0]*12}):
+            self.assertFalse(route._long_plan(json.dumps(obj)))
+        rows = self.timing_rows(12)
+        rows[1]["segment_index"] = 0
+        self.assertFalse(route._long_plan(json.dumps(dict(schema="rh-native-plan-v1", count=12, segments=rows))))
+        self.assertFalse(route._long_plan("malformed"))
+        self.assertFalse(route._long_plan(1))
+        for n in (1, 2, 11, 12, 49):
+            plan = dict(schema="rh-native-plan-v1", count=n, segments=self.timing_rows(n))
+            self.assertEqual(route._long_plan(json.dumps(plan)), n >= 12)
+
+    def test_packed_preserves_continuous_and_short_routes(self):
+        prompt, plan = self.partition_fixture()
+        spec = json.loads(plan)
+        spec["packed"] = json.loads(json.dumps(spec["ordinary"]))
+        spec["packed"]["000001"]["links"]["c"]["packed"] = True
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_PACKED_SHA256", digest(plan)):
+            for voice in (False, True, None, 0, "false"):
+                args = self.stage(prompt, plan, voice)
+                for n in (11, 12, 49):
+                    text = json.dumps(dict(schema="rh-native-plan-v1", count=n, segments=self.timing_rows(n)))
+                    items = route.PPCFixedVideoContinuation().resume(text, "context", **args)["expand"]
+                    self.assertEqual("packed" in items["c"].inputs, voice is False and n >= 12)
+                    self.assertEqual(items["c"].inputs["x"], text)
+
+    def test_original_continuation_still_uses_original_route(self):
+        prompt, plan = self.partition_fixture()
+        args = self.stage(prompt, plan, False)
+        text = json.dumps(dict(schema="rh-native-plan-v1", count=49, segments=self.timing_rows(49)))
+        result = route.PPCFixedVideoContinuation().resume(text, "context", **args)
+        self.assertNotIn("packed", result["expand"]["c"].inputs)
+        self.assertEqual(result["expand"]["c"].inputs["x"], text)

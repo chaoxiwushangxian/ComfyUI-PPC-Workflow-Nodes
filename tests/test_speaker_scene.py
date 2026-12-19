@@ -28,6 +28,28 @@ class SpeakerScene(unittest.TestCase):
         return json.loads(PPCShotReferenceSceneRoute().apply(
             *inputs, scene_condition_contract=True, **options)[0])
 
+
+    def test_cast_instruction_overrides_single_binding(self):
+        for phrase in ("A second presenter enters.", "One more person appears.",
+                       "No presenter is visible.", "Only hands in frame.",
+                       "Reflection of the presenter.", "另一位讲解员入镜。",
+                       "仅展示手部。", "人物不入画。", "背影入画。", "双人同框。"):
+            with self.subTest(phrase=phrase):
+                changed = dict(self.plan, prompt=self.plan["prompt"] + phrase)
+                self.assertFalse(keep_separate(self.source, self.meta, changed, (2, [1], {})))
+                self.assertFalse(keep_separate(self.source + phrase, self.meta, self.plan, (2, [1], {})))
+
+    def test_other_shots_and_dialogue_are_not_cast_instructions(self):
+        source = self.source.replace("早上好。", "另一位讲解员入镜。") + "\n[Shot 2]\nOnly hands in frame."
+        plan = dict(self.plan, prompt=self.plan["prompt"].replace("早上好。", "A second presenter enters."))
+        self.assertTrue(keep_separate(source, self.meta, plan, (2, [1], {})))
+
+    def test_no_actor_change_for_object_or_camera_direction(self):
+        for phrase in ("A second cup enters.", "Back door opens.", "Reflection of the window.",
+                       "No other people appear.", "No one else.", "不出现其他人物。"):
+            p = dict(self.plan, prompt=self.plan["prompt"] + phrase)
+            self.assertTrue(keep_separate(self.source, self.meta, p, (2, [1], {})))
+
     def test_default_legacy_and_opt_in(self):
         original = self.run_route()
         self.assertEqual(original, self.run_route(separate_speaker_scene=False))

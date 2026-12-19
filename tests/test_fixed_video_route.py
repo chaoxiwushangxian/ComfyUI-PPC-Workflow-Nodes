@@ -111,7 +111,7 @@ class RouteTest(unittest.TestCase):
         self.outer["x"]["inputs"]["plan"] = plan
         text = {"value": ""}
         self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": text}
-        for key in ("_COMPACT_SHA256", "_FORMAL18_TEST_SHA256"):
+        for key in ("_COMPACT_SHA256", "_FORMAL18_TEST_SHA256", "_SLOT_SHA256"):
             with patch.object(route, key, digest(plan)):
                 for value, size in (("", 3), ("  ", 3), ("a", 2), ("a" * 32000, 2), ("a" * 32001, 3)):
                     text["value"] = value
@@ -210,5 +210,35 @@ class RouteTest(unittest.TestCase):
             self.assertEqual(run(text=" "), ["a", "b", "c"])
             self.assertEqual(run(text="green circle" * 4000), ["a", "b", "c"])
             self.assertEqual(run(), ["a", "d", "c"])
+        with self.assertRaises(ValueError):
+            run()
+
+    def test_slot_replacement_stays_inside_selected_route(self):
+        spec = json.loads(self.plan)
+        spec["fields"] = {"t": "value"}
+        exterior = {
+            "x": ["Fixture", {"plan": ""}],
+            "t": ["PrimitiveStringMultiline", {"value": None}],
+        }
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        spec["routes"]["000001"]["extra"] = {"a": ["Slot", {"position": 2}]}
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "test"}}
+
+        def run():
+            return self.obj.assemble(plan, self.outer, "x", **self.flags)["expand"]
+
+        with patch.object(route, "_SLOT_SHA256", digest(plan)):
+            selected = run()
+            self.assertEqual(selected["a"].kind, "Slot")
+            self.assertEqual(selected["a"].inputs, {"position": 2})
+            self.assertEqual(selected["c"].inputs["image"], ["local.a", 1])
+            self.flags["flag0"] = True
+            self.assertEqual(run()["a"].kind, "Input")
+            self.flags["flag0"] = False
+            self.assertEqual(run()["a"].kind, "Slot")
+        with patch.object(route, "_FORMAL18_TEST_SHA256", digest(plan)):
+            self.assertEqual(run()["a"].kind, "Input")
         with self.assertRaises(ValueError):
             run()

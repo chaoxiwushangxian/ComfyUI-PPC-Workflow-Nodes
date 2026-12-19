@@ -1,0 +1,502 @@
+"""Guard sustained, explicitly nonverbal ambience after a spoken sequence.
+
+The input is the unscored concatenation of native shots before music, not
+a mastered soundtrack. The plan provides the clock. Only confirmed speech
+intervals in a shared ambient tail are replaced. No bundled VAD model.
+"""
+
+import itertools
+import json
+import re
+
+import numpy as np
+import torch
+
+rate = 32000
+
+
+def allowed(q):
+    if not (
+        q.get("native_audio") is True
+        and q.get("visual_only") is True
+        and q.get("text") == ""
+        and q.get("source_blocks") == []
+        and q.get("speaker_units") == []
+    ):
+        return False
+    if any(
+        q.get(k)
+        for k in (
+            "first_frame_enabled",
+            "last_frame_enabled",
+            "continuation",
+            "guide_enabled",
+            "carry_image",
+            "raw_passthrough",
+            "action_provenance",
+            "internal_split_origin",
+            "boundary_image_inherit",
+        )
+    ):
+        return False
+    src = q["source_metadata"]
+    h = src["header"].lower()
+    tail = src["tail"].lower()
+    if "<audio" in h and "voice timbre only" not in h:
+        return False
+    if not re.search(r"non_diegetic_music:\s*(?:n/a|none)\.?\s*$", tail):
+        return False
+    if not re.search(r"(?:ambience|room tone)", tail) or not re.search(
+        r"no speech-like background voices|no background voices|nonverbal ambience only",
+        tail,
+    ):
+        return False
+    if not re.search(r"throughout|continuous|runs across", tail):
+        return False
+    parts = re.split(r"(?im)^\[shot \d+\]", q["prompt"])
+    if len(parts) != 2:
+        return False
+    body = parts[1].lower().split("overall_soundscape:")[0]
+    if not re.search(r"no dialogue|no speech", body) or not re.search(
+        r"no vocal(?:ization| sound)|without vocalization", body
+    ):
+        return False
+    ctx = h + " " + body + " " + tail.split("non_diegetic_music:")[0]
+    ctx = ctx.replace("no laughter is added to the audio", "").replace(
+        "never source dialogue", ""
+    )
+    return not re.search(
+        r"<video|<d>|\b(?:singing|sings|laughs? aloud|laughter|whispers?|voice.over|voiceover|narrat\w+|sfx|foley|cough\w*|clapping|bells?|audible|original audio|original sound|music|except|announcer|chatter from|speaking off|chant\w*|shouts?|sighs?|screams?|claps?|knocks?)\b|[\u4e00-\u9fff]",
+        ctx,
+    )
+
+
+def eligible(q):
+    if not allowed(q):
+        return False
+    h = q["source_metadata"]["header"].lower()
+    tail = q["source_metadata"]["tail"].lower()
+    if not re.fullmatch(r"[\s\S]*?non_diegetic_music:\s*(?:n/a|none)\.?\s*", tail):
+        return False
+    b = q["prompt"].lower().split("[shot 1]")[-1].split("overall_soundscape:")[0]
+    x = " ".join((h, b, tail.split("non_diegetic_music:")[0]))
+    for phrase in (
+        "no crowd chatter, no vendor calls, and no speech-like background voices",
+        "no laughter is added to the audio",
+        "no speech-like background voices",
+        "no background voices",
+        "no vocalization from her",
+        "no vocal sound from her",
+        "never source dialogue",
+    ):
+        x = x.replace(phrase, "")
+    conflicts = r"\b(?:play|plays|speak|speaks|talk\w*|voic(?:es|ing)|crowd|vendor|calls?|hum(?:s|ming)?|laughs|out loud|chirps?|birds?|cries|barks?|slams?|thunder|breath sounds?|conversation\w*|gasps?|(?:original|reference|uploaded|source) (?:audio|sound|track)|(?:keep|retain|use|preserve) (?:the )?recording|spoken words? by|chant\w*|shout\w*|scream\w*|vocals?|musical|score|instrumental|ringing|applause|whistles?|chatter|announcements?)\b"
+    return not re.search(conflicts, x)
+
+
+def findbed(v, edges, votes, props):
+    pool = []
+    for j, (a, b) in enumerate(itertools.pairwise(edges)):
+        if re.search(
+            "footfalls?|footsteps?|steps on", props[j]["prompt"], re.IGNORECASE
+        ):
+            continue
+        for i in np.arange(a + 0.13, b - 1.32, 0.05):
+            if any(y > i - 0.23 and x < i + 1.43 for vote in votes for x, y in vote):
+                continue
+            first = round(i * rate)
+            bed = v[first : first + 38400]
+            if len(bed) != 38400:
+                continue
+            z = bed.reshape(60, -1)
+            db = 10 * np.log10(np.mean(z * z, axis=1) + 1e-12)
+            lo, mid, hi = np.percentile(db, [5, 50, 95])
+            crest = 20 * np.log10(np.max(abs(bed)) + 1e-10) - mid
+            if not -59 < mid < -23 or hi - lo > 10 or crest > 21:
+                continue
+            pool.append((float(hi - lo + 0.12 * crest), first))
+    if not pool:
+        return None
+    _, i = min(pool)
+    return i
+
+
+def texture(bed, size, k):
+    rng = np.random.default_rng(42)
+    width = int(rate * 0.42)
+    stride = width // 2
+    window = np.hanning(width)[:, None] ** 0.5
+    out = np.zeros((size + width * 2, bed.shape[1]))
+    for i in range(0, size + width, stride):
+        a = rng.integers(0, len(bed) - width)
+        grain = bed[a : a + width]
+        wave = np.fft.rfft(grain, axis=0)
+        phase = rng.uniform(-np.pi, np.pi, (len(wave), 1))
+        phase[0] = 0
+        grain = np.fft.irfft(wave * np.exp(1j * phase), n=width, axis=0)
+        out[i : i + width] += window * grain
+    return out[width : width + size].astype("<f")
+
+
+def _same(body, prompt, slots):
+    def norm(x):
+        return " ".join(x.split())
+
+    part = prompt.split("[Shot 1]")[1].split("overall_soundscape:")[0]
+    remap = re.sub(
+        r"<Picture ([1-9])>",
+        lambda m: "<Picture " + str(slots[int(m[1]) - 1]) + ">",
+        part,
+    )
+    return norm(remap).startswith(norm(body)) and bool(norm(body))
+
+
+def _plan(source, plan):
+    if (
+        not isinstance(source, str)
+        or not 0 < len(source) <= 24000
+        or source.count("overall_soundscape:") != 1
+    ):
+        return
+    if not isinstance(plan, str) or not 0 < len(plan) < 4000000:
+        return
+    data = json.loads(plan)
+    if data["schema"] != "rh-native-plan-v1" or data["mode"] != "with_voice":
+        return
+    rows = data["segments"]
+    if (
+        not isinstance(rows, list)
+        or not 3 <= len(rows) <= 120
+        or data["count"] != len(rows)
+    ):
+        return
+    script, tail = source.split("overall_soundscape:")
+    parts = re.split(r"(?m)^\[Shot (\d+)\]", script)
+    if parts[1::2] != [str(i + 1) for i in range(len(rows))]:
+        return
+    ends = [0]
+    for i, q in enumerate(rows):
+        if any(
+            type(q[k]) is not int for k in ("shot", "segment_index", "output_start")
+        ):
+            return
+        if q["shot"] != i or q["segment_index"] != i or q["output_start"] != ends[-1]:
+            return
+        if type(q["keep_count"]) != int or q["keep_count"] < 1:
+            return
+        ends.append(ends[-1] + q["keep_count"])
+    if ends[-1] != data["output_frames"] or ends[-1] > 24 * 120:
+        return
+    j = len(rows)
+    while j and rows[j - 1].get("visual_only") is True:
+        j -= 1
+    if (
+        not j
+        or len(rows) - j < 2
+        or not rows[j - 1].get("text")
+        or not 3 * 24 <= ends[-1] - ends[j] <= 35 * 24
+    ):
+        return
+    slots = sorted(rows[j]["original_slots"])
+    if (
+        not slots
+        or len(set(slots)) != len(slots)
+        or any(type(n) != int or not 1 <= n <= 9 for n in slots)
+    ):
+        return
+    if re.search(
+        r"<Video|\b(?:keep|use|retain|play) (?:the )?(?:uploaded|reference|source|original) (?:sound|recording|audio)\b",
+        parts[0],
+        re.IGNORECASE,
+    ):
+        return
+    actions = []
+    # Speaker metadata may declare timbre for the earlier spoken shots only.
+    # The audio reference must not be part of the ambience instructions.
+    header = parts[0].lower()
+    if "<audio" in header and (
+        "voice timbre only" not in header or header.count("<audio") != 1
+    ):
+        return
+    header = re.sub(
+        r"voice identity referenced by <audio [1-9]>|the recording supplies voice timbre only, never source dialogue|spoken voice in (?:the )?dialogue shots|fixed speaking source|natural speaking pace|spoken lines only|spoken shots|assigned spoken language",
+        " ",
+        header,
+    )
+    if re.search(
+        r"\b(?:voice|audio|recording|speech|sounds?|speaking|spoken|breath\w*|laugh\w*|footsteps?|footfalls?)\b",
+        header,
+    ):
+        return
+    for i in range(j, len(rows)):
+        q = rows[i]
+        if (
+            not eligible(q)
+            or any(q[k] is not False for k in ("guide_enabled", "continuation"))
+            or q.get("local_cut_frames")
+            or q.get("authored_insert_windows")
+            or q.get("submitted_authored_cut_group")
+        ):
+            return
+        if (
+            sorted(q["original_slots"]) != slots
+            or q["source_metadata"]["tail"].strip() != tail.strip()
+        ):
+            return
+        body = parts[2 * i + 2]
+        if not re.search(
+            r"\b(?:no vocal(?:ization| sound)|without vocalization)\b",
+            body,
+            re.IGNORECASE,
+        ):
+            return
+        if not _same(body, q["prompt"], q["original_slots"]):
+            return
+        if not re.match(
+            r"\s*(?:This shot has )?no (?:dialogue|speech)\b", body, re.IGNORECASE
+        ):
+            return
+        scope = (
+            (body + " " + tail)
+            .lower()
+            .replace("handheld breathing quality", "")
+            .replace("no laughter is added to the audio", "")
+            .replace("no vocal sound", "")
+            .replace("no vocalization", "")
+            .replace("no speech-like background voices", "")
+            .replace("no background voices", "")
+        )
+        if re.search(
+            r"\b(?:cars?|creaks?|rings?|giggl\w*|spoken ad lib|background speech|hear footsteps?|footsteps? throughout|footfalls? throughout|explicit sound|drums?|guitar|piano|chimes?|beeps?|horns?|barking|chirping|whistling|yell(?:s|ing|ed)?|snaps?|rustl\w*|splashes|clicks?|taps?|vocals?|audibly|breath\w*|says?|voice|voices|vocalization|soundtrack|song|shutter|laughter|giggling|laughing|echo\w*|bangs?|weeping|groans?|exhales?|inhales?|bgm|siren\w*|honk\w*|crash\w*|sing|tune|audio|sobs?)\b",
+            scope + " " + header,
+        ):
+            return
+        if re.search("footfalls?|footsteps?|steps on", tail, re.IGNORECASE):
+            return
+        if re.search("footfalls?|footsteps?|steps on", body, re.IGNORECASE):
+            if i != j or re.search(
+                r"\b(?:throughout|continuous|until|end|last|late|later|finally|still walking)\b",
+                body,
+                re.IGNORECASE,
+            ):
+                return
+            if not re.search(
+                r"\b(?:stops|stopped|halts|stands still)\b", body, re.IGNORECASE
+            ):
+                return
+            actions.append(i)
+    return rows, ends, j, actions
+
+
+def _parse(tokens, duration):
+    if not isinstance(tokens, str) or len(tokens) > 20000 or not tokens.strip():
+        return []
+    result = []
+    for token in tokens.split(","):
+        m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*", token)
+        if not m:
+            return []
+        a, b = map(float, m.groups())
+        if not 0 <= a < b <= duration + 0.01 or (result and a < result[-1][1]):
+            return []
+        result.append((a, min(duration, b)))
+    return result
+
+
+def _clean(x, spec, low, high):
+    rows, ends, j, actions = spec
+    a = round(rate * ends[j] / 24)
+    y = x[a:]
+    if abs(len(x) - round(rate * ends[-1] / 24)) > rate / 24:
+        return
+    edges = [(f - ends[j]) / 24 for f in ends[j:]]
+    duration = len(x) / rate
+    start = a / rate
+    votes = []
+    for raw in (low, high):
+        windows = _parse(raw, duration)
+        if not windows:
+            return
+        votes.append([(s - start, e - start) for s, e in windows if e > start])
+    strong = []
+    for l, r in votes[0]:
+        if l < 0.35 or r - l < 0.28:
+            continue
+        overlap = sum(max(0, min(b, r) - max(u, l)) for u, b in votes[1])
+        if overlap < 0.65 * (r - l):
+            continue
+        if actions and l < edges[1] and l < max(1.7, 0.52 * edges[1]):
+            return
+        if strong and l - strong[-1][1] < 0.42:
+            strong[-1][1] = r
+        else:
+            strong.append([l, r])
+    if not strong:
+        return
+    donor = findbed(y, edges, votes, rows[j:])
+    if donor is None:
+        return
+    bed = y[donor : donor + 38400]
+    # Reject musical or strongly periodic backgrounds and isolated sharp events.
+    z = bed.mean(axis=1)
+    power = abs(np.fft.rfft(z * np.hanning(len(z)))) ** 2
+    if np.sum(np.partition(power, -10)[-10:]) > 0.45 * np.sum(power):
+        return
+    d = np.diff(bed, axis=0)
+    high_level = 10 * np.log10(
+        1e-13 + np.mean(d[:-1279].reshape(-1, 1280, d.shape[1]) ** 2, axis=(1, 2))
+    )
+    if np.ptp(high_level) > 14:
+        return
+    out = x.copy()
+    info = []
+    fade = int(0.08 * rate)
+    ramp = np.linspace(0, np.pi / 2, fade)[:, None]
+    for l, r in strong:
+        u = round((l - 0.17) * rate)
+        b = min(len(y), round((r + 0.20) * rate))
+        if b > len(y) - 0.1 * rate:
+            b = len(y)
+        if u < 0 or b - u < 2 * fade or (info and u < info[-1][1]):
+            return
+        if actions and u < 1.45 * rate:
+            return
+        if b > donor and u < donor + 38400:
+            return
+        local = y[u:b]
+        if np.max(abs(local)) > 0.99:
+            return
+        # Preserve sharp physical transients even when a voice mask includes them.
+        chunk = rate // 50
+        # A block starting on the last few samples of a syllable can look
+        # impulsive. Measure energy on both sides of each peak instead.
+        energy = np.mean(local.astype(np.float64) ** 2, axis=1)
+        prefix = np.concatenate(([0.0], np.cumsum(energy)))
+        pos = np.where(np.max(abs(local), axis=1) > 0.025)[0]
+        lo = np.maximum(0, pos - chunk // 2)
+        hi = np.minimum(len(local), pos + chunk // 2)
+        rms2 = (prefix[hi] - prefix[lo]) / (hi - lo)
+        if np.any(np.max(abs(local[pos]), axis=1) ** 2 > 81 * rms2):
+            return
+        patch = texture(bed, b - u, fade)
+        patch[:fade] = local[:fade] * np.cos(ramp) + patch[:fade] * np.sin(ramp)
+        if b != len(y):
+            patch[-fade:] = patch[-fade:] * np.cos(ramp) + local[-fade:] * np.sin(ramp)
+        if not np.all(np.isfinite(patch)) or np.max(abs(patch)) > 1:
+            return
+        out[a + u : a + b] = patch
+        info.append((u, b))
+    return out, {
+        "donor": (a + donor) / rate,
+        "edits": [((a + u) / rate, (a + b) / rate) for u, b in info],
+    }
+
+
+class PPCQuietTail:
+    CATEGORY = "PPC/audio"
+    FUNCTION = "apply"
+    RETURN_TYPES = ("AUDIO", "BOOLEAN")
+    RETURN_NAMES = ("audio", "applied")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "audio": ("AUDIO",),
+                "enabled": ("BOOLEAN", {"default": False}),
+                "mixed": ("BOOLEAN", {"forceInput": True}),
+                "previously_selected": ("BOOLEAN", {"forceInput": True}),
+                **{k: ("STRING", {"forceInput": True}) for k in ("source", "plan")},
+                **{
+                    k: ("STRING", {"forceInput": True, "lazy": True})
+                    for k in ("low", "high")
+                },
+            }
+        }
+
+    @staticmethod
+    def _eligible(audio, enabled, source, plan, mixed=True, previously_selected=True):
+        if (
+            enabled is not True
+            or mixed is not False
+            or previously_selected is not False
+        ):
+            return
+        try:
+            if type(audio["sample_rate"]) is not int or audio["sample_rate"] != rate:
+                return
+            w = audio["waveform"]
+            if (
+                not isinstance(w, torch.Tensor)
+                or w.dtype != torch.float32
+                or w.ndim != 3
+                or w.shape[0] != 1
+                or w.shape[1] not in (1, 2)
+                or w.shape[2] > 121 * rate
+                or w.device.type != "cpu"
+                or w.layout != torch.strided
+            ):
+                return
+            spec = _plan(source, plan)
+            if spec and abs(w.shape[-1] - round(rate * spec[1][-1] / 24)) <= rate / 24:
+                return spec
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            AttributeError,
+            OverflowError,
+            RecursionError,
+        ):
+            return
+
+    def check_lazy_status(
+        self,
+        audio,
+        enabled,
+        source,
+        plan,
+        low=None,
+        high=None,
+        mixed=True,
+        previously_selected=True,
+    ):
+        spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
+        if not spec:
+            return []
+        if low is None:
+            return ["low"]
+        start = spec[1][spec[2]] / 24
+        intervals = _parse(low, audio["waveform"].shape[-1] / rate)
+        if not any(a >= start + 0.35 and b - a >= 0.28 for a, b in intervals):
+            return []
+        return ["high"] if high is None else []
+
+    def apply(
+        self,
+        audio,
+        enabled,
+        source,
+        plan,
+        low=None,
+        high=None,
+        mixed=True,
+        previously_selected=True,
+    ):
+        spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
+        if spec:
+            x = audio["waveform"][0].detach().resolve_neg().T.numpy()
+            if not np.isfinite(x).all():
+                return audio, False
+            result = _clean(x, spec, low, high)
+            if result is not None:
+                return {
+                    **audio,
+                    "waveform": torch.from_numpy(result[0].T.copy()).unsqueeze(0),
+                }, True
+        return audio, False
+
+
+NODE_CLASS_MAPPINGS = {"PPCQuietTail": PPCQuietTail}
+NODE_DISPLAY_NAME_MAPPINGS = {"PPCQuietTail": "PPC Nonverbal Ambience Tail"}

@@ -5,12 +5,28 @@ import re
 from .shot_group_metadata import has_grouped_shots
 
 
-_SUBJECT = re.compile(r"^<Subject (\d+)>[, ]+the (?:sole|only) on-screen (?:woman|man|person)\b", re.I | re.M)
+_SUBJECT = re.compile(r"^<Subject (\d+)>[, :\t]+(?:is )?the (?:sole|only|single) (?:on[- ]screen|visible) (?:woman|man|person|speaker|presenter)\b", re.I | re.M)
 _SHEET = re.compile(
     r"^<Picture ([1-9])> is one (?:woman|man|person)['’]s multi-angle reference sheet, "
     r"used for (?:her|his|their) identity only(?: and never split into several people)?\.[ \t]*$",
     re.I | re.M,
 )
+_EXPLICIT = re.compile(
+    r"^[ \t]*<Picture ([1-9])>(?:[ \t]*:[ \t]*|[ \t]+is[ \t]+)"
+    r"(?:the )?(?:facial |face )?identity reference for "
+    r"(?:<Subject ([1-9]\d*)>|Subject ([1-9]\d*)) only[.]?[ \t]*$",
+    re.I | re.M,
+)
+_CONFLICT = re.compile(
+    r"\b(?:no (?:visible )?(?:human|presenter|speaker|actor|one)|nobody|empty scene|"
+    r"(?:product|object|landscape|scenery)[ -]only|(?:her|his|their) back (?:is )?to (?:the )?camera|"
+    r"(?:face|head) (?:is |remains )?(?:fully |partially )?(?:hidden|occluded|covered|cropped|"
+    r"obscured|outside|not (?:shown|visible|in frame))|"
+    r"(?:two|multiple|other|additional) (?:people|persons|speakers|women|men)|"
+    r"not (?:a )?(?:frontal|front[- ]facing))\b|不入镜|仅拍手|不拍脸|背对|只拍产品", re.I,
+)
+
+
 _EXCLUDE = re.compile(
     r"\b(?:back[- ]view|from behind|rear view|behind (?:her|him|them)|only (?:his|her|their) back|"
     r"away from the camera|face (?:hidden|obscured|covered|concealed|not visible|out of)|"
@@ -35,8 +51,22 @@ def restore(source, metadata, inventory, result):
 
 def _restore(source, meta, inventory, route, result):
     head, sep, _ = source.partition("\nsummary:")
+    head = head.replace("\r\n", "\n").rstrip("\r")
     subjects = _SUBJECT.findall(head)
     refs = _SHEET.findall(head)
+    explicit = _EXPLICIT.findall(head)
+    if explicit:
+        if refs or len(explicit) != 1:
+            return result
+        picture, tagged, plain = explicit[0]
+        if subjects != [tagged or plain]:
+            return result
+        # Reject competing identity sources even if written in a different style.
+        for line in head.splitlines():
+            if "<picture " in line.lower() and not _EXPLICIT.fullmatch(line) and re.search(
+                    r"\b(?:identity|facial|face|portrait|appearance|likeness|wardrobe)\b", line, re.I):
+                return result
+        refs = [picture]
     if not sep or len(subjects) != 1 or len(refs) != 1 or source.count("subject_definitions:") != 1:
         return result
     subject, ref = subjects[0], int(refs[0])
@@ -63,7 +93,7 @@ def _restore(source, meta, inventory, route, result):
         return result
     body = prompt.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
     body = re.sub(r"<d>[^<>]*</d>", "", body)
-    if _EXCLUDE.search(body) or set(re.findall(r"<Subject (\d+)>", prompt)) - {subject}:
+    if _EXCLUDE.search(body) or _CONFLICT.search(body) or set(re.findall(r"<Subject (\d+)>", prompt)) - {subject}:
         return result
     if "<d>" in body or "</d>" in body:
         return result
@@ -71,7 +101,7 @@ def _restore(source, meta, inventory, route, result):
     if tag not in body and not (meta.get("visual_only") is True and
                                 re.search(r"\b(?:She|He) (?:walks|stands|looks|smiles|faces|sits)\b", body)):
         return result
-    if not re.search(r"\b(?:frontal|side-front|face toward the camera|her face|his face)\b", body, re.I):
+    if not re.search(r"\b(?:frontal|front[- ]facing|side-front|face toward the camera|faces the camera|her face|his face)\b", body, re.I):
         return result
     slots = [route[f"route_slot_{i}"] for i in range(1, 10)]
     if any(type(n) is not int or not 0 <= n <= 9 for n in slots):

@@ -55,6 +55,46 @@ class VisibleIdentity(unittest.TestCase):
             plan = json.dumps(dict(self.plan, **patch))
             self.assertEqual(restore(self.source, json.dumps(self.meta), self.inv, plan), plan)
 
+    def test_visible_actor_alias_and_look_back(self):
+        self.source = self.source.replace(", the only on-screen person", " is the only visible woman")
+        self.plan["prompt"] = self.prompt.replace("Frontal shot.", "Her face turns back to the camera.")
+        self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
+        self.source = self.source.replace(" is the only visible woman", ", the single on-screen presenter")
+        self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
+
+    def test_explicit_owner_and_picture_indices(self):
+        for owner in ("Subject 2", "<Subject 2>"):
+            for ref in (1, 2, 4, 5, 6, 7, 8, 9):
+                with self.subTest(owner=owner, ref=ref):
+                    source = self.source.split("<Picture 4>")[0] + (
+                        f"<Picture {ref}>: identity reference for {owner} only.\r\nsummary:\r\nA park.")
+                    inv = ",".join(str(i not in (3, ref)) for i in range(1, 10))
+                    meta = json.dumps(dict(self.meta, original_slots=[3, ref], slot_indices=[3, ref]+[0]*7))
+                    actual = restore(source, meta, inv, json.dumps(self.plan))
+                    value = json.loads(actual)
+                    self.assertEqual(value["route_slot_2"], ref)
+                    self.assertEqual(value["route_slot_1"], 3)
+                    self.assertEqual(value["route_audio_slot_1"], 1)
+                    self.assertEqual(restore(source, meta, inv, actual), actual)
+
+    def test_explicit_conflict_is_unchanged(self):
+        prefix = self.source.split("<Picture 4>")[0]
+        valid = "<Picture 4> is the identity reference for Subject 2 only."
+        for line in (valid.replace("Subject 2", "Subject 3"), valid.replace(" only", ""),
+                     valid + "\n<Picture 1> supplies facial features.",
+                     valid + "\n<Picture 1> is the identity reference for Subject 2 only.",
+                     valid + "\n<Picture 4> is also the backdrop."):
+            self.source = prefix + line + "\nsummary:\nA park."
+            self.assertEqual(self.apply(), json.dumps(self.plan))
+
+    def test_blocked_framing_and_spoken_exclusions(self):
+        for term in ("her back to the camera", "face is fully occluded", "head is cropped",
+                     "product-only", "two speakers", "empty scene", "背对镜头", "不入镜"):
+            self.plan["prompt"] = self.prompt.replace("Frontal", term + " frontal")
+            self.assertEqual(self.apply(), json.dumps(self.plan))
+            self.plan["prompt"] = self.prompt.replace("Look in the mirror.", term)
+            self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
+
     def test_default_off(self):
         cls = PPCShotReferenceSceneRoute
         self.assertIs(cls.INPUT_TYPES()["optional"]["restore_visible_identity"][1]["default"], False)

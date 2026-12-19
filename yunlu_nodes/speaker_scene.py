@@ -108,6 +108,30 @@ def _cast_conflict(source, visual, meta):
     return False
 
 
+
+def _single_identity_line(plan, source, meta):
+    """Remove only an adjacent duplicate created by local picture remapping."""
+    prompt = plan["prompt"]
+    header, separator, body = prompt.partition("summary:")
+    original, marker, _ = source.partition("summary:")
+    if not separator or not marker or "<d>" in header.lower() or "<d>" in original.lower():
+        return plan
+    actor = plan["route_slot_1"]
+    subject, = meta["identity_subjects"]
+    lines = header.splitlines(keepends=True)
+    for i, line in enumerate(lines[:-1]):
+        text = line.rstrip("\r\n")
+        if (line != lines[i + 1] or not text.startswith("<Picture 1> ")
+                or text.count("<") != 2 or f"<Subject {subject}>" not in text
+                or not re.search(r"\bidentity\b", text, re.I)):
+            continue
+        declared = text.replace("<Picture 1>", f"<Picture {actor}>", 1)
+        if original.splitlines().count(declared) != 1 or header.splitlines().count(text) != 2:
+            continue
+        return dict(plan, prompt="".join(lines[:i] + lines[i + 1:]) + separator + body)
+    return plan
+
+
 def keep_separate(source, meta, plan, job, *, location=False):
     if not isinstance(source, str) or not isinstance(meta, dict) or not isinstance(plan, dict):
         return False

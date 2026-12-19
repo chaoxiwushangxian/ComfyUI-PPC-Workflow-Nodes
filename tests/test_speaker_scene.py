@@ -50,6 +50,30 @@ class SpeakerScene(unittest.TestCase):
             p = dict(self.plan, prompt=self.plan["prompt"] + phrase)
             self.assertTrue(keep_separate(self.source, self.meta, p, (2, [1], {})))
 
+
+    def test_single_source_identity_line(self):
+        from yunlu_nodes.speaker_scene import _single_identity_line
+        definition = "<Picture 8> is the identity reference for <Subject 1>."
+        local = definition.replace("8", "1")
+        source = definition + "\nsummary:\nExample"
+        tail = "summary:\n[Shot 1]\n<d>Keep this. Keep this.</d>"
+        for newline in ("\n", "\r\n"):
+            plan = dict(self.plan, route_slot_1=8, prompt=(local + newline) * 2 + tail)
+            fixed = _single_identity_line(plan, source, self.meta)
+            self.assertEqual(fixed["prompt"], local + newline + tail)
+            self.assertEqual(plan["prompt"], (local + newline) * 2 + tail)
+            self.assertIs(fixed, _single_identity_line(fixed, source, self.meta))
+            for original in (source.replace("8", "7"), definition + newline + source, "", "<d>" + source):
+                self.assertIs(plan, _single_identity_line(plan, original, self.meta))
+
+    def test_keep_distinct_or_nonidentity_lines(self):
+        from yunlu_nodes.speaker_scene import _single_identity_line
+        for line in ("<Picture 1> scene for <Subject 1>.", "<Picture 1> identity for <Subject 2>.",
+                     "<Picture 1> identity and <Picture 2> for <Subject 1>.", "A wall."):
+            source = line + "\nsummary:\nExample"
+            plan = dict(self.plan, prompt=line + "\n" + source)
+            self.assertIs(plan, _single_identity_line(plan, source, self.meta))
+
     def test_default_legacy_and_opt_in(self):
         original = self.run_route()
         self.assertEqual(original, self.run_route(separate_speaker_scene=False))

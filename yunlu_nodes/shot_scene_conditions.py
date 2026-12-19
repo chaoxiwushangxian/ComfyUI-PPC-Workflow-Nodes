@@ -449,9 +449,9 @@ def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False,sep
                 and not ((set(foreground)&locations)-{scene})
                 and not any(plan.get(f"crop_{j}") for j in range(1,len(old)+1))):
             if separate_speaker_scene is True and not unused:
-                from .speaker_scene import keep_separate
+                from .speaker_scene import keep_separate, _single_identity_line
                 if keep_separate(source, meta, plan, (scene, sorted(actors), None), location=True):
-                    return finish(plan)
+                    return finish(_single_identity_line(plan, source, meta))
             revised=dict(plan)
             actor_tags=" and ".join(f"<Picture {j}>" for j,slot in enumerate(foreground,1) if slot in actors)
             parts=DIALOGUE.split(plan["prompt"])
@@ -477,8 +477,8 @@ def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False,sep
     if not job:
         return finish(plan)
     if separate_speaker_scene is True:
-        from .speaker_scene import keep_separate
+        from .speaker_scene import keep_separate, _single_identity_line
         if keep_separate(source, meta, plan, job):
-            return finish(plan)
+            return finish(_single_identity_line(plan, source, meta))
     scene,composed,revised=job
     return finish(revised,scene,composed) if {scene,*composed}<=available else finish(plan)

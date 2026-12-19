@@ -22,6 +22,7 @@ class SamplingReport:
 
     def __init__(self):
         self.seal_references = False
+        self.owner_reads_only = False
         self.run_id = uuid4().hex
         self.lock = Lock()
         self.forwards = Counter()
@@ -55,6 +56,7 @@ class SamplingReport:
         with self.lock:
             return json.dumps({
                 "schema": "PPCNativeSpeakerWindows.report.v1",
+                **({"reference_isolation": "owner_reads_v1"} if self.owner_reads_only else {}),
                 **({"reference_isolation": "sealed_v1"} if self.seal_references else {}),
                 "run_id": self.run_id,
                 "status": "observed" if self.forwards else "no_sampling_evidence",

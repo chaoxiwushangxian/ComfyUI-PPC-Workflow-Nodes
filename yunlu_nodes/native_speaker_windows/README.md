@@ -120,3 +120,15 @@ For non-default weights check packed_routes[].weight_mode (speaker_kv_v1),
 the voice_weight and applications of each window, attention_calls and
 bypass_reasons. A gap has null weight. Only sampling on the returned model
 is covered. Independent later models do not inherit its attention patch.
+
+### Restrict direct reads to active speakers
+
+PPCNativeSpeakerCapture accepts an optional owner_reads_only flag. It defaults
+to false. Enable it on complete timed single or dual reference routes. Do not
+combine it with seal_references. Existing dual voice weights remain available.
+Only the active owner's generated audio rows read their matching voice source.
+Reference tokens attend to their own source. All non-reference rows retain
+access to the full generated audio and video. This excludes direct source reads
+from shared context but still allows indirect transfer through past generated
+states. It applies only to model passes using the patched attention backend.
+Verify the owner_reads_v1 report flag and actual route observations separately.

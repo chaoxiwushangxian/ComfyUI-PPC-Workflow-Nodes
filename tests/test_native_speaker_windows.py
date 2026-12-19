@@ -584,3 +584,81 @@ class SpeakerWeightTests(unittest.TestCase):
                     self.assertEqual([x["voice_weight"] for x in info["windows"]],
                                      [None, weights[slots[0]-1], None, weights[slots[1]-1], None])
                     self.assertTrue(all(x["applications"] == 1 for x in info["windows"]))
+
+
+class OwnerReadTests(unittest.TestCase):
+    def test_switch_and_rejections(self):
+        node = PPCNativeSpeakerCapture()
+        self.assertFalse(node.INPUT_TYPES()["optional"]["owner_reads_only"][1]["default"])
+        for text, flag in ((PROMPT, 1), ("", True)):
+            with self.assertRaises(ValueError):
+                node.capture(SageModel(), text, owner_reads_only=flag)
+        with self.assertRaises(ValueError):
+            node.capture(SageModel(), PROMPT, seal_references=True, owner_reads_only=True)
+
+    def test_single_owner_both_channels(self):
+        from yunlu_nodes.native_speaker_windows.speaker_attention import build_speaker_attention
+        for owner in ("A", "B"):
+            layout = SimpleNamespace(signature=(1, 1, 2, 2, 3), seq_len=12,
+                                     segments=((0, 2, "text"), (2, 4, "ref_audio"),
+                                               (4, 10, "audio"), (10, 12, "video")))
+            windows = [VoiceWindow(i, i+1, role) for i, role in enumerate(("A", None, "B"))]
+            route = build_speaker_attention(layout, windows, (owner,), owner_reads_only=True)
+            seen = []
+            for scope, rows in route.queries.items():
+                keys = {x for lo, hi in route.allowed[scope] for x in range(lo, hi)}
+                for row in rows:
+                    for i in range(row.start, row.stop):
+                        seen.append(i)
+                        if i in (2, 3):
+                            self.assertEqual(keys, {2, 3})
+                        else:
+                            self.assertTrue(set(range(4, 12)) <= keys)
+                            allowed = i in ((4, 7) if owner == "A" else (6, 9))
+                            self.assertEqual(keys & {2, 3}, {2, 3} if allowed else set())
+            self.assertEqual(sorted(seen), list(range(12)))
+
+    def test_owner_only_sage_matches_explicit_bias(self):
+        import math
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=15, segments=(
+            (0, 1, "text"), (1, 3, "ref_audio"), (3, 4, "ref_audio"),
+            (4, 14, "audio"), (14, 15, "video")))
+        gen = torch.Generator().manual_seed(91)
+        qkv = [torch.randn(1, 15, 9, 3, generator=gen) for _ in range(3)]
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
+        ctx = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
+        swapped = PROMPT.replace("Audio 1", "Audio X").replace("Audio 2", "Audio 1").replace("Audio X", "Audio 2")
+        for text, slots in ((PROMPT, [1, 2]), (swapped, [2, 1])):
+            for weights in ((1, 1), (1, 3), (2, 4), (4, 2)):
+                clone, report = PPCNativeSpeakerCapture().capture(
+                    SageModel(), text, head_tile=8, owner_reads_only=True, voice_weight_1=weights[0], voice_weight_2=weights[1])
+                patch = clone.patches["double_block", 0]
+
+                def block(params):
+                    return params["attention"]([v.clone() for v in qkv],
+                                               transformer_options=params["transformer_options"])
+
+                def predict(*_):
+                    return patch(args, {"original_block": block})
+
+                actual = clone.model_options["model_function_wrapper"](predict, ctx)
+                bias = torch.zeros(15, 15)
+                bias[:, 1:4] = -torch.inf
+                bias[1:4, :] = -torch.inf
+                bias[1:3, 1:3] = 0
+                bias[3, 3] = 0
+                self.assertEqual(json.loads(report.to_json())["reference_isolation"], "owner_reads_v1")
+                for row, slot in zip([5, 7, 10, 12], slots * 2):
+                    col = slice(1, 3) if slot == 1 else slice(3, 4)
+                    bias[row, col] = math.log(weights[slot - 1])
+                expected = torch.nn.functional.scaled_dot_product_attention(
+                    *(v.transpose(1, 2) for v in qkv), attn_mask=bias).transpose(1, 2)
+                torch.testing.assert_close(actual, expected)
+                info = json.loads(report.to_json())["packed_routes"][0]
+                if weights == (1, 1):
+                    self.assertNotIn("weight_mode", info)
+                else:
+                    self.assertEqual(info["weight_mode"], "speaker_kv_v1")
+                    self.assertEqual([x["voice_weight"] for x in info["windows"]],
+                                     [None, weights[slots[0]-1], None, weights[slots[1]-1], None])
+                    self.assertTrue(all(x["applications"] == 1 for x in info["windows"]))

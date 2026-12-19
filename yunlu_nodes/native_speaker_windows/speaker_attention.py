@@ -40,11 +40,39 @@ def _sealed_rows(layout, roles, rows):
         yield cursor, layout.seq_len, denied[None]
 
 
+def _owner_read_rows(layout, rows):
+    """Only a speaking owner's target rows can directly read a reference.
+
+    Reference queries keep their own source stream. Other modalities still
+    see the entire generated audio, including previous and upcoming turns.
+    This limits direct reads only, not all multi-layer information flow.
+    """
+    refs = tuple((a, b) for a, b, kind in layout.segments if kind == "ref_audio")
+    pieces = list(rows)
+    for a, b in refs:
+        outside = tuple((lo, hi) for lo, hi in ((0, a), (b, layout.seq_len)) if lo < hi)
+        pieces.append((a, b, outside))
+    cursor = 0
+    for a, b, excluded in sorted(pieces):
+        if not cursor <= a < b <= layout.seq_len:
+            raise ValueError("Invalid reference or target interval")
+        if cursor < a:
+            yield cursor, a, refs
+        yield a, b, excluded
+        cursor = b
+    if cursor < layout.seq_len:
+        yield cursor, layout.seq_len, refs
+
+
 def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4, seal_references=False,
-                            voice_weights=(1, 1)):
+                            voice_weights=(1, 1), owner_reads_only=False):
     audio_times = layout.signature[-1]
     blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles)
-    if seal_references:
+    if owner_reads_only:
+        if seal_references:
+            raise ValueError("Choose only one reference control")
+        blocked_rows = _owner_read_rows(layout, blocked_rows)
+    elif seal_references:
         blocked_rows = _sealed_rows(layout, ordered_reference_roles, blocked_rows)
     spans = []
     matrix_end = layout.seq_len

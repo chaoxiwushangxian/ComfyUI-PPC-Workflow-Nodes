@@ -35,6 +35,8 @@ def _matches_form(tests, fields, prompt, text):
     )
 
 
+_FORMAL18_TEST_SHA256 = "5608813e56dea3d430e4e2c538a0a20ce2163cbf7c232353b1ddd5be75fcc170"
+
 def _check_outer(prompt, node_id, plan, spec):
     clean = {}
     for key, node in prompt.items():
@@ -84,7 +86,7 @@ class PPCFixedVideoRoute:
 
     def assemble(self, plan, prompt, unique_id, inventory=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -93,7 +95,7 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
-        if digest in (_COMPACT_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             text, = (
                 prompt[key]["inputs"][field]
                 for key, field in spec["fields"].items()

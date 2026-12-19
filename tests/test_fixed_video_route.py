@@ -111,17 +111,18 @@ class RouteTest(unittest.TestCase):
         self.outer["x"]["inputs"]["plan"] = plan
         text = {"value": ""}
         self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": text}
-        with patch.object(route, "_COMPACT_SHA256", digest(plan)):
-            for value, size in (("", 3), ("  ", 3), ("a", 2), ("a" * 32000, 2), ("a" * 32001, 3)):
-                text["value"] = value
-                out = self.obj.assemble(plan, self.outer, "x", **self.flags)
-                self.assertEqual(len(out["expand"]), size)
-            text["value"] = 1
-            with self.assertRaises(ValueError):
-                self.obj.assemble(plan, self.outer, "x", **self.flags)
-            text["value"] = "a"
-            with self.assertRaises(ValueError):
-                self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+        for key in ("_COMPACT_SHA256", "_FORMAL18_TEST_SHA256"):
+            with patch.object(route, key, digest(plan)):
+                for value, size in (("", 3), ("  ", 3), ("a", 2), ("a" * 32000, 2), ("a" * 32001, 3)):
+                    text["value"] = value
+                    out = self.obj.assemble(plan, self.outer, "x", **self.flags)
+                    self.assertEqual(len(out["expand"]), size)
+                text["value"] = 1
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **self.flags)
+                text["value"] = "a"
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
 
     def test_inventory_routes_and_unchanged_fallback(self):
         spec = json.loads(self.plan)

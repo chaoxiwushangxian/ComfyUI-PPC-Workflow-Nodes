@@ -287,3 +287,42 @@ class TestSeparatedActionWindows(unittest.TestCase):
             self.assertTrue(changed)
             block = slice(start, start + 16000)
             self.assertEqual(torch.equal(w[..., block], z["waveform"][..., block]), noisy)
+
+class TestShortGaps(unittest.TestCase):
+    def test_guarded_gap(self):
+        from yunlu_nodes.quiet_tail import _short_ambience_gap
+        rng = np.random.default_rng(35)
+        for channels in (1, 2):
+            y = rng.normal(0, 0.035, (64000, channels))
+            def check(x, t=1.46, edge=1.9, drift=0):
+                return _short_ambience_gap(x, 1, t, [(0, 1), (t+drift, 1.8)], [0, edge])
+            self.assertTrue(check(y))
+            self.assertFalse(check(y, edge=1.2))
+            self.assertFalse(check(y, drift=0.09))
+            self.assertFalse(check(y, t=1.55))
+            self.assertFalse(check(y * 0.1))
+            self.assertFalse(check(0.06 * np.sin(np.arange(64000)[:,None] * 0.1)))
+            y[40000] = 0.88
+            self.assertFalse(check(y))
+
+    def test_opt_in_and_default(self):
+        guard = PPCQuietTail()
+        self.assertFalse(guard.INPUT_TYPES()["optional"]["smooth_short_gaps"][1]["default"])
+        for scene,ch in (("office", 1), ("garden", 2)):
+            kw = example(scene, ch, 96)
+            kw["low"] = kw["high"] = "0.2-1.3,4.8-5.6,6.06-6.75"
+            w = kw["audio"]["waveform"]
+            rng = np.random.default_rng(35)
+            section = slice(182400, 192000)
+            w[..., section] = torch.tensor(rng.normal(0, 0.05, w[..., section].shape))
+            original = w.clone()
+            old, ok = guard.apply(**kw)
+            self.assertTrue(ok)
+            new, ok = guard.apply(**kw, smooth_short_gaps=True)
+            self.assertTrue(ok)
+            self.assertTrue(torch.equal(original, w))
+            self.assertTrue(torch.equal(original[..., :144000], new["waveform"][..., :144000]))
+            self.assertLess(float(new["waveform"][..., section].std()), 0.015)
+            self.assertGreater(float(old["waveform"][..., section].std()), 0.025)
+            kw["mixed"] = True
+            self.assertFalse(guard.apply(**kw, smooth_short_gaps=True)[1])

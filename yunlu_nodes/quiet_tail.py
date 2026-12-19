@@ -322,7 +322,30 @@ def _after_action(y, left, right, boundary):
     return onset - 0.12
 
 
-def _clean(x, spec, low, high, protect_actions_separately=False):
+
+def _short_ambience_gap(y, end, start, high, edges):
+    # Only join already confirmed edits across a sustained, unprotected bed.
+    gap = start - end
+    if not 0.42 <= gap <= 0.49:
+        return False
+    if any(end <= e <= start for e in edges):
+        return False
+    if not (any(abs(r - end) <= 0.04 for _, r in high)
+            and any(abs(l - start) <= 0.04 for l, _ in high)):
+        return False
+    middle = y[round((end + 0.12) * rate):round((start - 0.09) * rate)]
+    blocks = np.array_split(middle.astype(np.float64), 10)
+    level = np.array([np.mean(v * v) for v in blocks])
+    if np.min(level) < 0.012 ** 2 or np.max(level) > 10 * np.min(level):
+        return False
+    if any(np.max(abs(v)) ** 2 > 36 * power for v, power in zip(blocks, level)):
+        return False
+    power = abs(np.fft.rfft(middle.mean(axis=1) * np.hanning(len(middle)))) ** 2
+    if np.sum(np.partition(power, -6)[-6:]) > 0.55 * np.sum(power):
+        return False
+    return True
+
+def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False):
     rows, ends, j, actions = spec
     a = round(rate * ends[j] / 24)
     y = x[a:]
@@ -357,7 +380,10 @@ def _clean(x, spec, low, high, protect_actions_separately=False):
             support = sum(max(0, min(b, r) - max(u, onset)) for u, b in votes[1])
             if r - onset < 0.28 or support < 0.65 * (r - onset):
                 continue
-        if strong and l - strong[-1][1] < 0.42:
+        if strong and (l - strong[-1][1] < 0.42 or (
+            smooth_short_gaps is True
+            and _short_ambience_gap(y, strong[-1][1], l, votes[1], edges)
+        )):
             strong[-1][1] = r
         else:
             strong.append([edit_start, r])
@@ -442,7 +468,10 @@ class PPCQuietTail:
                     for k in ("low", "high")
                 },
             },
-            "optional": {"protect_actions_separately": ("BOOLEAN", {"default": False})},
+            "optional": {
+                "protect_actions_separately": ("BOOLEAN", {"default": False}),
+                "smooth_short_gaps": ("BOOLEAN", {"default": False}),
+            },
         }
 
     @staticmethod
@@ -493,6 +522,7 @@ class PPCQuietTail:
         mixed=True,
         previously_selected=True,
         protect_actions_separately=False,
+        smooth_short_gaps=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if not spec:
@@ -516,13 +546,14 @@ class PPCQuietTail:
         mixed=True,
         previously_selected=True,
         protect_actions_separately=False,
+        smooth_short_gaps=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if spec:
             x = audio["waveform"][0].detach().resolve_neg().T.numpy()
             if not np.isfinite(x).all():
                 return audio, False
-            result = _clean(x, spec, low, high, protect_actions_separately)
+            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps)
             if result is not None:
                 return {
                     **audio,

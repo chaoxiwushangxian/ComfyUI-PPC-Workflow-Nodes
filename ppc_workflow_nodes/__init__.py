@@ -45,6 +45,7 @@ from .single_scene_voice import PPCSingleSceneVoiceRoute
 from .storyboard_normalize import PPCStoryboardNormalize
 from .video_inventory import PPCVideoInventory
 from .voice import PPCVoiceRoute
+from .prepared_shots import PPCPrepareShotTexts, PPCReadShotText
 from .fixed_text_sequence import PPCFixedTextSequence
 from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS, FIXED_TEXT_DISPLAY
 from .tranche5 import TRANCHE5_CLASS_MAPPINGS, TRANCHE5_DISPLAY
@@ -95,6 +96,8 @@ NODE_CLASS_MAPPINGS = {
     "PPCEmptySceneScope": PPCEmptySceneScope,
     "PPCShotOpening": PPCShotOpening,
     **FIXED_TEXT_CLASS_MAPPINGS,
+    "PPCPrepareShotTexts": PPCPrepareShotTexts,
+    "PPCReadShotText": PPCReadShotText,
     "PPCFixedTextSequence": PPCFixedTextSequence,
     **TRANCHE5_CLASS_MAPPINGS,
 }
@@ -144,6 +147,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PPCEmptySceneScope": "PPC Empty Scene Scope",
     "PPCShotOpening": "PPC Shot Opening",
     **FIXED_TEXT_DISPLAY,
+    "PPCPrepareShotTexts": "PPC Prepare Shot Texts",
+    "PPCReadShotText": "PPC Read Shot Text",
     "PPCFixedTextSequence": "PPC Fixed Text Sequence",
     **TRANCHE5_DISPLAY,
 }

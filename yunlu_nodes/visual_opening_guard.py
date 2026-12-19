@@ -390,10 +390,11 @@ class PPCVisualOnlyOpeningGuard:
                 "optional":{**{f"ref_{i}":("IMAGE",) for i in range(1,10)}, "confirm_reference_page":("BOOLEAN", {"default":False}),
                             "repair_fading_device_prefix":("BOOLEAN", {"default":False}),
                             "preserve_device_motion":("BOOLEAN", {"default":False}),
-                            "repair_offscreen_portrait":("BOOLEAN", {"default":False})}}
+                            "repair_offscreen_portrait":("BOOLEAN", {"default":False}),
+                            "repair_return_panel":("BOOLEAN", {"default":False})}}
     def apply(self, images, segment_json, fps, confirm_reference_page=False,
               repair_fading_device_prefix=False, preserve_device_motion=False,
-              repair_offscreen_portrait=False, **reference_inputs):
+              repair_offscreen_portrait=False, repair_return_panel=False, **reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
@@ -409,6 +410,12 @@ class PPCVisualOnlyOpeningGuard:
             for start,count in repairs:
                 fixed[start:start+count] = images[start+count:start+count+1]
             return fixed,sum(count for _,count in repairs)
+        if repair_return_panel is True and isinstance(segment, dict):
+            from .return_panel import repair_return
+            if not AUTHORED_SCREEN.search(str(segment.get("prompt", ""))):
+                repaired, removed = repair_return(images, segment, fps)
+                if removed:
+                    return repaired, removed
         if repair_offscreen_portrait is True:
             from .offscreen_portrait import repair
             fixed, removed = repair(images, segment, fps)

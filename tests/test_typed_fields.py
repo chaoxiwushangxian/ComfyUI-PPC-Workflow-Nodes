@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from yunlu_nodes.typed_fields import PPCTypedFields
+from yunlu_nodes.typed_fields import PPCTypedFields, PPCWindowFrameFields
 
 
 class TypedFieldsTest(unittest.TestCase):
@@ -41,3 +41,40 @@ class TypedFieldsTest(unittest.TestCase):
         for obj in ("{", "[]", "null"):
             with self.assertRaises(ValueError):
                 PPCTypedFields().read(obj, self.names)
+
+
+class WindowFrameFieldsTest(unittest.TestCase):
+    def setUp(self):
+        self.reader = PPCWindowFrameFields()
+        self.plan = dict(enabled=False, crop_enabled=True, delivered_frames=73,
+                         render_frames=107, crop_start_frames=24,
+                         head_trim=dict(enabled=True, render_frames=90, delivered_frames=56))
+
+    def test_ports_preserve_distinct_frame_counts(self):
+        values = self.reader.read(json.dumps(self.plan))
+        self.assertEqual(values, (False, True, 73, 107, 24, True, 90, 56))
+        self.assertEqual(self.reader.RETURN_TYPES,
+                         ("BOOLEAN", "BOOLEAN", "INT", "INT", "INT", "BOOLEAN", "INT", "INT"))
+        self.assertEqual(len(set(self.reader.RETURN_NAMES)), 8)
+
+    def test_input_order_and_unrelated_keys(self):
+        self.plan["source"] = "unused"
+        reverse = dict(reversed(list(self.plan.items())))
+        self.assertEqual(self.reader.read(json.dumps(reverse)), self.reader.read(json.dumps(self.plan)))
+
+    def test_missing_or_invalid_fields(self):
+        for obj in (self.plan, self.plan["head_trim"]):
+            for key, value in list(obj.items()):
+                del obj[key]
+                with self.assertRaises(ValueError):
+                    self.reader.read(json.dumps(self.plan))
+                for invalid in (None, "1", 1.0, 1 if type(value) is bool else True):
+                    obj[key] = invalid
+                    with self.assertRaises(ValueError):
+                        self.reader.read(json.dumps(self.plan))
+                obj[key] = value
+
+    def test_invalid_document(self):
+        for raw in ("[]", "null", "{", "0", "{}"):
+            with self.assertRaises(ValueError):
+                self.reader.read(raw)

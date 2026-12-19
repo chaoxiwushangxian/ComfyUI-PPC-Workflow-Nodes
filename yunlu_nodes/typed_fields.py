@@ -34,5 +34,35 @@ class PPCTypedFields:
         return values
 
 
-NODE_CLASS_MAPPINGS = {"PPCTypedFields": PPCTypedFields}
-NODE_DISPLAY_NAME_MAPPINGS = {"PPCTypedFields": "PPC Typed Fields"}
+class PPCWindowFrameFields:
+    CATEGORY = "PPC/Data"
+    FUNCTION = "read"
+    RETURN_TYPES = ("BOOLEAN", "BOOLEAN", "INT", "INT", "INT", "BOOLEAN", "INT", "INT")
+    RETURN_NAMES = ("enabled", "crop_enabled", "delivered_frames", "render_frames",
+                    "crop_start_frames", "trim_enabled", "trim_render_frames", "trim_delivered_frames")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"data": ("STRING", {"forceInput": True})}}
+
+    def read(self, data):
+        obj = json.loads(data)
+        if not isinstance(obj, dict) or not isinstance(obj.get("head_trim"), dict):
+            raise ValueError("Missing frame plan or head_trim")
+        trim = obj["head_trim"]
+        values = tuple(obj.get(k) for k in self.RETURN_NAMES[:5]) + (
+            trim.get("enabled"), trim.get("render_frames"), trim.get("delivered_frames"))
+        for key, value, kind in zip(self.RETURN_NAMES, values, self.RETURN_TYPES):
+            if type(value) is not (bool if kind == "BOOLEAN" else int):
+                raise ValueError("Missing or invalid frame field " + key)
+        return values
+
+
+NODE_CLASS_MAPPINGS = {
+    "PPCTypedFields": PPCTypedFields,
+    "PPCWindowFrameFields": PPCWindowFrameFields,
+}
+NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCTypedFields": "PPC Typed Fields",
+    "PPCWindowFrameFields": "PPC Window Frame Fields",
+}

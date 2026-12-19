@@ -2,7 +2,8 @@
 from .fixed_text_nodes import FIXED_TEXT_CLASS_MAPPINGS
 
 
-_GROUPS = {'500100': ('7801121',
+_GROUPS = {'799251': ('7801131', '7801561', '7801562', '7801563', '7801564', '7801565', '7801566', '7801133', '7801132', '500116', '799251'),
+ '500100': ('7801121',
             '7801551',
             '7801552',
             '7801553',
@@ -60,6 +61,9 @@ class PPCFixedTextSequence:
         # The original edges forward output zero even for a packed error.
         for key in _GROUPS[group]:
             op = FIXED_TEXT_CLASS_MAPPINGS["PPCFixed" + key]()
-            result = op.run(input_text=input_text, input_json=input_json)
+            if group == "799251" and key != group:
+                result = op.run(input_text=input_text)
+            else:
+                result = op.run(input_text=input_text, input_json=input_json)
             input_text = result[0]
         return result

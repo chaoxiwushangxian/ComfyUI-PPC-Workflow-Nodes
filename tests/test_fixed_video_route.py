@@ -111,7 +111,7 @@ class RouteTest(unittest.TestCase):
         self.outer["x"]["inputs"]["plan"] = plan
         text = {"value": ""}
         self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": text}
-        for key in ("_COMPACT_SHA256", "_FORMAL18_TEST_SHA256", "_SLOT_SHA256", "_PROTECTED_SLOT_SHA256"):
+        for key in ("_COMPACT_SHA256", "_FORMAL18_TEST_SHA256", "_SLOT_SHA256", "_PROTECTED_SLOT_SHA256", "_FALLBACK_SLOT_SHA256"):
             with patch.object(route, key, digest(plan)):
                 for value, size in (("", 3), ("  ", 3), ("a", 2), ("a" * 32000, 2), ("a" * 32001, 3)):
                     text["value"] = value
@@ -219,6 +219,10 @@ class RouteTest(unittest.TestCase):
     def test_protected_slot_replacement_and_fallback(self):
         self.assertNotEqual(route._SLOT_SHA256, route._PROTECTED_SLOT_SHA256)
         self._check_slot_route("_PROTECTED_SLOT_SHA256")
+
+    def test_extended_slot_plan_and_fallback(self):
+        self.assertNotIn(route._FALLBACK_SLOT_SHA256, (route._SLOT_SHA256, route._PROTECTED_SLOT_SHA256))
+        self._check_slot_route("_FALLBACK_SLOT_SHA256")
 
     def _check_slot_route(self, key):
         spec = json.loads(self.plan)

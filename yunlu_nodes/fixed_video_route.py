@@ -35,6 +35,7 @@ def _matches_form(tests, fields, prompt, text):
     )
 
 
+_DETACHED_SHA256 = "5f6159c1a936449e7e5ec9ff458290c896260d2017ee564d80b56dd96143834d"
 _FRAME_SHA256 = "cdacb479c19eb983e107826e8898edbc1c12dabf9a337fac8b66a158cb1ded62"
 _SCHEDULE_SHA256 = "e0627611dcdccf90b4e8feb8102e87c31319401e09259f48a4476b6bc14aa078"
 _INTEGRATED_SHA256 = "47b5291ee628722af89f388af4a61a20e94862078bf65d643a86834c4b04dc1b"
@@ -99,7 +100,7 @@ class PPCFixedVideoRoute:
 
     def assemble(self, plan, prompt, unique_id, inventory=None, continuous_dialogue=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest not in (_PLAN_SHA256, _COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -108,7 +109,7 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
-        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest in (_COMPACT_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             text, = (
                 prompt[key]["inputs"][field]
                 for key, field in spec["fields"].items()
@@ -116,9 +117,9 @@ class PPCFixedVideoRoute:
             )
             if not text.strip() or len(text) > 32000:
                 route = None
-        if digest in (_ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256) and route and continuous_dialogue is False:
+        if digest in (_ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256) and route and continuous_dialogue is False:
             route = spec["ordinary"][selector]
-        if (digest in (_PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256) and route
+        if (digest in (_PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256) and route
                 and selector in spec["partition"]["selectors"]):
             section = "ordinary" if continuous_dialogue is False else "routes"
             return _expand_part(spec, section, selector, prompt)
@@ -134,7 +135,7 @@ class PPCFixedVideoRoute:
                 ):
                     route = case["choice"]
             records.update(route.get("extra", {}))
-        if digest in (_SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256) and route:
+        if digest in (_SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256) and route:
             records.update(route.get("extra", {}))
         keys = route["order"] if route else list(records)
         edits = route["links"] if route else {}
@@ -253,7 +254,7 @@ class PPCFixedVideoContinuation:
         if parent not in prompt or prompt[parent]["class_type"] != "PPCFixedVideoRoute":
             raise ValueError("Requires a fixed parent route")
         plan = prompt[parent]["inputs"]["plan"]
-        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() not in (_PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256):
+        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() not in (_PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256):
             raise ValueError("Unrecognized continuation")
         spec = json.loads(plan)
         _check_outer(prompt, parent, plan, spec)

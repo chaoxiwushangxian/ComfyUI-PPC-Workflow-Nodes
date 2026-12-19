@@ -460,3 +460,28 @@ class RouteTest(unittest.TestCase):
             prompt["extra"] = {"class_type": "Dummy", "inputs": {}}
             with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
                 self.stage(prompt, plan, False)
+
+    def test_detached_preserves_continuous_and_short_routes(self):
+        prompt, plan = self.partition_fixture()
+        spec = json.loads(plan)
+        spec["packed"] = json.loads(json.dumps(spec["ordinary"]))
+        spec["packed"]["000001"]["links"]["c"]["packed"] = True
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_DETACHED_SHA256", digest(plan)):
+            for voice in (False, True, None, 0, "false"):
+                args = self.stage(prompt, plan, voice)
+                for n in (1, 2, 11, 12, 13, 49):
+                    text = json.dumps(dict(schema="rh-native-plan-v1", count=n, segments=self.timing_rows(n)))
+                    items = route.PPCFixedVideoContinuation().resume(text, "context", **args)["expand"]
+                    self.assertEqual("packed" in items["c"].inputs, voice is False and n >= 12)
+                    self.assertEqual(items["c"].inputs["x"], text)
+
+    def test_detached_refuses_changed_outer_or_plan(self):
+        prompt, plan = self.partition_fixture()
+        with patch.object(route, "_DETACHED_SHA256", digest(plan)):
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.stage(prompt, plan + " ", False)
+            prompt["extra"] = {"class_type": "Dummy", "inputs": {}}
+            with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
+                self.stage(prompt, plan, False)

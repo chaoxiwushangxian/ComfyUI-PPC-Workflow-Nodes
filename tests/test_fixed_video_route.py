@@ -560,3 +560,46 @@ class RouteTest(unittest.TestCase):
             prompt["extra"] = {"class_type": "Dummy", "inputs": {}}
             with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
                 self.stage(prompt, plan, False)
+
+    def test_short_windows_preserves_continuous_and_short_routes(self):
+        prompt, plan = self.partition_fixture()
+        spec = json.loads(plan)
+        spec["short_windows"] = True
+        spec["packed"] = json.loads(json.dumps(spec["ordinary"]))
+        spec["packed"]["000001"]["links"]["c"]["packed"] = True
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_SHORT_WINDOWS_SHA256", digest(plan)):
+            for voice in (False, True, None, 0, "false"):
+                args = self.stage(prompt, plan, voice)
+                for n in (1, 2, 11, 12, 13, 49):
+                    text = json.dumps(dict(schema="rh-native-plan-v1", count=n, segments=self.timing_rows(n)))
+                    items = route.PPCFixedVideoContinuation().resume(text, "context", **args)["expand"]
+                    self.assertEqual("packed" in items["c"].inputs, voice is False and n >= 2)
+                    self.assertEqual(items["c"].inputs["x"], text)
+
+    def test_short_windows_refuses_changed_outer_or_plan(self):
+        prompt, plan = self.partition_fixture()
+        with patch.object(route, "_SHORT_WINDOWS_SHA256", digest(plan)):
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.stage(prompt, plan + " ", False)
+            prompt["extra"] = {"class_type": "Dummy", "inputs": {}}
+            with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
+                self.stage(prompt, plan, False)
+
+    def test_short_windows_fallback(self):
+        for n in range(2, 12):
+            rows = self.timing_rows(n)
+            obj = dict(schema="rh-native-plan-v1", count=n, segments=rows)
+            dump = lambda: json.dumps(obj)
+            self.assertTrue(route._long_plan(dump(), True))
+            for flag in (False, None, 1, "true"):
+                self.assertFalse(route._long_plan(dump(), flag))
+            for field, bad in (("shot", 0), ("shot", True), ("segment_index", 0),
+                               ("source_blocks", None), ("visual_only", 1)):
+                saved = rows[1][field]
+                rows[1][field] = bad
+                self.assertFalse(route._long_plan(dump(), True))
+                rows[1][field] = saved
+            obj["count"] += 1
+            self.assertFalse(route._long_plan(dump(), True))

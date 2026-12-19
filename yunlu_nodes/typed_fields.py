@@ -1,6 +1,7 @@
 """Read an ordered set of strictly typed scalar values from a JSON object."""
 
 import json
+import math
 
 
 class PPCTypedFields:
@@ -58,11 +59,57 @@ class PPCWindowFrameFields:
         return values
 
 
+
+class _WindowFields:
+    CATEGORY = "PPC/Data"
+    FUNCTION = "read"
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"data": ("STRING", {"forceInput": True})}}
+
+    def read(self, data):
+        obj = json.loads(data)
+        if type(obj) is not dict:
+            raise ValueError("Expected a window object")
+        result = []
+        for key, kind in zip(self.RETURN_NAMES, self.RETURN_TYPES):
+            value = obj.get(key)
+            if kind == "FLOAT" and type(value) in (int, float) and abs(value) <= 1.7976931348623157e308:
+                value = float(value)
+            if type(value) is not {"INT": int, "BOOLEAN": bool, "FLOAT": float}[kind] or (
+                    kind == "FLOAT" and not math.isfinite(value)):
+                raise ValueError("Missing or invalid window field " + key)
+            result.append(value)
+        return tuple(result)
+
+
+class PPCWindowContextFields(_WindowFields):
+    RETURN_NAMES = ("enabled", "crop_enabled", "context_seconds", "donor_start")
+    RETURN_TYPES = ("BOOLEAN", "BOOLEAN", "FLOAT", "FLOAT")
+
+
+class PPCWindowDeliveryFields(_WindowFields):
+    RETURN_NAMES = ("delivered_frames", "crop_start_frames", "delivered_seconds", "crop_start_seconds")
+    RETURN_TYPES = ("INT", "INT", "FLOAT", "FLOAT")
+
+
+class PPCWindowAudioFields(_WindowFields):
+    RETURN_NAMES = ("target_samples", "pad_samples", "trim_seconds", "fade_in_seconds")
+    RETURN_TYPES = ("INT", "INT", "FLOAT", "FLOAT")
+
+
 NODE_CLASS_MAPPINGS = {
+    "PPCWindowAudioFields": PPCWindowAudioFields,
+    "PPCWindowDeliveryFields": PPCWindowDeliveryFields,
+    "PPCWindowContextFields": PPCWindowContextFields,
     "PPCTypedFields": PPCTypedFields,
     "PPCWindowFrameFields": PPCWindowFrameFields,
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
+    "PPCWindowAudioFields": "PPC Window Audio Fields",
+    "PPCWindowDeliveryFields": "PPC Window Delivery Fields",
+    "PPCWindowContextFields": "PPC Window Context Fields",
     "PPCTypedFields": "PPC Typed Fields",
     "PPCWindowFrameFields": "PPC Window Frame Fields",
 }

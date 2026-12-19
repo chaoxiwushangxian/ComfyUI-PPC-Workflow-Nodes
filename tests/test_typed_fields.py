@@ -1,7 +1,8 @@
 import json
 import unittest
 
-from yunlu_nodes.typed_fields import PPCTypedFields, PPCWindowFrameFields
+from yunlu_nodes.typed_fields import (PPCTypedFields, PPCWindowFrameFields,
+                                      PPCWindowContextFields, PPCWindowDeliveryFields, PPCWindowAudioFields)
 
 
 class TypedFieldsTest(unittest.TestCase):
@@ -78,3 +79,35 @@ class WindowFrameFieldsTest(unittest.TestCase):
         for raw in ("[]", "null", "{", "0", "{}"):
             with self.assertRaises(ValueError):
                 self.reader.read(raw)
+
+
+class WindowScalarTest(unittest.TestCase):
+    examples = (
+        (PPCWindowContextFields, {"enabled": False, "crop_enabled": True, "context_seconds": 0, "donor_start": 0.5}),
+        (PPCWindowDeliveryFields, {"delivered_frames": 73, "crop_start_frames": 3, "delivered_seconds": 73 / 24,
+                                   "crop_start_seconds": 3 / 24}),
+        (PPCWindowAudioFields, {"target_samples": 97333, "pad_samples": 0, "trim_seconds": 3.04166,
+                                "fade_in_seconds": 0.002}),
+    )
+
+    def test_values_and_types(self):
+        for cls, row in self.examples:
+            raw = json.dumps(dict(reversed(list(row.items()))))
+            values = cls().read(raw)
+            self.assertEqual(values, tuple(row.values()))
+            self.assertEqual(tuple(row), cls.RETURN_NAMES)
+            self.assertEqual(tuple(type(x) for x in values), tuple(
+                {"BOOLEAN": bool, "INT": int, "FLOAT": float}[kind] for kind in cls.RETURN_TYPES))
+
+    def test_missing_wrong_types_and_nonfinite(self):
+        for cls, row in self.examples:
+            for field, kind in zip(cls.RETURN_NAMES, cls.RETURN_TYPES):
+                bad = {"BOOLEAN": [0, 1], "INT": [False, 1.0], "FLOAT": [True, float("nan"), float("inf"), 10**400]}
+                for value in [None, "0", {}, *bad[kind]]:
+                    with self.assertRaises(ValueError):
+                        cls().read(json.dumps({**row, field: value}))
+                with self.assertRaises(ValueError):
+                    cls().read(json.dumps({k: v for k, v in row.items() if k != field}))
+            for raw in ("null", "[]", "{"):
+                with self.assertRaises(ValueError):
+                    cls().read(raw)

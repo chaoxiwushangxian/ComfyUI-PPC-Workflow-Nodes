@@ -566,6 +566,49 @@ def _repair_pair_start(frames, reference, story, rows):
     return fixed, n
 
 
+
+def _repeated_static_gaps(frames, row, story):
+    """Propose up to two events separated by a stable interval. Never edit a head here."""
+    h, w = frames.shape[1:3]
+    preview = frames[:, ::max(1, h // 72), ::max(1, w // 72)].detach().float()
+    changes = preview.diff(dim=0).abs().mean((1, 2, 3))
+    if (changes > .075).count_nonzero().item() not in (3, 4):
+        return None
+    from .middle import small
+    view = small(frames)
+    if view is None or not torch.isfinite(view).all():
+        return None
+    delta = view.diff(dim=0).abs().mean((1, 2, 3))
+    cuts = (torch.where(delta > .08)[0] + 1).tolist()
+    if len(cuts) == 3 and cuts[0] == 1:
+        _, c, d = cuts
+        if c < 13 or d + 5 > len(frames) or d - c > 3 or delta[1:c-1].max() > .035:
+            return None
+        if _pair_gap(frames[1:], row, story) != (c-1, d-1):
+            return None
+        fixed = frames.clone()
+        for j in range(c, d):
+            fixed[j] = torch.lerp(frames[c-1], frames[d], (j-c+1)/(d-c+1))
+        return fixed, d-c, True
+    if len(cuts) != 4:
+        return None
+    a, b, c, d = cuts
+    if b - a > 3 or d - c > 3 or c - b < 12 or a < 5 or d + 5 > len(frames):
+        return None
+    mid = (b + c) // 2
+    if min(mid, len(frames) - mid) < 12 or delta[b:c-1].max() > .035:
+        return None
+    if _pair_gap(frames[:mid], row, story) != (a, b):
+        return None
+    if _pair_gap(frames[mid:], row, story) != (c-mid, d-mid):
+        return None
+    fixed = frames.clone()
+    for left, right in ((a, b), (c, d)):
+        for j in range(left, right):
+            fixed[j] = torch.lerp(frames[left-1], frames[right], (j-left+1)/(right-left+1))
+    return fixed, b-a+d-c, False
+
+
 class PPCStaticPairInterruption:
     """Conservative interior repair for a selected two-shot product voiceover."""
     CATEGORY = "PPC/Shot isolation"
@@ -581,12 +624,13 @@ class PPCStaticPairInterruption:
             "product_reference": ("IMAGE",),
             "repair_second_flash": ("BOOLEAN", {"default": False}),
             "repair_both_interiors": ("BOOLEAN", {"default": False}),
+            "repair_repeated_portraits": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
-              repair_both_interiors=False):
+              repair_both_interiors=False, repair_repeated_portraits=False):
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return unchanged
@@ -614,6 +658,36 @@ class PPCStaticPairInterruption:
                      r"dynamic|whip|timelapse|handheld|roll\w*|swing\w*|rapid|fast|action)\b", story):
             return unchanged
         try:
+            if repair_repeated_portraits is True and repair_both_interiors is True:
+                # Keep the original gates for each event. At most two passes across the pair.
+                options = dict(enabled=True, repair_pair_start=repair_pair_start,
+                               product_reference=product_reference, repair_second_flash=repair_second_flash,
+                               repair_both_interiors=True)
+                first, second, count = self.apply(images, prior_images, story, plan_json, fps, **options)
+                if count:
+                    left, right, more = self.apply(second, first, story, plan_json, fps, **options)
+                    return left, right, count + more
+                if (isinstance(product_reference, torch.Tensor) and product_reference.ndim == 4
+                        and product_reference.shape[0] == 1 and product_reference.shape[-1] == 3
+                        and product_reference.is_floating_point() and min(product_reference.shape[1:3]) >= 96
+                        and max(product_reference.shape[1:3]) <= 8192) and not re.search(
+                    r"(?i)\b(?:prints?|printed|portraits?|characters?|drawings?|artwork|cartoons?|"
+                    r"sketch\w*|painted|appears?|exits?|zoom\w*|opening|begins?|starts?|reveal\w*|flash\w*|fade\w*)\b", story
+                ):
+                    results = [_repeated_static_gaps(x, row, story) for x, row in zip(clips, rows)]
+                    left, right = [item[0] if item else x for item, x in zip(results, clips)]
+                    total = sum(item[1] for item in results if item)
+                    heads = [i for i, item in enumerate(results) if item and item[2]]
+                    if not heads:
+                        return left, right, total
+                    if len(heads) == 1:
+                        # Commit only when the original product, portrait and boundary checks
+                        # independently approve the opening on the very same shot.
+                        a, b, n = self.apply(right, left, story, plan_json, fps, **options)
+                        if n == 1 and ((a is not left and b is right and heads == [0])
+                                       or (b is not right and a is left and heads == [1])):
+                            return a, b, total + n
+                return unchanged
             gaps = [_pair_gap(x, row, story) for x, row in zip(clips, rows)]
             if repair_pair_start is True and not any(gaps):
                 result = _repair_pair_start(prior_images, product_reference, story, rows)

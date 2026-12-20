@@ -103,3 +103,34 @@ class InterruptionTests(unittest.TestCase):
             x = self.shot.clone()
             x[18:] += .1
             self.assertIs(self.apply(x, self.clean)[0], x)
+
+    def test_two_interior_portraits_are_checked_independently(self):
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["repair_repeated_portraits"][1]["default"], False)
+        pair = self.shot.clone()
+        pair[32:34] += .5
+        def run(x, flag=True, story=None, plan=None):
+            return self.node.apply(self.clean, x, story or self.story, plan or self.plan, 24, enabled=True,
+                                   repair_both_interiors=True, repair_repeated_portraits=flag,
+                                   product_reference=self.base)
+        with patch(self.confirm, return_value=True):
+            for flag in (False, 1, None, "true"):
+                self.assertIs(run(pair, flag)[0], pair)
+            first, second, n = run(pair)
+            self.assertEqual(n, 3)
+            self.assertTrue(torch.equal(first, self.clean))
+            self.assertIs(second, self.clean)
+            self.assertFalse(torch.equal(first, pair))
+            for word in ("tracking", "portrait", "flash", "printed", "zoom"):
+                self.assertIs(run(pair, story=self.story + " " + word)[0], pair)
+            for protect in ("locked_first_frame", "protected_ranges", "last_frame_enabled", "guide_video"):
+                plan = json.loads(self.plan)
+                plan["segments"][0][protect] = True
+                self.assertIs(run(pair, plan=json.dumps(plan))[0], pair)
+            near = self.shot.clone()
+            near[23] += .5
+            self.assertIs(run(near)[0], near)
+            head = self.shot.clone()
+            head[0] += .5
+            self.assertIs(run(head)[0], head)
+        with patch(self.confirm, side_effect=[True, False]):
+            self.assertIs(run(pair)[0], pair)

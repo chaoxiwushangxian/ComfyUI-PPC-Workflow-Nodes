@@ -785,6 +785,21 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan.replace("true", "false"), prompt, "x", **flags)
 
+    def test_guide_scope_shortcut_only_for_explicit_false(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["ordinary"]["000001"]["links"]["c"]["x"] = ["b", 0]
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_GUIDE_SCOPE_SHA256", digest(plan)):
+            for voice in (True, False, None, 0, "false", False, True):
+                params = self.stage(prompt, plan, voice)
+                self.assertEqual(params["section"], "ordinary" if voice is False else "routes")
+                result = route.PPCFixedVideoContinuation().resume("time", "context", **params)
+                self.assertEqual(result["expand"]["c"].inputs["x"], "context" if voice is False else "time")
+            with self.assertRaises(ValueError):
+                self.stage(prompt, plan + " ", False)
+
     def test_late_timing_keeps_both_plans_and_rejects_edits(self):
         for key in ("_FRAME_GUARD_SHA256", "_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
             prompt, original = self.partition_fixture()

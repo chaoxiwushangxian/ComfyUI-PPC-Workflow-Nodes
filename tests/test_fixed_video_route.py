@@ -899,6 +899,28 @@ class RouteTest(unittest.TestCase):
             self.assertIn("other", full["expand"])
             self.assertEqual(full["expand"]["c"].inputs["optional"], ["local.other", 0])
 
+    def test_dual_interior_option_is_scoped_to_pinned_plan(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["base"]["c"][1]["repair_both_interiors"] = True
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_BOTH_INTERIORS_SHA256", digest(plan)):
+            for mode in (True, False, None):
+                pending = self.stage(prompt, plan, mode)
+                result = route.PPCFixedVideoContinuation().resume("one", "two", **pending)
+                self.assertIs(result["expand"]["c"].inputs["repair_both_interiors"], True)
+                self.assertEqual("xtra" in result["expand"], mode is False)
+            prompt["x"]["inputs"]["plan"] = original
+            previous = self.stage(prompt, original, False)
+            kept = route.PPCFixedVideoContinuation().resume("one", "two", **previous)
+            self.assertNotIn("repair_both_interiors", kept["expand"]["c"].inputs)
+            spec["base"]["c"][1]["repair_both_interiors"] = False
+            changed = json.dumps(spec)
+            prompt["x"]["inputs"]["plan"] = changed
+            with self.assertRaises(ValueError):
+                self.stage(prompt, changed, False)
+
     def test_guarded_reference_continuation_is_task_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

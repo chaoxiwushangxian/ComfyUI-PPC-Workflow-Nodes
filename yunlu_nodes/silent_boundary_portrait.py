@@ -235,10 +235,13 @@ class PPCSilentBoundaryPortrait:
                 "fps": ("FLOAT", {"default": 24.0, "min": 8.0, "max": 120.0}),
                 "enabled": ("BOOLEAN", {"default": False}),
             },
-            "optional": {"smooth_confirmed_prefix": ("BOOLEAN", {"default": False})},
+            "optional": {
+                "smooth_confirmed_prefix": ("BOOLEAN", {"default": False}),
+                "allow_late_motion": ("BOOLEAN", {"default": False}),
+            },
         }
 
-    def apply(self, images, previous, segment_json, fps, enabled=False, smooth_confirmed_prefix=False):
+    def apply(self, images, previous, segment_json, fps, enabled=False, smooth_confirmed_prefix=False, allow_late_motion=False):
         empty = torch.zeros((1, 48, 48, 3))
         if (
             enabled is not True
@@ -270,7 +273,11 @@ class PPCSilentBoundaryPortrait:
         fixed = images.index_select(0, ids)
         if smooth_confirmed_prefix is True:
             from .prefix_motion import smooth_prefix
+            original = fixed
             fixed = smooth_prefix(images, k, fixed)
+            if allow_late_motion is True and fixed is original and 1 <= k <= 3:
+                from .late_motion import try_late_motion
+                fixed = try_late_motion(images, k, fixed, smooth_prefix, json.loads(segment_json))
         return fixed, torch.from_numpy(plane(fixed[-3:])), k
 
 

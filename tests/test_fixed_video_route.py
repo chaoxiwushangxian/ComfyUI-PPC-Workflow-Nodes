@@ -727,6 +727,30 @@ class RouteTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
                     route.PPCFixedVideoContinuation().resume(text, "context", **args)
 
+    def test_scene_timing_context_fanout_stays_local(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["partition"]["reference_text"] = "t"
+        inputs = spec["base"]["c"][1]
+        for i in range(72):
+            inputs["copy_" + str(i)] = [["a", "b", "t"][i % 3], 0]
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_SCENE_TIMING_SHA256", digest(plan)):
+            pending = [self.stage(json.loads(json.dumps(prompt)), plan, v)
+                       for v in (True, False)]
+            for index in (1, 0, 1):
+                values = ["time", "context", "references " + str(index)]
+                result = op.resume(*values[:2], **pending[index], reference_text=values[2])
+                node = result["expand"]["c"].inputs
+                self.assertEqual("fourth" in node, index == 1)
+                for i in range(72):
+                    self.assertEqual(node["copy_" + str(i)], values[i % 3])
+            pending[0]["dynprompt"].get_node("local.next")["inputs"]["context"] = ["local.a", 0]
+            with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
+                op.resume("time", "context", **pending[0], reference_text="text")
+
     def test_reference_text_external_link_and_value(self):
         prompt, plan = self.partition_fixture()
         spec = json.loads(plan)

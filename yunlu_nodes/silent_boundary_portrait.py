@@ -412,11 +412,32 @@ class PPCSilentPairPortrait:
 NODE_CLASS_MAPPINGS["PPCSilentPairPortrait"] = PPCSilentPairPortrait
 
 
-def _isolated_face(frames, start, end):
+def _close_portrait_vote(frames, start, end, anchor):
+    """One close face was seen once. Require two additional matching boxes and clean margins."""
+    from .hand_opening import boxes
+
+    if anchor is None or not .52 <= anchor[2] < .60 or end != start + 1:
+        return False
+    for size in (512, 640):
+        view = torch.nn.functional.interpolate(
+            frames.movedim(-1, 1).float(), scale_factor=size / max(frames.shape[1:3]), mode="area"
+        ).movedim(1, -1).detach().cpu().numpy()
+        hits = boxes(view)
+        if (len(hits) != len(frames) or len(hits[start]) != 1
+                or any(hits[:start]) or any(hits[end:])):
+            return False
+        box = np.asarray(hits[start][0]) / min(view.shape[1:3])
+        if np.abs(box-anchor).max() > .06:
+            return False
+    return True
+
+
+def _isolated_face(frames, start, end, close=False):
     """Require a stationary large face at two scales and absent on both sides."""
     from .hand_opening import boxes
 
     votes = 0
+    anchor = None
     for size in (304, 384, 432):
         window = frames[start - 2:end + 2].movedim(-1, 1).float()
         view = torch.nn.functional.interpolate(
@@ -430,13 +451,14 @@ def _isolated_face(frames, start, end):
         centers = np.array([v[0] for v in hits[2:-2]])
         if np.ptp(centers, axis=0).max() > centers[0, 2] * 0.16:
             return False
+        anchor = centers[0] / min(view.shape[1:3])
         votes += 1
         if votes >= 2:
             return True
-    return False
+    return close is True and votes == 1 and _close_portrait_vote(window.movedim(1, -1), 2, len(window)-2, anchor)
 
 
-def _pair_gap(frames, row, story):
+def _pair_gap(frames, row, story, close=False):
     from . import middle
 
     # Reject quiet pairs before the more expensive area reduction. Never edit from this screen.
@@ -468,7 +490,7 @@ def _pair_gap(frames, row, story):
     if (gap.mean() > 0.027 or (gap.amax(-1) > 0.14).float().mean() > 0.01
             or middle.unsafe_motion(view, a, b)):
         return None
-    if not _isolated_face(frames, a, b):
+    if not _isolated_face(frames, a, b, close):
         return None
     return a, b
 
@@ -499,7 +521,7 @@ def _opening_count(frames):
     return n
 
 
-def _opening_portrait(frames, reference, count):
+def _opening_portrait(frames, reference, count, close=False):
     import cv2
     from .hand_opening import boxes
 
@@ -530,18 +552,21 @@ def _opening_portrait(frames, reference, count):
                     if len(detector.detectMultiScale(gray, 1.07, 4, minSize=(minimum, minimum))):
                         return False
     votes = 0
+    anchor = None
     for size in (304, 384, 432):
-        hits = boxes(resize(frames[:count], size))
+        view = resize(frames[:count], size)
+        hits = boxes(view)
         if len(hits) == count and all(len(row) == 1 for row in hits):
             centers = np.array([row[0] for row in hits])
             if np.ptp(centers, axis=0).max() <= centers[0, 2] * .16:
+                anchor = centers[0] / min(view.shape[1:3])
                 votes += 1
         if votes >= 2:
             return True
-    return False
+    return close is True and votes == 1 and _close_portrait_vote(frames[:count+2], 0, count, anchor)
 
 
-def _repair_pair_start(frames, reference, story, rows):
+def _repair_pair_start(frames, reference, story, rows, close=False):
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
             or reference.shape[0] != 1 or reference.shape[-1] != 3
             or not reference.is_floating_point() or min(reference.shape[1:3]) < 96
@@ -557,7 +582,7 @@ def _repair_pair_start(frames, reference, story, rows):
                  r"opening|begins?|starts?|reveal\w*|flash\w*|fade\w*)\b", story):
         return None
     n = _opening_count(frames)
-    if not n or not _opening_portrait(frames, reference, n):
+    if not n or not _opening_portrait(frames, reference, n, close):
         return None
     from .prefix_motion import smooth_prefix
     fixed = smooth_prefix(frames, n, frames)
@@ -567,7 +592,7 @@ def _repair_pair_start(frames, reference, story, rows):
 
 
 
-def _repeated_static_gaps(frames, row, story):
+def _repeated_static_gaps(frames, row, story, close=False):
     """Propose up to two events separated by a stable interval. Never edit a head here."""
     h, w = frames.shape[1:3]
     preview = frames[:, ::max(1, h // 72), ::max(1, w // 72)].detach().float()
@@ -584,7 +609,7 @@ def _repeated_static_gaps(frames, row, story):
         _, c, d = cuts
         if c < 13 or d + 5 > len(frames) or d - c > 3 or delta[1:c-1].max() > .035:
             return None
-        if _pair_gap(frames[1:], row, story) != (c-1, d-1):
+        if _pair_gap(frames[1:], row, story, close) != (c-1, d-1):
             return None
         fixed = frames.clone()
         for j in range(c, d):
@@ -598,9 +623,9 @@ def _repeated_static_gaps(frames, row, story):
     mid = (b + c) // 2
     if min(mid, len(frames) - mid) < 12 or delta[b:c-1].max() > .035:
         return None
-    if _pair_gap(frames[:mid], row, story) != (a, b):
+    if _pair_gap(frames[:mid], row, story, close) != (a, b):
         return None
-    if _pair_gap(frames[mid:], row, story) != (c-mid, d-mid):
+    if _pair_gap(frames[mid:], row, story, close) != (c-mid, d-mid):
         return None
     fixed = frames.clone()
     for left, right in ((a, b), (c, d)):
@@ -609,7 +634,7 @@ def _repeated_static_gaps(frames, row, story):
     return fixed, b-a+d-c, False
 
 
-def _static_edge_portrait(frames, reference, story, neighbor, first):
+def _static_edge_portrait(frames, reference, story, neighbor, first, close=False):
     """One isolated portrait at a static edge. Never borrow pixels across a cut."""
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
             or reference.shape[0] != 1 or reference.shape[-1] != 3
@@ -657,7 +682,7 @@ def _static_edge_portrait(frames, reference, story, neighbor, first):
         if adjacent is None or not torch.isfinite(adjacent).all() or (adjacent-view[i]).abs().mean((1,2,3)).min() < .21:
             return None
     check = [i, i-1, i+1 if i+1 < n else i-2, 0 if i>1 else n-1]
-    if not _opening_portrait(frames[check], reference, 1):
+    if not _opening_portrait(frames[check], reference, 1, close):
         return None
     if i == n-1:
         from .prefix_motion import smooth_prefix
@@ -705,12 +730,15 @@ class PPCStaticPairInterruption:
             "repair_both_interiors": ("BOOLEAN", {"default": False}),
             "repair_repeated_portraits": ("BOOLEAN", {"default": False}),
             "repair_edge_portraits": ("BOOLEAN", {"default": False}),
+            "verify_close_portraits": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
-              repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False):
+              repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False,
+              verify_close_portraits=False):
+        close = verify_close_portraits is True
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return unchanged
@@ -739,8 +767,8 @@ class PPCStaticPairInterruption:
             return unchanged
         try:
             if repair_edge_portraits is True:
-                left = _static_edge_portrait(prior_images, product_reference, story, images, True)
-                right = _static_edge_portrait(images, product_reference, story, prior_images, False)
+                left = _static_edge_portrait(prior_images, product_reference, story, images, True, close)
+                right = _static_edge_portrait(images, product_reference, story, prior_images, False, close)
                 if left is not None or right is not None:
                     # Allow existing checks on the other shot, without recursive edge handling.
                     first, second, count = self.apply(
@@ -748,13 +776,13 @@ class PPCStaticPairInterruption:
                         story, plan_json, fps, enabled=True, repair_pair_start=repair_pair_start,
                         product_reference=product_reference, repair_second_flash=repair_second_flash,
                         repair_both_interiors=repair_both_interiors,
-                        repair_repeated_portraits=repair_repeated_portraits)
+                        repair_repeated_portraits=repair_repeated_portraits, verify_close_portraits=close)
                     return first, second, count + int(left is not None) + int(right is not None)
             if repair_repeated_portraits is True and repair_both_interiors is True:
                 # Keep the original gates for each event. At most two passes across the pair.
                 options = dict(enabled=True, repair_pair_start=repair_pair_start,
                                product_reference=product_reference, repair_second_flash=repair_second_flash,
-                               repair_both_interiors=True)
+                               repair_both_interiors=True, verify_close_portraits=close)
                 first, second, count = self.apply(images, prior_images, story, plan_json, fps, **options)
                 if count:
                     left, right, more = self.apply(second, first, story, plan_json, fps, **options)
@@ -766,7 +794,7 @@ class PPCStaticPairInterruption:
                     r"(?i)\b(?:prints?|printed|portraits?|characters?|drawings?|artwork|cartoons?|"
                     r"sketch\w*|painted|appears?|exits?|zoom\w*|opening|begins?|starts?|reveal\w*|flash\w*|fade\w*)\b", story
                 ):
-                    results = [_repeated_static_gaps(x, row, story) for x, row in zip(clips, rows)]
+                    results = [_repeated_static_gaps(x, row, story, close) for x, row in zip(clips, rows)]
                     left, right = [item[0] if item else x for item, x in zip(results, clips)]
                     total = sum(item[1] for item in results if item)
                     heads = [i for i, item in enumerate(results) if item and item[2]]
@@ -780,9 +808,9 @@ class PPCStaticPairInterruption:
                                        or (b is not right and a is left and heads == [1])):
                             return a, b, total + n
                 return unchanged
-            gaps = [_pair_gap(x, row, story) for x, row in zip(clips, rows)]
+            gaps = [_pair_gap(x, row, story, close) for x, row in zip(clips, rows)]
             if repair_pair_start is True and not any(gaps):
-                result = _repair_pair_start(prior_images, product_reference, story, rows)
+                result = _repair_pair_start(prior_images, product_reference, story, rows, close)
                 if result:
                     return result[0], images, result[1]
             # A one-frame flash cannot supply two independent portrait frames.
@@ -797,7 +825,7 @@ class PPCStaticPairInterruption:
                     return unchanged
                 if min(delta(x, right) for x in left) < .21:
                     return unchanged
-                result = _repair_pair_start(images, product_reference, story, rows)
+                result = _repair_pair_start(images, product_reference, story, rows, close)
                 if result and result[1] == 1:
                     return prior_images, result[0], 1
         except (cv2.error, OSError, ValueError, AttributeError, ImportError):

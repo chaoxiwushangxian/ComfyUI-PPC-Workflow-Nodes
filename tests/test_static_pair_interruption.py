@@ -185,3 +185,24 @@ class InterruptionTests(unittest.TestCase):
             self.assertTrue(torch.equal(first[-1], edge[-1]))
             self.assertFalse(torch.equal(edge, first))
             self.assertFalse(torch.equal(self.shot, second))
+
+    def test_close_face_requires_two_extra_matching_scales(self):
+        from yunlu_nodes.silent_boundary_portrait import _isolated_face
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["verify_close_portraits"][1]["default"], False)
+        empty = [[], [], [], [], []]
+        def hit(size):
+            return [[], [], [(round(.21*size), round(.2*size), round(.56*size))], [], []]
+        def run(flag, a, b):
+            with patch("yunlu_nodes.hand_opening.boxes", side_effect=[empty, hit(384), empty, a, b]):
+                return _isolated_face(self.shot, 17, 18, flag)
+        self.assertTrue(run(True, hit(512), hit(640)))
+        for flag in (False, None, 1, "true"):
+            self.assertFalse(run(flag, hit(512), hit(640)))
+        self.assertFalse(run(True, empty, hit(640)))
+        self.assertFalse(run(True, hit(512), empty))
+        shifted = hit(640)
+        shifted[2] = [(256, 130, 358)]
+        self.assertFalse(run(True, hit(512), shifted))
+        neighbor = hit(512)
+        neighbor[3] = neighbor[2]
+        self.assertFalse(run(True, neighbor, hit(640)))

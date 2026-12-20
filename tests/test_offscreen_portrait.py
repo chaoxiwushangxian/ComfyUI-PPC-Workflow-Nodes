@@ -194,3 +194,34 @@ class TestPortrait(unittest.TestCase):
                 for i in ids:
                     tracks[i].append((x+4*i, y, 28, 28))
                 self.assertFalse(guard._clear_following(seq, (40,70,120,120), tracks, True))
+
+    def test_authored_intro_is_preserved_before_detection(self):
+        node = PPCVisualOnlyOpeningGuard()
+        intros = (
+            '开场保留人物照片。', '以模特照开头。', '片头闪过一张照片。',
+            '先展示讲述人的脸再切商品。', '闪切到商品。',
+            'Start with a photo of the host.', 'Beginning with a headshot.',
+            'Show the speaker’s face first.', 'Cut from her face to the product.',
+            'Do not zoom. Open on the presenter.',
+        )
+        with patch.object(guard, '_face_sizes') as detect:
+            for intro in intros:
+                seg = dict(self.seg, prompt=self.seg['prompt'] + ' ' + intro)
+                with self.subTest(intro=intro):
+                    self.assertFalse(guard.eligible(seg, 24, 56))
+                    result, count = node.apply(self.images, json.dumps(seg), 24,
+                                               repair_offscreen_portrait=True)
+                    self.assertIs(result, self.images)
+                    self.assertEqual(count, 0)
+            detect.assert_not_called()
+
+    def test_negative_intro_and_quoted_dialogue_still_allow_detection(self):
+        for text in ('开头禁止露脸。', '不要先放人物照。', '包装盒有照片。', '先生递来一张照片。',
+                     'Do not start with a photo of the host.', 'Never open on the host.',
+                     'Avoid showing the speaker’s face.', 'Don’t open on the host.',
+                     '<d>开场保留人物照片。</d>', '<d>Start with a photo of the host.</d>'):
+            seg = dict(self.seg, prompt=self.seg['prompt'] + ' ' + text)
+            with self.subTest(text=text), patch.object(guard, '_face_sizes',
+                                                       return_value=[.6]*4+[0]*6):
+                self.assertTrue(guard.eligible(seg, 24, 56))
+                self.assertEqual(guard.repair(self.images, seg, 24)[1], 4)

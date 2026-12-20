@@ -15,6 +15,31 @@ _PROTECTED = re.compile(
     r"|首帧|插画|证书|闪回|蒙太奇|画中画|快切|定格|分屏|人像|人物出镜"
 )
 
+_AUTHORED_INTRO = re.compile(
+    r"(?i)闪切|(?:开场|开头|片头|第一[个幅张]?画面|最初|起始|一开始|先(?!生)|开始时)"
+    r"[^。！？\n<>]{0,26}(?:人物照|模特照|肖像|相片|照片|海报|人物卡|原图|露脸|面部|脸部|的脸|正脸|大头照|头像)"
+    r"|(?:人物照|模特照|肖像|大头照|头像|人物卡)[^。！？\n<>]{0,14}(?:开头|开场|片头|起始|切到|切至)"
+    r"|\b(?:(?:start|open|lead)(?:s|ing)?|begin(?:s|ning)?)\s+(?:with|on|from)\s+"
+    r"(?:(?:an?|the|our|this|brief|short|static|still|original|full[- ]screen)\s+){0,4}"
+    r"(?:photo|head[- ]?shot|host|presenter|speaker|model|narrator|face|still)\b"
+    r"|\b(?:cut(?:s|ting)? from|show(?:s|ing)?|reveal(?:s|ing)?)\s+"
+    r"(?:(?:the|a|his|her|their|presenter|host|speaker|model|narrator)(?:['’]s)?\s+){0,4}"
+    r"(?:face|head[- ]?shot)\b"
+)
+
+
+def _authored_intro(text):
+    """Keep requested intro inserts, excluding dialogue stripped by eligible()."""
+    for hit in _AUTHORED_INTRO.finditer(text):
+        before = text[max(0, hit.start() - 48):hit.start()]
+        context = re.split(r'[，。！？；,.!?;\n]', before)[-1].rstrip()
+        if re.search(r'(?i)(?:\b(?:no|not|never|avoid|without|don[’\x27]t|cannot|mustn[’\x27]t)(?:\s+ever)?|(?:禁止|不得|不可|不许|不要|避免|不准))$', context):
+            continue
+        if re.search(r'(?:禁止|不得|不可|不许|不要|避免|不准|不出现|不露|不展示|不保留|去掉|去除|删除)', hit.group()):
+            continue
+        return True
+    return False
+
 
 def eligible(segment, fps, count):
     if not isinstance(segment, dict) or type(fps) not in (float, int) or not 12 <= fps <= 60:
@@ -42,6 +67,7 @@ def eligible(segment, fps, count):
     if re.search(r"(?i)</?d>", body):
         return False
     return bool(not _PROTECTED.search(body)
+                and not _authored_intro(body)
                 and re.search(r"(?i)\bclose[- ]up\b", body)
                 and re.search(r"(?i)\boff[- ]screen voice[- ]?over\b", body)
                 and re.search(r"(?i)\bface (?:stays|remains) out of (?:the )?frame\b", body))

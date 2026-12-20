@@ -728,7 +728,7 @@ class RouteTest(unittest.TestCase):
                     route.PPCFixedVideoContinuation().resume(text, "context", **args)
 
     def test_late_timing_keeps_both_plans_and_rejects_edits(self):
-        for key in ("_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
+        for key in ("_FRAME_GUARD_SHA256", "_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
             prompt, original = self.partition_fixture()
             spec = json.loads(original)
             spec["partition"]["reference_text"] = "t"

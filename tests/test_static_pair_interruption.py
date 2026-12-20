@@ -206,3 +206,37 @@ class InterruptionTests(unittest.TestCase):
         neighbor = hit(512)
         neighbor[3] = neighbor[2]
         self.assertFalse(run(True, neighbor, hit(640)))
+
+    def test_reference_texture_requires_stable_source_match(self):
+        import numpy as np
+        from yunlu_nodes.silent_boundary_portrait import _reference_texture
+        image = np.random.default_rng(734).integers(0, 256, (512, 320, 3), dtype=np.uint8)
+        one = (10, 25, image[25:66, 10:51])
+        two = (10, 25, image[25:65, 10:50])
+        self.assertTrue(_reference_texture([one, two], image))
+        self.assertFalse(_reference_texture([one, two], 255-image))
+        self.assertFalse(_reference_texture([one], image))
+        for other in ((15, 25, two[2]), (10, 25, two[2][:-2]), (10, 25, 255-two[2])):
+            self.assertFalse(_reference_texture([one, other], image))
+        flat = (0, 0, image[:40, :40]*0)
+        self.assertFalse(_reference_texture([flat, flat], image*0))
+
+    def test_protected_faces_still_block_texture_exception(self):
+        from yunlu_nodes.silent_boundary_portrait import _opening_portrait
+        frames = torch.rand(4, 128, 128, 3)
+        hit = [(42, 42, 48, 48)]
+        def run(flag, detections):
+            with patch("cv2.CascadeClassifier") as detector, patch(
+                    "yunlu_nodes.silent_boundary_portrait._reference_texture", return_value=True
+            ), patch("yunlu_nodes.hand_opening.boxes", return_value=[[(80, 90, 82)]]):
+                detector.return_value.detectMultiScale.side_effect = detections+[[]]*12
+                return _opening_portrait(frames, frames[:1], 1, texture=flag)
+        self.assertTrue(run(True, [[], hit, hit]))
+        for flag in (False, 1, "true", None):
+            self.assertFalse(run(flag, [[], hit, hit]))
+        for idx in (0, 3, 4, 5, 6, 7, 8, 9):
+            sequence = [[], hit, hit]+[[]]*7
+            sequence[idx] = hit
+            self.assertFalse(run(True, sequence))
+        self.assertFalse(run(True, [[], hit*2, hit]))
+        self.assertFalse(run(True, [[], [(42, 42, 144, 144)], hit]))

@@ -521,7 +521,40 @@ def _opening_count(frames):
     return n
 
 
-def _opening_portrait(frames, reference, count, close=False):
+def _reference_texture(regions, reference):
+    """Require the same small, stationary detail in both neighbours and in the source."""
+    import cv2
+    if len(regions) != 2:
+        return False
+    (x, y, patch), (u, v, other) = regions
+    if max(abs(x-u), abs(y-v)) > 2 or max(abs(a-b) for a, b in zip(patch.shape, other.shape)) > 1:
+        return False
+    h, w = np.minimum(patch.shape, other.shape)[:2]
+    patch, other = patch[:h, :w], other[:h, :w]
+    if np.abs(patch.astype(float)-other).mean() > 4:
+        return False
+    if patch.std(axis=(0, 1)).min() < 14:
+        return False
+    for size in (512, 576, 640, 704):
+        source = cv2.resize(reference, None, fx=size/max(reference.shape[:2]),
+                            fy=size/max(reference.shape[:2]), interpolation=cv2.INTER_AREA)
+        h, w = patch.shape[:2]
+        if source.shape[0] < h or source.shape[1] < w:
+            continue
+        score = cv2.matchTemplate(source, patch, cv2.TM_CCOEFF_NORMED)
+        _, peak, _, (i, j) = cv2.minMaxLoc(score)
+        if peak < .81:
+            continue
+        match = source[j:j+h, i:i+w]
+        if all(np.abs(t.astype(float)-match).mean() < 26 and
+               cv2.matchTemplate(match, t, cv2.TM_CCOEFF_NORMED)[0, 0] >= .81
+               for t in (patch, other)):
+            return True
+    return False
+
+
+def _opening_portrait(frames, reference, count, close=False, texture=False):
+    regions = []
     import cv2
     from .hand_opening import boxes
 
@@ -541,7 +574,7 @@ def _opening_portrait(frames, reference, count, close=False):
         if not detector.read(store.getFirstTopLevelNode()):
             return False
         for size in sizes:
-            batches = (reference, frames[count:count+2], frames[-1:]) if variant == "default" else (reference,)
+            batches = (reference, frames[count:count+2], frames[-1:]) if variant == "default" else ((reference, frames[count:count+2]) if regions else (reference,))
             for batch in batches:
                 for rgb in resize(batch, size):
                     if not np.isfinite(rgb).all() or min(rgb.shape[:2]) < 64:
@@ -549,8 +582,18 @@ def _opening_portrait(frames, reference, count, close=False):
                     gray = cv2.cvtColor(np.uint8(np.clip(rgb*255+.5, 0, 255)), cv2.COLOR_RGB2GRAY)
                     minimum = (max(24, round(min(gray.shape) * .18))
                                if batch is reference and variant == "default" else 24)
-                    if len(detector.detectMultiScale(gray, 1.07, 4, minSize=(minimum, minimum))):
+                    hits = detector.detectMultiScale(gray, 1.07, 4, minSize=(minimum, minimum))
+                    if not len(hits):
+                        continue
+                    if (texture is not True or len(hits) != 1 or variant != "default"
+                            or batch is reference or len(batch) != 2):
                         return False
+                    x, y, w, h = map(int, hits[0])
+                    if max(w, h) > min(gray.shape)*.20:
+                        return False
+                    regions.append((x, y, np.uint8(rgb[y:y+h, x:x+w]*255+.5)))
+    if regions and not _reference_texture(regions, np.uint8(resize(reference, 1024)[0]*255+.5)):
+        return False
     votes = 0
     anchor = None
     for size in (304, 384, 432):
@@ -634,7 +677,7 @@ def _repeated_static_gaps(frames, row, story, close=False):
     return fixed, b-a+d-c, False
 
 
-def _static_edge_portrait(frames, reference, story, neighbor, first, close=False):
+def _static_edge_portrait(frames, reference, story, neighbor, first, close=False, texture=False):
     """One isolated portrait at a static edge. Never borrow pixels across a cut."""
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
             or reference.shape[0] != 1 or reference.shape[-1] != 3
@@ -682,7 +725,7 @@ def _static_edge_portrait(frames, reference, story, neighbor, first, close=False
         if adjacent is None or not torch.isfinite(adjacent).all() or (adjacent-view[i]).abs().mean((1,2,3)).min() < .21:
             return None
     check = [i, i-1, i+1 if i+1 < n else i-2, 0 if i>1 else n-1]
-    if not _opening_portrait(frames[check], reference, 1, close):
+    if not _opening_portrait(frames[check], reference, 1, close, texture is True and i == n-1):
         return None
     if i == n-1:
         from .prefix_motion import smooth_prefix
@@ -731,13 +774,14 @@ class PPCStaticPairInterruption:
             "repair_repeated_portraits": ("BOOLEAN", {"default": False}),
             "repair_edge_portraits": ("BOOLEAN", {"default": False}),
             "verify_close_portraits": ("BOOLEAN", {"default": False}),
+            "verify_tail_texture": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
               repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False,
-              verify_close_portraits=False):
+              verify_close_portraits=False, verify_tail_texture=False):
         close = verify_close_portraits is True
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
@@ -767,8 +811,8 @@ class PPCStaticPairInterruption:
             return unchanged
         try:
             if repair_edge_portraits is True:
-                left = _static_edge_portrait(prior_images, product_reference, story, images, True, close)
-                right = _static_edge_portrait(images, product_reference, story, prior_images, False, close)
+                left = _static_edge_portrait(prior_images, product_reference, story, images, True, close, verify_tail_texture)
+                right = _static_edge_portrait(images, product_reference, story, prior_images, False, close, verify_tail_texture)
                 if left is not None or right is not None:
                     # Allow existing checks on the other shot, without recursive edge handling.
                     first, second, count = self.apply(

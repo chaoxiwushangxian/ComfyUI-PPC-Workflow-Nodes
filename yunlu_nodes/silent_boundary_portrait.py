@@ -123,6 +123,11 @@ def find_prefix(images, previous, segment):
         return 0
     if not isinstance(previous, torch.Tensor) or previous.shape != (3, 48, 48, 3):
         return 0
+    return _portrait_frames(images, previous)
+
+
+def _portrait_frames(images, previous):
+    count = len(images)
     import cv2
 
     prev = previous.detach().float().cpu().numpy()
@@ -270,3 +275,118 @@ class PPCSilentBoundaryPortrait:
 
 
 NODE_CLASS_MAPPINGS = {"PPCSilentBoundaryPortrait": PPCSilentBoundaryPortrait}
+
+
+def _silent_pair(story, plan, first, second):
+    """A parallel pair has no populated per-shot prompt. Verify actual source fields."""
+    if not isinstance(story, str) or len(story) > 16384 or not isinstance(plan, dict):
+        return False
+    if plan.get("count") != 2 or plan.get("output_frames") != first + second:
+        return False
+    pair = plan.get("segments")
+    if not isinstance(pair, list) or len(pair) != 2:
+        return False
+    for index, length in enumerate((first, second)):
+        row = pair[index]
+        if not isinstance(row, dict) or row.get("visual_only") is not bool(index):
+            return False
+        for key, value in (("shot", index), ("segment_index", index), ("keep_count", length),
+                           ("keep_start", 0), ("output_start", first if index else 0)):
+            if type(row.get(key)) is not int or row[key] != value:
+                return False
+        if row.get("guide_enabled") is not False or row.get("continuation") is not False:
+            return False
+        if row.get("source_blocks") != ([] if index else [0]):
+            return False
+        if any(row.get(k) for k in (
+            "first_frame_enabled", "last_frame_enabled", "locked_first_frame",
+            "protected_ranges", "protected_frames", "guide_image", "guide_video",
+            "source_video", "reference_video", "authored_shot_windows", "authored_insert",
+            "carry_image", "raw_passthrough", "transition", "action_provenance",
+            "boundary_image_inherit", "authored_insert_windows", "prompt", "bindings",
+            "original_slots",
+        )):
+            return False
+    if pair[1].get("text") != "" or pair[1].get("speaker_units"):
+        return False
+    if re.findall(r"(?i)\[shot\s+(\d+)\]", story) != ["1", "2"]:
+        return False
+    if story.count("[Shot 1]") != 1 or story.count("[Shot 2]") != 1:
+        return False
+    head, _, body = story.partition("[Shot 1]")
+    first_body, _, last = body.partition("[Shot 2]")
+    lines = re.findall(r"<d>\[Chinese\]([^<>]{1,30})</d>", first_body)
+    if len(lines) != 1 or lines[0] != pair[0].get("text") or story.count("<d>") != 1:
+        return False
+    if not re.search(r"(?i)off.screen voiceover", first_body):
+        return False
+    if not re.search(r"(?i)retention_analysis:[^\[]*?\bno people(?:, no| or) hands\.", head):
+        return False
+    if not re.match(r"(?is)^\s*(?:Hold for [234] seconds\.\s*)?Close.up\b", last):
+        return False
+    if not re.search(r"(?i)same angle\.", last) or not re.search(
+        r"(?i)No dialogue\.\s*overall_soundscape:", last
+    ):
+        return False
+    if not all("<Picture 1>" in x for x in (head, first_body, last)):
+        return False
+    visual = story.replace("<d>[Chinese]" + lines[0] + "</d>", "")
+    visual = re.sub(r"(?i)no people(?:, no| or) hands\.|<Picture 1>|<Subject 1>|off.screen (?:narrator|voiceover)", "", visual)
+    return not (re.search(protect, visual) or re.search(actor, visual) or re.search(
+        r"(?i)<d\b|\b(?:photo|painting|graphic|screen|sticker|model|mannequin|statue|"
+        r"mascot|illustration|doll|cut to|locked first|overlay|transition|mirror|reflection|poster|photograph|portrait|person|face|image of a person)s?\b",
+        visual,
+    ))
+
+
+class PPCSilentPairPortrait:
+    """Only for an already selected off-screen studio pair. No audio or guide edits."""
+    CATEGORY = "PPC/Shot isolation"
+    FUNCTION = "apply"
+    RETURN_TYPES = ("IMAGE", "INT")
+    RETURN_NAMES = ("images", "removed_prefix_frames")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {
+            "images": ("IMAGE",), "prior_images": ("IMAGE",),
+            "story": ("STRING", {"forceInput": True}),
+            "plan_json": ("STRING", {"forceInput": True}),
+            "fps": ("FLOAT", {"default": 24.0}),
+            "enabled": ("BOOLEAN", {"default": False}),
+        }}
+
+    def apply(self, images, prior_images, story, plan_json, fps, enabled=False):
+        if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
+            return images, 0
+        for clip in (images, prior_images):
+            if (not isinstance(clip, torch.Tensor) or clip.ndim != 4 or clip.shape[-1] != 3
+                    or not clip.is_floating_point() or min(clip.shape[1:3]) < 96
+                    or not 24 <= len(clip) <= 144):
+                return images, 0
+        if prior_images.shape[1:] != images.shape[1:]:
+            return images, 0
+        try:
+            if not _silent_pair(story, json.loads(plan_json), len(prior_images), len(images)):
+                return images, 0
+        except (ValueError, RecursionError):
+            return images, 0
+        try:
+            import cv2
+        except ImportError:
+            return images, 0
+        try:
+            previous = torch.from_numpy(plane(prior_images[-3:]))
+            k = _portrait_frames(images, previous)
+            if not 1 <= k <= 8:
+                return images, 0
+            from .prefix_motion import smooth_prefix
+            fixed = smooth_prefix(images, k, images)
+            if fixed is images:
+                return images, 0
+            return fixed, k
+        except (ValueError, TypeError, cv2.error):
+            return images, 0
+
+
+NODE_CLASS_MAPPINGS["PPCSilentPairPortrait"] = PPCSilentPairPortrait

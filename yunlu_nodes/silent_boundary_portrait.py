@@ -390,3 +390,120 @@ class PPCSilentPairPortrait:
 
 
 NODE_CLASS_MAPPINGS["PPCSilentPairPortrait"] = PPCSilentPairPortrait
+
+
+def _isolated_face(frames, start, end):
+    """Require a stationary large face at two scales and absent on both sides."""
+    from .hand_opening import boxes
+
+    votes = 0
+    for size in (304, 384, 432):
+        window = frames[start - 2:end + 2].movedim(-1, 1).float()
+        view = torch.nn.functional.interpolate(
+            window, scale_factor=size / max(frames.shape[1:3]), mode="area"
+        ).movedim(1, -1).detach().cpu().numpy()
+        hits = boxes(view)
+        if len(hits) != len(window) or any(hits[:2] + hits[-2:]):
+            return False
+        if not all(len(v) == 1 for v in hits[2:-2]):
+            continue
+        centers = np.array([v[0] for v in hits[2:-2]])
+        if np.ptp(centers, axis=0).max() > centers[0, 2] * 0.16:
+            return False
+        votes += 1
+        if votes >= 2:
+            return True
+    return False
+
+
+def _pair_gap(frames, row, story):
+    from . import middle
+
+    # Reject quiet pairs before the more expensive area reduction. Never edit from this screen.
+    h, w = frames.shape[1:3]
+    preview = frames[:, ::max(1, h // 72), ::max(1, w // 72)].detach().float()
+    changes = preview.diff(dim=0).abs().mean((1, 2, 3))
+    if (changes > 0.075).count_nonzero().item() < 2:
+        return None
+    view = middle.small(frames)
+    if view is None:
+        return None
+    # Use only the cut locations. The ordinary shot classifier retains its own gates.
+    issues = middle.inspect(view, row, story)
+    if len(issues) != 1:
+        return None
+    item = issues[0]
+    a, b = item["start"], item["end"]
+    if (item["where"] != "middle" or item["reason"] != "jump"
+            or not 1 <= b-a <= 3 or a < 5 or b + 5 > len(view)):
+        return None
+    delta = view.diff(dim=0).abs().mean((1, 2, 3))
+    if torch.where(delta > 0.145)[0].tolist() != [a-1, b-1]:
+        return None
+    if min(delta[a-1], delta[b-1]) < 0.21 or (b > a+1 and delta[a:b-1].max() > 0.035):
+        return None
+    if max(delta[a-5:a-1].max(), delta[b:b+4].max()) > 0.035:
+        return None
+    gap = (view[a-1] - view[b]).abs()
+    if (gap.mean() > 0.027 or (gap.amax(-1) > 0.14).float().mean() > 0.01
+            or middle.unsafe_motion(view, a, b)):
+        return None
+    if not _isolated_face(frames, a, b):
+        return None
+    return a, b
+
+
+class PPCStaticPairInterruption:
+    """Conservative interior repair for a selected two-shot product voiceover."""
+    CATEGORY = "PPC/Shot isolation"
+    FUNCTION = "apply"
+    RETURN_TYPES = ("IMAGE", "IMAGE", "INT")
+    RETURN_NAMES = ("prior_images", "images", "repaired_frames")
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return PPCSilentPairPortrait.INPUT_TYPES()
+
+    def apply(self, images, prior_images, story, plan_json, fps, enabled=False):
+        unchanged = prior_images, images, 0
+        if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
+            return unchanged
+        clips = (prior_images, images)
+        if any(not isinstance(x, torch.Tensor) or x.ndim != 4 or x.shape[-1] != 3
+               or not x.is_floating_point() or not 24 <= len(x) <= 144
+               or min(x.shape[1:3]) < 96 for x in clips):
+            return unchanged
+        if prior_images.shape[1:] != images.shape[1:]:
+            return unchanged
+        try:
+            plan = json.loads(plan_json)
+            if not _silent_pair(story, plan, len(prior_images), len(images)):
+                return unchanged
+            from . import middle
+            import cv2
+        except (ImportError, ValueError, RecursionError):
+            return unchanged
+        rows = plan["segments"]
+        if not middle.eligible(rows[1], story, exact_static=True):
+            return unchanged
+        if not re.search(r"(?i)\[Shot 1\]\s*(?:medium|wide)\b", story):
+            return unchanged
+        if re.search(r"(?i)\b(?:track\w*|pan|tilt|push|slide|speed|rotate\w*|moving|motion|"
+                     r"dynamic|whip|timelapse|handheld|roll\w*|swing\w*|rapid|fast|action)\b", story):
+            return unchanged
+        try:
+            gaps = [_pair_gap(x, row, story) for x, row in zip(clips, rows)]
+        except (cv2.error, OSError, ValueError, AttributeError, ImportError):
+            return unchanged
+        if sum(bool(x) for x in gaps) != 1:
+            return unchanged
+        i = 0 if gaps[0] else 1
+        a, b = gaps[i]
+        original = clips[i]
+        fixed = original.clone()
+        for index in range(a, b):
+            fixed[index] = torch.lerp(original[a-1], original[b], (index-a+1)/(b-a+1))
+        return (fixed, images, b-a) if not i else (prior_images, fixed, b-a)
+
+
+NODE_CLASS_MAPPINGS["PPCStaticPairInterruption"] = PPCStaticPairInterruption

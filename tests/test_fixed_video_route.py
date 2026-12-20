@@ -726,3 +726,34 @@ class RouteTest(unittest.TestCase):
                 args["dynprompt"].get_node("local.next")["inputs"]["timing"] = ["local.unused", 0]
                 with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
                     route.PPCFixedVideoContinuation().resume(text, "context", **args)
+
+    def test_reference_text_external_link_and_value(self):
+        prompt, plan = self.partition_fixture()
+        spec = json.loads(plan)
+        spec["partition"]["reference_text"] = "t"
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        op = route.PPCFixedVideoContinuation()
+        self.assertEqual(op.INPUT_TYPES()["optional"]["reference_text"][0], "STRING")
+        with patch.object(route, "_REFERENCE_TEXT_SHA256", digest(plan)):
+            for voice in (False, True, None, "false", 0):
+                args = self.stage(prompt, plan, voice)
+                edge = args["dynprompt"].get_node("local.next")["inputs"]
+                self.assertEqual(edge["reference_text"], ["t", 0])
+                for text in ("", "line 1\nline 2", '{"label":"slot 1"}'):
+                    result = op.resume("time", "context", **args, reference_text=text)
+                    self.assertEqual(result["expand"]["c"].inputs["z"], text)
+                    self.assertEqual("fourth" in result["expand"]["c"].inputs, voice is False)
+                for invalid in (None, False, 123, ["t", 0]):
+                    with self.assertRaisesRegex(ValueError, "Invalid reference text"):
+                        op.resume("time", "context", **args, reference_text=invalid)
+                edge["reference_text"] = ["t", 1]
+                with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
+                    op.resume("time", "context", **args, reference_text="text")
+
+    def test_reference_text_not_accepted_for_previous_plan(self):
+        prompt, plan = self.partition_fixture()
+        with patch.object(route, "_SELECTED_TIMING_SHA256", digest(plan)):
+            args = self.stage(prompt, plan, False)
+            with self.assertRaisesRegex(ValueError, "Unexpected reference text"):
+                route.PPCFixedVideoContinuation().resume("time", "context", **args, reference_text="text")

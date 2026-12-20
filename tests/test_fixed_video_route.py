@@ -880,6 +880,25 @@ class RouteTest(unittest.TestCase):
                 self.assertEqual(result["result"], (["local.c", 0],))
                 self.assertEqual(set(result["expand"]), {"a", "b", "c"})
 
+    def test_lean_continuation_drops_only_inactive_branch(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["base"]["other"] = ["Extra", {"parent": ["t", 0]}]
+        spec["base"]["c"][1]["optional"] = ["other", 0]
+        spec["routes"]["000001"]["links"]["c"] = {"optional": ["t", 0]}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        flags = {"flag" + str(i): i == 5 for i in range(6)}
+        with patch.object(route, "_LEAN_CONTINUE_SHA256", digest(plan)):
+            pending = self.stage(prompt, plan, True)
+            result = route.PPCFixedVideoContinuation().resume("one", "two", **pending)
+            self.assertNotIn("other", result["expand"])
+            self.assertEqual(result["expand"]["c"].inputs["optional"], ["t", 0])
+            flags["flag0"] = True
+            full = self.obj.assemble(plan, prompt, "x", **flags)
+            self.assertIn("other", full["expand"])
+            self.assertEqual(full["expand"]["c"].inputs["optional"], ["local.other", 0])
+
     def test_guarded_reference_continuation_is_task_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

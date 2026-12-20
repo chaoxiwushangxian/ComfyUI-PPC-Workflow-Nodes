@@ -858,6 +858,24 @@ class RouteTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     node.resume("time", "context", **args, reference_text="text")
 
+    def test_guarded_reference_continuation_is_task_local(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["partition"]["reference_text"] = "t"
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_JOINT1981_SHA256", digest(plan)):
+            runs = [self.stage(json.loads(json.dumps(prompt)), plan, False) for _ in range(2)]
+            for index in (0, 1, 0):
+                values = ["clock", "context", "validated-" + str(index)]
+                result = op.resume(*values[:2], **runs[index], reference_text=values[2])
+                inputs = result["expand"]["c"].inputs
+                self.assertEqual([inputs[k] for k in "xyz"], values)
+            runs[0]["dynprompt"].get_node("local.next")["inputs"]["reference_text"] = ["local.a", 0]
+            with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
+                op.resume("clock", "context", **runs[0], reference_text="validated")
+
     def test_scene_timing_context_fanout_stays_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

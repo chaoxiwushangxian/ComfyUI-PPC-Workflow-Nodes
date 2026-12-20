@@ -305,8 +305,14 @@ def _silent_pair(story, plan, first, second):
             return False
         if row.get("source_blocks") != ([] if index else [0]):
             return False
+        # Both paired repairs can alter timing. Respect protected cuts on either side.
+        if any(row.get(k) is not None for k in ("authored_start", "authored_end")):
+            return False
         if any(row.get(k) for k in (
             "first_frame_enabled", "last_frame_enabled", "locked_first_frame",
+            "locked_last_frame", "authored_insert_enabled", "same_take_group",
+            "internal_split_origin", "local_cut_frames", "check_cut_only",
+            "locked_speech_windows",
             "protected_ranges", "protected_frames", "guide_image", "guide_video",
             "source_video", "reference_video", "authored_shot_windows", "authored_insert",
             "carry_image", "raw_passthrough", "transition", "action_provenance",

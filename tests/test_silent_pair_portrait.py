@@ -28,6 +28,23 @@ class PairPortraitTests(unittest.TestCase):
     def check(self, story):
         return _silent_pair(story, self.plan, 48, 48)
 
+    def test_protected_pair_edits(self):
+        for i in range(2):
+            for key, value in (
+                ("locked_last_frame", True), ("authored_insert_enabled", True),
+                ("same_take_group", "group"), ("internal_split_origin", "part"),
+                ("local_cut_frames", [12]), ("check_cut_only", True),
+                ("locked_speech_windows", [[0, 32]]), ("authored_start", 0),
+                ("authored_end", 48),
+            ):
+                with self.subTest(index=i, field=key):
+                    row = self.plan["segments"][i]
+                    row[key] = value
+                    self.assertFalse(self.check(self.story))
+                    row[key] = None if key.startswith("authored_") else False
+                    self.assertTrue(self.check(self.story))
+                    del row[key]
+
     def test_intent(self):
         self.assertTrue(self.check(self.story))
         self.assertTrue(self.check(self.story.replace("spool", "jar")))

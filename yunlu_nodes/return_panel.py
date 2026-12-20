@@ -287,7 +287,7 @@ class LocalFaces:
         return self.boxes
 
 
-def detect(x, s, fps, det):
+def detect(x, s, fps, det, *, single=False):
     n = round(fps * 0.1)
     length = round(0.5 * fps)
 
@@ -306,9 +306,9 @@ def detect(x, s, fps, det):
     changes = np.abs(np.diff(thumbs, axis=0)).mean((1, 2))
     k = 1 + int(np.argmax(changes[:n]))
     if (
-        k < 2
+        (k < 2 and single is not True)
         or changes[k - 1] < 0.2
-        or changes[: k - 1].max() > 0.04
+        or (k > 1 and changes[: k - 1].max() > 0.04)
         or changes[k : k + 5].max() > 0.04
     ):
         return 0
@@ -617,7 +617,7 @@ def choose(frames, k):
     return ids, result, before, after
 
 
-def repair_return(images, segment, fps):
+def repair_return(images, segment, fps, *, single=False):
     import torch
 
     if (
@@ -653,6 +653,13 @@ def repair_return(images, segment, fps):
     try:
         head = np.stack([gray(f) for f in images[: round(1.5 * fps)]])
         k = guarded(head, segment, fps)
+        if not k and single is True:
+            from .single_flash import printed_return
+            if printed_return(head, segment, fps):
+                from .prefix_motion import smooth_prefix
+                fixed = smooth_prefix(images, 1, None, speaking=True)
+                if fixed is not None:
+                    return fixed, 1
         if not k:
             return images, 0
         small = np.stack(

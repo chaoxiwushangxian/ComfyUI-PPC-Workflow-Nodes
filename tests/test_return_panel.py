@@ -125,3 +125,60 @@ class ReturnPanelTests(unittest.TestCase):
         with patch.object(m, "cv2", None):
             x = torch.zeros((36, 180, 180, 3))
             self.assertIs(m.repair_return(x, self.s, 24)[0], x)
+
+    @unittest.skipIf(m.cv2 is None, "opencv unavailable")
+    def test_isolated_print_requires_clean_return(self):
+        from yunlu_nodes.single_flash import printed_return
+        z = np.zeros((36, 288, 192), dtype=np.uint8)
+        z[0] = 180
+        with patch.object(m, "detect", return_value=1) as detect:
+            self.assertTrue(printed_return(z, self.s, 24))
+            self.assertIs(detect.call_args.kwargs["single"], True)
+            for key in ("authored_insert", "locked_first_frame", "protected_ranges", "source_video"):
+                self.assertFalse(printed_return(z, dict(self.s, **{key: True}), 24))
+            self.assertFalse(printed_return(z, self.s, 25))
+            z[20:] = 90
+            self.assertFalse(printed_return(z, self.s, 24))
+            z[1] = 180
+            self.assertFalse(printed_return(z, self.s, 24))
+            detect.assert_called_once()
+
+    @unittest.skipIf(m.cv2 is None, "opencv unavailable")
+    def test_single_preserves_lip_indices(self):
+        x = torch.rand((36, 180, 180, 3))
+        fixed = x.clone()
+        fixed[0] = fixed[1]
+        def run(flag):
+            return Node().apply(x, json.dumps(self.s), 24, repair_return_panel=True,
+                                smooth_confirmed_prefix=True, repair_single_flash=flag)
+        with patch.object(m, "guarded", return_value=0), patch(
+            "yunlu_nodes.single_flash.printed_return", return_value=True
+        ) as probe, patch("yunlu_nodes.prefix_motion.smooth_prefix", return_value=None) as smooth:
+            for flag in (False, None, 1, "true"):
+                self.assertIs(run(flag)[0], x)
+            probe.assert_not_called()
+            self.assertIs(run(True)[0], x)
+            smooth.reset_mock()
+            smooth.return_value = fixed
+            result, count = run(True)
+            self.assertEqual(count, 1)
+            self.assertTrue(torch.equal(result[1:], x[1:]))
+            smooth.assert_called_once()
+            self.assertIs(smooth.call_args.kwargs["speaking"], True)
+
+    def test_no_single_for_authored_or_unsuitable_motion(self):
+        from yunlu_nodes.single_flash import fast_to_steady
+        s = dict(prompt="[Shot 1] The ball lands and settles.", visual_only=True,
+                 original_slots=[1], keep_count=36, output_start=20, keep_start=0,
+                 text="", speaker_units=[], source_blocks=[], continuation=False,
+                 guide_enabled=False)
+        x = torch.zeros(36, 180, 180, 3)
+        with patch("yunlu_nodes.silent_boundary_portrait.plane") as plane:
+            for key in ("authored_shot_windows", "source_video", "protected_frames",
+                        "guide_image", "first_frame_enabled", "source_blocks", "continuation"):
+                self.assertIsNone(fast_to_steady(x, dict(s, **{key: True}), 24))
+            for term in ("poster", "person", "montage", "flashback", "first frame"):
+                self.assertIsNone(fast_to_steady(x, dict(s, prompt=s["prompt"]+" "+term), 24))
+            self.assertIsNone(fast_to_steady(x, s, 30))
+            plane.assert_not_called()
+        self.assertIsNone(fast_to_steady(x, s, 24))

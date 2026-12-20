@@ -415,7 +415,12 @@ class PPCVisualOnlyOpeningGuard:
         if repair_return_panel is True and isinstance(segment, dict):
             from .return_panel import repair_return
             if not AUTHORED_SCREEN.search(str(segment.get("prompt", ""))):
-                repaired, removed = repair_return(images, segment, fps)
+                if repair_single_flash is True and smooth_confirmed_prefix is True:
+                    repaired, removed = repair_return(images, segment, fps, single=True)
+                    if removed == 1:
+                        return repaired, removed
+                else:
+                    repaired, removed = repair_return(images, segment, fps)
                 if removed:
                     if smooth_confirmed_prefix is True:
                         from .prefix_motion import smooth_prefix
@@ -452,6 +457,11 @@ class PPCVisualOnlyOpeningGuard:
                 fixed = images.clone()
                 fixed[:chrome] = images[chrome:chrome+1]
                 return fixed, chrome
+        if not k and repair_single_flash is True and smooth_confirmed_prefix is True:
+            from .single_flash import fast_to_steady
+            fixed = fast_to_steady(images, segment, fps)
+            if fixed is not None:
+                return fixed, 1
         if not k:return images,0
         if k == 1 and fps == 24 and repair_single_flash is True and smooth_confirmed_prefix is True:
             from .prefix_motion import smooth_prefix

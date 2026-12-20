@@ -392,10 +392,11 @@ class PPCVisualOnlyOpeningGuard:
                             "preserve_device_motion":("BOOLEAN", {"default":False}),
                             "repair_offscreen_portrait":("BOOLEAN", {"default":False}),
                             "repair_return_panel":("BOOLEAN", {"default":False}),
-                            "smooth_confirmed_prefix":("BOOLEAN", {"default":False})}}
+                            "smooth_confirmed_prefix":("BOOLEAN", {"default":False}),
+                            "repair_single_flash":("BOOLEAN", {"default":False})}}
     def apply(self, images, segment_json, fps, confirm_reference_page=False,
               repair_fading_device_prefix=False, preserve_device_motion=False,
-              repair_offscreen_portrait=False, repair_return_panel=False, smooth_confirmed_prefix=False, **reference_inputs):
+              repair_offscreen_portrait=False, repair_return_panel=False, smooth_confirmed_prefix=False, repair_single_flash=False, **reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
@@ -422,11 +423,19 @@ class PPCVisualOnlyOpeningGuard:
                     return repaired, removed
         if repair_offscreen_portrait is True:
             from .offscreen_portrait import repair
-            fixed, removed = repair(images, segment, fps)
+            if repair_single_flash is True and smooth_confirmed_prefix is True:
+                fixed, removed = repair(images, segment, fps, single=True)
+            else:
+                fixed, removed = repair(images, segment, fps)
             if removed:
                 if smooth_confirmed_prefix is True:
                     from .prefix_motion import smooth_prefix
-                    fixed = smooth_prefix(images, removed, fixed)
+                    if removed == 1:
+                        fixed = smooth_prefix(images, removed, images)
+                        if fixed is images:
+                            return images, 0
+                    else:
+                        fixed = smooth_prefix(images, removed, fixed)
                 return fixed, removed
         if preserve_device_motion and repair_fading_device_prefix:
             restored = _moving_device(images, segment, fps)
@@ -444,6 +453,16 @@ class PPCVisualOnlyOpeningGuard:
                 fixed[:chrome] = images[chrome:chrome+1]
                 return fixed, chrome
         if not k:return images,0
+        if k == 1 and fps == 24 and repair_single_flash is True and smooth_confirmed_prefix is True:
+            from .prefix_motion import smooth_prefix
+            from .silent_boundary_portrait import eligible
+            if eligible(segment) and not any(segment.get(key) for key in (
+                "protected_frames", "protected_ranges", "authored_insert", "locked_first_frame",
+                "last_frame_enabled", "reference_video", "transition", "guide_video", "source_video",
+            )):
+                fixed = smooth_prefix(images, 1, None)
+                if fixed is not None:
+                    return fixed, 1
         # Retime valid visual frames within this one shot. Sound and shot boundary are untouched.
         indices=torch.linspace(k,len(images)-1,len(images),device="cpu").round().long()
         return images.cpu().index_select(0,indices),k

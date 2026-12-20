@@ -67,7 +67,7 @@ def _face_sizes(frames):
     return values
 
 
-def detect_prefix(frames, fps):
+def detect_prefix(frames, fps, *, single=False):
     import cv2
 
     window = max(4, round(fps / 4))
@@ -78,7 +78,7 @@ def detect_prefix(frames, fps):
                       for x in frames[:limit + window]]).astype(np.float32) / 255
     diffs = np.abs(np.diff(thumb, axis=0)).mean((1, 2, 3))
     k = int(diffs[:limit].argmax()) + 1
-    if (k < 2 or diffs[k-1] < .17 or diffs[:k-1].max() > .045
+    if ((k == 1 and (single is not True or diffs[0] < .24)) or diffs[k-1] < .17 or (k > 1 and diffs[:k-1].max() > .045)
             or diffs[k:k+window-1].max() > .045):
         return 0
     a, b = (v - v.mean((0, 1)) for v in thumb[k-1:k+1])
@@ -90,10 +90,30 @@ def detect_prefix(frames, fps):
         return 0
     if len(sizes) != k + window or min(sizes[:k]) < .42 or any(sizes[k:]):
         return 0
+    if k == 1:
+        # One frame has no second observation. Require an independent classifier.
+        try:
+            path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
+            fs = cv2.FileStorage(path.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+            detector = cv2.CascadeClassifier()
+            if not detector.read(fs.getFirstTopLevelNode()):
+                return 0
+            short = min(frames.shape[1:3])
+            for i, rgb in enumerate(frames[:1+window]):
+                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+                boxes = detector.detectMultiScale(gray, 1.08, 5, minSize=(28, 28))
+                if i == 0:
+                    strong = [b for b in boxes if abs(b[2]/short - sizes[0]) < .10 and b[2] >= .42 * short]
+                    if len(strong) != 1:
+                        return 0
+                elif len(boxes):
+                    return 0
+        except (cv2.error, OSError, ValueError, AttributeError):
+            return 0
     return k
 
 
-def repair(images, segment, fps):
+def repair(images, segment, fps, *, single=False):
     import torch
 
     if (not isinstance(images, torch.Tensor) or images.ndim != 4 or images.shape[-1] != 3
@@ -113,10 +133,31 @@ def repair(images, segment, fps):
         frames = prefix.cpu().float().numpy()
         if not np.isfinite(frames).all():
             return images, 0
-        k = detect_prefix(np.rint(np.clip(frames, 0, 1) * 255).astype(np.uint8), fps)
+        allow = single is True and fps == 24 and not any(segment.get(key) for key in (
+            "locked_first_frame", "locked_last_frame", "authored_insert", "protected_frames",
+            "protected_ranges", "source_video", "reference_video", "guide_image", "guide_video",
+            "transition", "authored_insert_enabled", "local_cut_frames",
+        ))
+        provenance = segment.get("action_provenance")
+        if allow and provenance:
+            allow = (isinstance(provenance, list) and len(provenance) == 1
+                     and isinstance(provenance[0], dict)
+                     and [provenance[0].get("source_block")] == segment["source_blocks"]
+                     and all(_offscreen_action(provenance[0].get(key))
+                             for key in ("original_action", "reference_mapped_action")))
+        k = detect_prefix(np.rint(np.clip(frames, 0, 1) * 255).astype(np.uint8), fps, single=allow)
     except (ImportError, OSError, AttributeError, ValueError):
         return images, 0
     if not k:
         return images, 0
     indices = torch.linspace(k, len(images)-1, len(images), device="cpu").round().long()
     return images.index_select(0, indices.to(images.device)), k
+
+
+def _offscreen_action(text):
+    return (isinstance(text, str) and len(text) <= 32768 and not _PROTECTED.search(text)
+            and re.search(r"(?i)\boff[- ]screen voice[- ]?over\b", text)
+            and re.search(r"(?i)\bclose[- ]up\b", text)
+            and not re.search(r"(?i)\b(?:walks? into|appears? on|on[- ]camera|talks? to|"
+                              r"mouth|lip[s]?|smil\w*|glanc\w*|passerby|crowd|headshot|"
+                              r"facial|selfie|portrait|face on|printed face|actor|host|model)\b", text))

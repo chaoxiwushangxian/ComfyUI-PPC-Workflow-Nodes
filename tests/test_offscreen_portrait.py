@@ -70,3 +70,53 @@ class TestPortrait(unittest.TestCase):
                            [a]*4+[b,a]+[b]*50, [a]*4+[(a/2+b/2).astype(np.uint8)]+[b]*51):
                 self.assertEqual(guard.detect_prefix(np.stack(frames),24),0)
             detect.assert_not_called()
+
+    def test_single_flash_requires_confirmation_and_opt_in(self):
+        node = PPCVisualOnlyOpeningGuard()
+        self.assertIs(node.INPUT_TYPES()["optional"]["repair_single_flash"][1]["default"], False)
+        arr = self.images.clone()
+        arr[1:] = self.images[-1]
+        with patch.object(guard, "detect_prefix", return_value=0) as detect:
+            for flag in (False, None, 1, "true", True):
+                node.apply(arr, json.dumps(self.seg), 24, repair_offscreen_portrait=True,
+                           smooth_confirmed_prefix=True, repair_single_flash=flag)
+                self.assertIs(detect.call_args.kwargs["single"], flag is True)
+            for key in ("locked_first_frame", "protected_frames", "authored_insert", "source_video",
+                        "transition", "guide_image", "action_provenance"):
+                guard.repair(arr, dict(self.seg, **{key: True}), 24, single=True)
+                self.assertIs(detect.call_args.kwargs["single"], False)
+
+    def test_action_provenance(self):
+        valid = "Close-up. Off-screen voiceover."
+        with patch.object(guard, "detect_prefix", return_value=0) as detect:
+            for original, ok in [(valid, True), ("Close-up of a host.", False),
+                                 (valid+" A portrait.", False), (None, False)]:
+                row = dict(source_block=1, original_action=original, reference_mapped_action=valid)
+                guard.repair(self.images, dict(self.seg, action_provenance=[row]), 24, single=True)
+                self.assertEqual(bool(detect.call_args.kwargs["single"]), ok)
+
+    def test_single_preserves_original_when_motion_rejected(self):
+        node = PPCVisualOnlyOpeningGuard()
+        with patch.object(guard, "detect_prefix", return_value=1), patch(
+                "yunlu_nodes.prefix_motion.smooth_prefix", return_value=self.images):
+            result, n = node.apply(self.images, json.dumps(self.seg), 24, repair_offscreen_portrait=True,
+                                   smooth_confirmed_prefix=True, repair_single_flash=True)
+            self.assertIs(self.images, result)
+            self.assertEqual(n, 0)
+
+    def test_single_two_cascades(self):
+        import cv2
+        a = self.frames[0].copy()
+        b = self.frames[-1].copy()
+        frames = np.stack([a]+[b]*55)
+        with patch.object(guard, "_face_sizes", return_value=[.6]+[0]*6), patch.object(
+            cv2, "CascadeClassifier"
+        ) as classifier:
+            detect = classifier.return_value.detectMultiScale
+            detect.side_effect = [[(1, 1, 56, 56)]] + [[]]*6
+            self.assertEqual(guard.detect_prefix(frames, 24, single=True), 1)
+            for hits in ([], [(1, 1, 29, 29)], [(1, 1, 56, 56)]*2):
+                detect.side_effect = [hits]
+                self.assertEqual(guard.detect_prefix(frames, 24, single=True), 0)
+            detect.side_effect = [[(1, 1, 56, 56)]]*2
+            self.assertEqual(guard.detect_prefix(frames, 24, single=True), 0)

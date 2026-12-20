@@ -4,6 +4,7 @@ import re
 import torch
 import torch.nn.functional as F
 from .spoken_reference_guard import permitted_slots
+from .opening_edit_scope import protected_opening
 
 DIRECTED_CHANGE = re.compile(r"\b(?:jump cut|hard cut|cut to|smash cut|flashback|flash frame|strobe|montage|fade[- ]?in|crossfade|freeze[- ]?frame|timelapse)\b|闪白|闪黑|闪回|快切|硬切到|蒙太奇|淡入|渐亮|定格|首帧锁定", re.I)
 AUTHORED_SCREEN = re.compile(r"录屏|播放器|带界面|截图原样|界面入画|原图原样|screen recording|player interface|screen capture|show the interface|unmodified (?:still|image)|locked first frame", re.I)
@@ -278,7 +279,7 @@ def authored_cut_repairs(images, segment, fps, references=(), confirm_reference_
     radius = round(fps / 4)
     for i, window in enumerate(windows):
         meta = window.get("metadata")
-        if not silent_shot_body(meta).strip() or AUTHORED_SCREEN.search(meta["prompt"]):
+        if protected_opening(meta) or not silent_shot_body(meta).strip() or AUTHORED_SCREEN.search(meta["prompt"]):
             continue
         if confirm_reference_page and not silent_single_take(meta):
             continue
@@ -286,7 +287,7 @@ def authored_cut_repairs(images, segment, fps, references=(), confirm_reference_
             continue
         if i:
             prior = windows[i-1].get("metadata")
-            if (not silent_shot_body(prior).strip() or prior.get("last_frame_enabled")
+            if (protected_opening(prior) or not silent_shot_body(prior).strip() or prior.get("last_frame_enabled")
                     or AUTHORED_SCREEN.search(prior["prompt"])):
                 continue
         start, end = window["start"], window["end"]
@@ -400,6 +401,8 @@ class PPCVisualOnlyOpeningGuard:
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
+            return images,0
+        if protected_opening(segment):
             return images,0
         if isinstance(segment,dict) and "authored_shot_windows" in segment:
             references = tuple(img for img in reference_inputs.values()

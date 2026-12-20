@@ -243,6 +243,15 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
             ]})
 
         normal = visual_metadata()
+        for field, value in (("check_cut_only", True), ("protected_frames", [0]),
+                             ("locked_first_frame", True), ("authored_insert_enabled", True),
+                             ("local_cut_frames", [1])):
+            for i in (0, 1):
+                packet = json.loads(request(normal))
+                packet["authored_shot_windows"][i]["metadata"][field] = value
+                untouched, removed = guard.apply(images, json.dumps(packet), 24, ref_3=photo.unsqueeze(0))
+                self.assertIs(untouched, images)
+                self.assertEqual(removed, 0)
         fixed, replaced = guard.apply(images, request(normal), 24, ref_3=photo.unsqueeze(0))
         self.assertEqual(replaced, count)
         self.assertEqual(fixed.shape, images.shape)

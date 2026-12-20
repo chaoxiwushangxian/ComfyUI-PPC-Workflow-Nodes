@@ -4,6 +4,7 @@ import re
 import json
 import torch
 import numpy as np
+from .opening_edit_scope import protected_opening
 
 protect = r"(?i)\b(?:flashback|flash frame|portrait|montage|jump cut|hard cut|split.screen|picture.in.picture|title card|illustration|certificate|freeze.frame|poster|logo|intertitle|billboard|opening (?:frame|image)|first.frame|photograph|selfie|collage|memory|cutaway|strobe)\b|[\u4e00-\u9fff]"
 actor = r"(?i)\b(?:he|she|man|men|woman|women|child|children|boy|girl|farmer|actor|model|person|people|crowd|figure|human|host|speaker|presenter|hands?|faces?|fingers?|him|her|his|they|them|their|someone|smil\w*|family|visitor|bystander|silhouette|eyes?|reflection|tourist|dancers?|passersby)\b|<(?:subject|picture|video)\b"
@@ -73,6 +74,8 @@ def plane(images):
 
 
 def find_prefix(images, previous, segment):
+    if protected_opening(segment):
+        return 0
     if not isinstance(segment, dict) or not isinstance(segment.get("prompt"), str):
         return 0
     if not all(

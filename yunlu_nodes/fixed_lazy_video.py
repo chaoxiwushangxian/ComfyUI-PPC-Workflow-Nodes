@@ -10,7 +10,7 @@ class PPCFixedLazyVideo8:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
+        return {'optional': {'protect_shot_scene': ('BOOLEAN', {'default': False})}, 'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -23,6 +23,12 @@ class PPCFixedLazyVideo8:
         spec = json.loads(plan)
         opts = {tuple(edge): flags['flag%d' % i] for i, edge in enumerate(spec['controls']) if type(flags.get('flag%d' % i)) is bool}
         src = spec['nodes']
+        if flags.get('protect_shot_scene') is True and self._plan_digest == PIN:
+            for k in ('982083099', '887900161'):
+                u = src[k]['inputs']
+                if src[k]['class_type'] != 'StringFormat' or not u['f_string'].startswith('{{"count":'):
+                    raise RuntimeError('UNEXPECTED_SCENE_FORMAT')
+                u['f_string'] = '{{"scene_contract":"local_framing_v1",' + u['f_string'][2:]
         pending = [spec['root']]
         selected = {}
         while pending:

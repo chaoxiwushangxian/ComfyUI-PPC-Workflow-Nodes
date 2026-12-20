@@ -6,6 +6,7 @@ instead of an ffmpeg subprocess. The multi-window report stays on the returned
 bundle and is not written onto builtins.
 """
 from pathlib import Path
+from .shot_visibility import _isolated_photo, _product_scene, _shot_contract, _without_voice
 
 _MISSING = object()
 
@@ -769,6 +770,8 @@ def _vip_entry(cache=None, visual_role="", reuse_decode=False):
     if scene_slot is not None:
         preface += "<Picture %d>: 本镜场景环境参考，只使用其中的背景、空间、陈设和光线；人物身份与外貌只来自人物一致性文件，不要出现场景图里的任何人物。\n" % scene_slot
     values["generation_prompt"] = preface + model_prompt
+    if g.get("vip_in_multi_window") and not g.get("vip_authored_wardrobe_only") and wardrobe is None:
+        values = _isolated_photo(values,g.get("authored_prompt"),g.get("vip_shot_contract"),scene_slot)
     return _maxapi_safe_bundle(**values)
 # RefMod reference assets; NOT LoRA training. Original core/common: MIT, Luisa2026.
 def _dual_run(**values):
@@ -970,6 +973,14 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on, visual_role
     v.pop("vip_authored_wardrobe_only", None)
     v["generation_prompt"] = "\n".join(lines) + "\n" + model_prompt
     v.update(use_product=True, product_base64=pb, product_sha256=ps, product_bytes=pn, product_owner_tag=owner)
+    if person_on and not visual_role and values.get("vip_authored_wardrobe_only") is not True:
+        v["generation_prompt"] = _shot_contract(v["generation_prompt"], globals().get("authored_prompt"), globals().get("vip_shot_contract"), scene_slot)
+    if person_on and not visual_role and not values.get("vip_authored_wardrobe_only") and not any(v["video_"+str(i)] for i in range(1,4)):
+        original = v["generation_prompt"]
+        revised = _product_scene(original,globals().get("authored_prompt"),globals().get("vip_shot_contract"),scene_slot)
+        if revised != original:
+            v.update(generation_prompt=revised,use_character=False,character_file="",character_transport="base64",character_base64="",character_sha256="",character_bytes=0)
+            v = _without_voice(v, globals().get("authored_prompt"), globals().get("vip_shot_contract"))
     return _dual_safe_bundle(**v)
 
 
@@ -1329,10 +1340,13 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
         g["scene_image"] = primary
         g["generation_prompt"] = prompt
         g["length"] = frames
+        if plan.get("scene_contract") == "local_framing_v1" and not visual and not incoming[i] and not wardrobe_slots:
+            g["vip_shot_contract"] = seg
         g["vip_in_multi_window"] = True
         try:
             b = _vip_entry(cache, role, reuse_decode) if visual else _vip_entry(cache)
         finally:
+            g.pop("vip_shot_contract", None)
             g.pop("vip_in_multi_window", None)
             g.pop("vip_authored_wardrobe_only", None)
         if type(b) is not dict or "positive" not in b:

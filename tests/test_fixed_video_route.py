@@ -858,6 +858,28 @@ class RouteTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     node.resume("time", "context", **args, reference_text="text")
 
+    def test_direct_pair_retains_selected_dependencies(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        pair = {"order": ["a", "b"], "links": {}, "end": ["b", 0]}
+        for section in ("routes", "ordinary"):
+            spec[section]["100000"] = pair
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        flags = {"flag" + str(i): i == 0 for i in range(6)}
+        with patch.object(route, "_DIRECT_PAIR_SHA256", digest(plan)):
+            for mode in (None, False, True):
+                result = self.obj.assemble(plan, prompt, "x", continuous_dialogue=mode, **flags)
+                self.assertEqual(result["result"], (["local.b", 0],))
+                self.assertEqual(set(result["expand"]), {"a", "b"})
+                self.assertEqual(result["expand"]["b"].inputs["x"], ["local.a", 0])
+            self.stage(prompt, plan, False)
+            for text in ("", " ", "a" * 32001):
+                prompt["t"]["inputs"]["value"] = text
+                result = self.obj.assemble(plan, prompt, "x", **flags)
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertEqual(set(result["expand"]), {"a", "b", "c"})
+
     def test_guarded_reference_continuation_is_task_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

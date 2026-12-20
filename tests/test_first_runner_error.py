@@ -12,6 +12,23 @@ from ppc_workflow_nodes.fixed_text_nodes import PPCFixed500050
 
 
 class FirstRunnerErrorTest(unittest.TestCase):
+    def test_clock_plan_errors_stop_before_next_reader(self):
+        self.assertEqual(STAGES[-2:], ("500030", "500031"))
+        node = PPCRequireRunnerSuccess()
+        for source in STAGES[-2:]:
+            self.assertEqual(node.run("{}", False, source), ("{}",))
+            with self.assertRaises(ValueError) as error:
+                node.run("AssertionError: total_over120: secret", True, source)
+            self.assertIn("node=" + source, str(error.exception))
+            self.assertIn("total_over120", str(error.exception))
+            self.assertIn("120秒", str(error.exception))
+            self.assertNotIn("secret", str(error.exception))
+            with self.assertRaises(ValueError) as unknown:
+                node.run("ValueError: secret", True, source)
+            self.assertNotIn("secret", str(unknown.exception))
+        with self.assertRaisesRegex(ValueError, "invalid_source_node"):
+            node.run("{}", False, "500032")
+
     def test_four_second_floor_preserves_first_visual_cut(self):
         from ppc_workflow_nodes.auto_duration_plan import build_frame_grid, build_without_voice_plan
 
@@ -65,7 +82,7 @@ class FirstRunnerErrorTest(unittest.TestCase):
         required = node.INPUT_TYPES()["required"]
         self.assertEqual(tuple(required), ("result_text", "has_error", "source_node"))
         self.assertEqual(required["source_node"], (list(STAGES),))
-        self.assertEqual(len(STAGES), 23)
+        self.assertEqual(len(STAGES), 25)
         self.assertIn("720003", STAGES)
         self.assertIn("414013", STAGES)
         self.assertIn("7801602", STAGES)

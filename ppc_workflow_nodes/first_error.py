@@ -4,6 +4,7 @@ from .guard import public_input_hint
 STAGES = (
     "760011", "1801", "500000", "760017", "400442", "500007", "500009", "500012",
     "7801501", "7801502", "500050", "720010", "720003", "500024", "500021", "414013", "7801602", "982064522", "400275", "400457", "400501", "400478", "400289",
+    "500030", "500031",
 )
 
 SAFE_REASONS = frozenset({
@@ -58,6 +59,8 @@ class PPCRequireRunnerSuccess:
         reason = f" {code}" if code in SAFE_REASONS else ""
         hint = public_input_hint(detail) if reason else ""
         message = f"PPC_FIRST_ERROR node={source_node} type={kind}{reason}"
+        if source_node in ("500030", "500031") and code == "total_over120":
+            hint = "按分镜和语音排程后总时长超过120秒，请减少镜头或拆分为多条视频。"
         if hint:
             message += f"\n{hint}"
         raise ValueError(message)

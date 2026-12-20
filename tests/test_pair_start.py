@@ -35,7 +35,7 @@ class PairStartTests(unittest.TestCase):
 
     def test_optional_ports(self):
         fields = self.node.INPUT_TYPES()["optional"]
-        self.assertEqual(tuple(fields), ("repair_pair_start", "product_reference", "repair_second_flash"))
+        self.assertEqual(tuple(fields), ("repair_pair_start", "product_reference", "repair_second_flash", "repair_both_interiors"))
         self.assertIs(fields["repair_pair_start"][1]["default"], False)
         for flag in (False, None, 1, "true"):
             self.assertIs(self.check(flag, self.base)[0], self.bad)

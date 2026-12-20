@@ -576,11 +576,13 @@ class PPCStaticPairInterruption:
             "repair_pair_start": ("BOOLEAN", {"default": False}),
             "product_reference": ("IMAGE",),
             "repair_second_flash": ("BOOLEAN", {"default": False}),
+            "repair_both_interiors": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
-              repair_pair_start=False, product_reference=None, repair_second_flash=False):
+              repair_pair_start=False, product_reference=None, repair_second_flash=False,
+              repair_both_interiors=False):
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return unchanged
@@ -630,15 +632,22 @@ class PPCStaticPairInterruption:
                     return prior_images, result[0], 1
         except (cv2.error, OSError, ValueError, AttributeError, ImportError):
             return unchanged
-        if sum(bool(x) for x in gaps) != 1:
+        # Each confirmed interval must pass the original per-shot gates independently.
+        if not any(gaps) or (all(gaps) and repair_both_interiors is not True):
             return unchanged
-        i = 0 if gaps[0] else 1
-        a, b = gaps[i]
-        original = clips[i]
-        fixed = original.clone()
-        for index in range(a, b):
-            fixed[index] = torch.lerp(original[a-1], original[b], (index-a+1)/(b-a+1))
-        return (fixed, images, b-a) if not i else (prior_images, fixed, b-a)
+        outputs = list(clips)
+        total = 0
+        for index, gap in enumerate(gaps):
+            if not gap:
+                continue
+            a, b = gap
+            original = clips[index]
+            fixed = original.clone()
+            for frame in range(a, b):
+                fixed[frame] = torch.lerp(original[a-1], original[b], (frame-a+1)/(b-a+1))
+            outputs[index] = fixed
+            total += b-a
+        return outputs[0], outputs[1], total
 
 
 NODE_CLASS_MAPPINGS["PPCStaticPairInterruption"] = PPCStaticPairInterruption

@@ -54,6 +54,29 @@ class InterruptionTests(unittest.TestCase):
                     self.assertIs(outcome[1-slot], self.clean)
                     self.assertFalse(torch.equal(pair[slot], self.clean))
 
+    def test_independent_interiors_require_explicit_opt_in(self):
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["repair_both_interiors"][1]["default"], False)
+
+        def run(flag, story=self.story):
+            return self.node.apply(other, self.shot, story, self.plan, 24,
+                                   enabled=True, repair_both_interiors=flag)
+
+        other = self.clean.clone()
+        other[29:32] += .5
+        with patch(self.confirm, return_value=True):
+            for flag in (False, 1, "true", None):
+                self.assertEqual(run(flag)[2], 0)
+            first, second, count = run(True)
+            self.assertEqual(count, 4)
+            self.assertTrue(torch.equal(first, self.clean))
+            self.assertTrue(torch.equal(second, self.clean))
+            self.assertFalse(torch.equal(other, self.clean))
+            self.assertFalse(torch.equal(self.shot, self.clean))
+            for item in ("poster", "jump cut", "mirror", "fast pan", "title card"):
+                self.assertEqual(run(True, self.story.replace("jar", item))[2], 0)
+        with patch(self.confirm, return_value=False):
+            self.assertEqual(run(True)[2], 0)
+
     def test_protected(self):
         with patch(self.confirm, return_value=True):
             for term in ("poster", "zoom", "photograph", "mirror", "push", "title card",

@@ -11,12 +11,31 @@ from __future__ import annotations
 import json
 
 
+def _native(value):
+    kind = type(value)
+    if kind is dict:
+        return all(_native(k) and _native(v) for k, v in value.items())
+    if kind is list or kind is tuple:
+        return all(_native(v) for v in value)
+    return value is None or kind is str or kind is int or kind is float or kind is bool
+
+
 def pack_success(result_value):
+    reuse = False
+    if type(result_value) is dict or type(result_value) is list:
+        try:
+            reuse = _native(result_value)
+        except RuntimeError:
+            pass
     if isinstance(result_value, str):
         result_text = result_value
     else:
         try:
             result_text = json.dumps(result_value, ensure_ascii=False, indent=2)
+            # Both output ports require identical text for native containers.
+            # Reuse this call's immutable string, without caching between calls.
+            if reuse:
+                return (result_text, result_text, False)
         except Exception:
             result_text = str(result_value)
 

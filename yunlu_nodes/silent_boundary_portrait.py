@@ -566,11 +566,12 @@ class PPCStaticPairInterruption:
         schema["optional"] = {
             "repair_pair_start": ("BOOLEAN", {"default": False}),
             "product_reference": ("IMAGE",),
+            "repair_second_flash": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
-              repair_pair_start=False, product_reference=None):
+              repair_pair_start=False, product_reference=None, repair_second_flash=False):
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return unchanged
@@ -603,6 +604,21 @@ class PPCStaticPairInterruption:
                 result = _repair_pair_start(prior_images, product_reference, story, rows)
                 if result:
                     return result[0], images, result[1]
+            # A one-frame flash cannot supply two independent portrait frames.
+            # Require a static pair, a distinct prior tail and product-reference checks.
+            if repair_second_flash is True and not any(gaps) and product_reference is not None:
+                if _opening_count(images) != 1 or _opening_count(prior_images):
+                    return unchanged
+                left, right = plane(prior_images[-3:]), plane(images[:1])[0]
+                if not np.isfinite(left).all() or not np.isfinite(right).all():
+                    return unchanged
+                if max(delta(left[0], left[1]), delta(left[1], left[2])) > .035:
+                    return unchanged
+                if min(delta(x, right) for x in left) < .21:
+                    return unchanged
+                result = _repair_pair_start(images, product_reference, story, rows)
+                if result and result[1] == 1:
+                    return prior_images, result[0], 1
         except (cv2.error, OSError, ValueError, AttributeError, ImportError):
             return unchanged
         if sum(bool(x) for x in gaps) != 1:

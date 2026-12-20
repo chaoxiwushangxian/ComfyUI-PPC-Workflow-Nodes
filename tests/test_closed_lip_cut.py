@@ -88,3 +88,66 @@ class ClosedLip(unittest.TestCase):
         self.wave[0, 1, 42000:45000] = .001
         self.wave[0, 1, 48000] = .5
         self.keep()
+
+    def lazy(self, provided=(), **changes):
+        actual = dict(self.inputs, **changes)
+        node = PPCClosedLipCut()
+        names = ("speech_ranges", "asr_json", "landmarks")
+        inputs = dict(actual)
+        for key in names:
+            if key not in provided:
+                inputs[key] = None
+        requests = []
+        for _ in range(4):
+            needed = node.check_lazy_status(**inputs)
+            if not needed:
+                break
+            self.assertEqual(len(needed), 1)
+            key = needed[0]
+            self.assertIsNone(inputs[key])
+            requests.append(key)
+            inputs[key] = actual[key]
+        self.assertFalse(node.check_lazy_status(**inputs))
+        lazy = node.align(**inputs)
+        direct = node.align(**actual)
+        self.assertEqual(lazy[0], direct[0])
+        self.assertTrue(torch.equal(lazy[1], direct[1]))
+        self.assertTrue(torch.equal(lazy[2]["waveform"], direct[2]["waveform"]))
+        return requests
+
+    def test_lazy_order_and_cached_inputs(self):
+        names = ("speech_ranges", "asr_json", "landmarks")
+        schema = PPCClosedLipCut.INPUT_TYPES()["required"]
+        self.assertTrue(all(schema[k][1]["lazy"] for k in names))
+        for mask in range(8):
+            got = [k for j, k in enumerate(names) if mask & (1 << j)]
+            self.assertEqual(self.lazy(got), [k for k in names if k not in got])
+
+    def test_lazy_failures(self):
+        self.assertEqual(self.lazy(eligible=False), [])
+        self.assertEqual(self.lazy(script=self.script+" pause"), [])
+        self.assertEqual(self.lazy(fps=25), [])
+        self.assertEqual(self.lazy(speech_ranges="0.0-1.51"), ["speech_ranges"])
+        self.assertEqual(self.lazy(speech_ranges=""), ["speech_ranges"])
+        self.assertEqual(self.lazy(asr_json="{}"), ["speech_ranges", "asr_json"])
+        self.images[36:] = 0
+        self.assertEqual(self.lazy(), ["speech_ranges"])
+
+    def test_lazy_grid_boundaries(self):
+        for b in (12, 25, 26, 27, 36, 52, 53):
+            images = torch.zeros_like(self.images)
+            images[b:] = 1
+            faces = self.faces[:24] + [self.faces[25]] * max(0, b-24)
+            faces = faces[:b] + [[]] * (60-b)
+            self.lazy(images=images, landmarks=dict(frames=faces, image_size=(64, 96)))
+
+    def test_lazy_second_block(self):
+        images = torch.zeros((100, 64, 96, 3))
+        images[81:] = 1
+        faces = [self.faces[0]] * 48 + [self.faces[25]] * 33 + [[]] * 19
+        snd = torch.full((1, 2, 133333), .001)
+        snd[..., :64000] = .1
+        args = dict(images=images, landmarks=dict(frames=faces, image_size=(64, 96)),
+                    audio=dict(waveform=snd, sample_rate=32000), speech_ranges="0.1-2.0",
+                    asr_json=json.dumps(dict(text="你 好", timestamp=[[0, 1200], [1200, 2000]])))
+        self.assertEqual(self.lazy(**args), ["speech_ranges", "asr_json", "landmarks"])

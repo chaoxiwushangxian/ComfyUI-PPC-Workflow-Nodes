@@ -6,8 +6,8 @@ import re
 from .decoded_speech_clock import spoken_characters, transcript_speech_intervals, vad_speech_intervals
 
 
-def _speaker_end(script, transcript, vad, boundary):
-    if len(script) > 16000 or len(vad) > 4096:
+def _line(script):
+    if len(script) > 16000:
         return None
     if re.findall(r"\[Shot\s+(\d+)\]", script, re.I) != ["1", "2"]:
         return None
@@ -20,14 +20,19 @@ def _speaker_end(script, transcript, vad, boundary):
         return None
     if re.search(r"pause|hold|inhale|exhale|breath|wait|linger|after speaking|停顿|停留|吸气|定格|尾帧|说完|稍候", script, re.I):
         return None
-    if len(transcript) > 256000:
+    return lines[0]
+
+
+def _speaker_end(script, transcript, vad, boundary):
+    line = _line(script)
+    if not line or len(vad) > 4096 or len(transcript) > 256000:
         return None
-    intervals = transcript_speech_intervals(transcript, [{"dialogue": [{"text": lines[0]}]}])
+    intervals = transcript_speech_intervals(transcript, [{"dialogue": [{"text": line}]}])
     sounds = vad_speech_intervals(vad)
     if not intervals or not sounds:
         return None
     # Never accept homophone substitutions or missing last words as proof.
-    if spoken_characters(lines[0]) != spoken_characters(json.loads(transcript)["text"]):
+    if spoken_characters(line) != spoken_characters(json.loads(transcript)["text"]):
         return None
     previous = 0
     for a, b in sounds:
@@ -120,10 +125,60 @@ class PPCClosedLipCut:
             "script": ("STRING", {"forceInput": True}),
             "images": ("IMAGE",), "audio": ("AUDIO",),
             "fps": ("FLOAT", {"forceInput": True}),
-            "landmarks": ("FACE_LANDMARKS",),
-            "asr_json": ("STRING", {"forceInput": True}),
-            "speech_ranges": ("STRING", {"forceInput": True}),
+            "landmarks": ("FACE_LANDMARKS", {"lazy": True}),
+            "asr_json": ("STRING", {"forceInput": True, "lazy": True}),
+            "speech_ranges": ("STRING", {"forceInput": True, "lazy": True}),
         }}
+
+    def check_lazy_status(self, eligible, script, images, audio, fps,
+                          landmarks=None, asr_json=None, speech_ranges=None):
+        # A necessary condition only. The original full check always makes the cut.
+        import torch
+        if eligible is not True or fps != 24:
+            return []
+        try:
+            if not _line(script) or not isinstance(images, torch.Tensor):
+                return []
+            if (images.ndim != 4 or images.shape[-1] != 3 or not images.is_floating_point()
+                    or not 20 <= len(images) <= 288 or min(images.shape[1:3]) < 1):
+                return []
+            rate, wave = audio["sample_rate"], audio["waveform"]
+            if (type(rate) is not int or not 16000 <= rate <= 96000
+                    or not isinstance(wave, torch.Tensor) or wave.ndim != 3
+                    or wave.shape[0] != 1 or wave.shape[1] not in (1, 2)
+                    or abs(wave.shape[-1] / rate - len(images)/fps) > .015):
+                return []
+            if speech_ranges is None:
+                return ["speech_ranges"]
+            if len(speech_ranges) > 4096:
+                return []
+            spans = vad_speech_intervals(speech_ranges)
+            if not spans:
+                return []
+            end = 0
+            for a, b in spans:
+                if not end <= a < b:
+                    return []
+                end = b
+            if asr_json is not None and landmarks is not None:
+                return []
+            if asr_json is not None:
+                end = _speaker_end(script, asr_json, speech_ranges, len(images)/fps)
+                if end is None:
+                    return []
+            # _release requires k >= ceil(end*fps), b > k and eight trailing frames.
+            # Inspect at most 32 frames per chunk, with the exact same sample grid.
+            lo = max(12, math.ceil(end*fps) + 1)
+            hi = len(images) - 8
+            for i in range(lo, hi+1, 32):
+                block = images[i-1:min(i+32, hi+1), ::5, ::5, :3].detach().float()
+                change = (block[1:] - block[:-1]).abs().mean((1, 2, 3)) * 255
+                if (change >= 34.99).any():
+                    return ["asr_json"] if asr_json is None else ["landmarks"]
+        except (ValueError, TypeError, AttributeError, IndexError, KeyError,
+                OverflowError, ZeroDivisionError):
+            return []
+        return []
 
     def align(self, eligible, script, images, audio, fps, landmarks, asr_json, speech_ranges):
         import torch
@@ -131,6 +186,8 @@ class PPCClosedLipCut:
             return False, images, audio, reason
         if eligible is not True or fps != 24:
             return skip("disabled")
+        if landmarks is None or asr_json is None or speech_ranges is None:
+            return skip("ineligible_or_incomplete")
         try:
             if not isinstance(images, torch.Tensor) or not images.is_floating_point():
                 return skip("format")

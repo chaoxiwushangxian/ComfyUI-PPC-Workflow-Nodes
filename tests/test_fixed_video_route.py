@@ -970,6 +970,37 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.stage(prompt, changed, False)
 
+    def test_still_shot_is_partition_local(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        for section in ("routes", "ordinary"):
+            branch = spec[section]["000001"]
+            branch.setdefault("extra", {})["check"] = ["Match", {"value": ["b", 0]}]
+            branch["extra"]["rewrite"] = ["Replace", {"value": ["b", 0]}]
+            branch["extra"]["guard"] = ["Choice", {"text": ["b", 0], "flag": ["check", 0], "fallback": ["rewrite", 0]}]
+            branch["order"].extend(["check", "rewrite"])
+            branch["order"].append("guard")
+            branch["links"].setdefault("c", {})["z"] = ["guard", 0]
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_STILL_SHOT_SHA256", digest(plan)):
+            for mode in (None, True, False):
+                pending = self.stage(prompt, plan, mode)
+                result = route.PPCFixedVideoContinuation().resume("one", "two", **pending)
+                self.assertEqual(result["expand"]["guard"].inputs["text"], "two")
+                self.assertEqual(result["expand"]["guard"].inputs["flag"], ["local.check", 0])
+                self.assertEqual(result["expand"]["guard"].inputs["fallback"], ["local.rewrite", 0])
+                self.assertEqual(result["expand"]["rewrite"].inputs["value"], "two")
+                self.assertEqual(result["expand"]["c"].inputs["z"], ["local.guard", 0])
+            flags = {"flag" + str(i): False for i in range(6)}
+            default = self.obj.assemble(plan, prompt, "x", **flags)
+            self.assertNotIn("guard", default["expand"])
+            self.assertEqual(default["expand"]["c"].inputs["z"], ["t", 0])
+            changed = plan + " "
+            prompt["x"]["inputs"]["plan"] = changed
+            with self.assertRaises(ValueError):
+                self.stage(prompt, changed, False)
+
     def test_guarded_reference_continuation_is_task_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

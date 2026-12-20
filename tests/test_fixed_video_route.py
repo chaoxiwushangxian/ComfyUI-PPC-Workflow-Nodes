@@ -727,6 +727,28 @@ class RouteTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
                     route.PPCFixedVideoContinuation().resume(text, "context", **args)
 
+    def test_loop_flag_only_for_selected_route(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["base"]["c"][1]["block"] = ["a", 0]
+        for section in ("ordinary", "routes"):
+            spec[section]["000001"]["links"].setdefault("c", {})["block"] = False
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        flags = {"flag" + str(i): i == 5 for i in range(6)}
+        with patch.object(route, "_LOOP_FLAG_SHA256", digest(plan)):
+            for voice in (None, True, False):
+                args = self.stage(prompt, plan, voice)
+                result = route.PPCFixedVideoContinuation().resume("time", "context", **args)
+                self.assertIs(result["expand"]["c"].inputs["block"], False)
+            flags["flag0"] = True
+            result = self.obj.assemble(plan, prompt, "x", **flags)
+            self.assertEqual(result["expand"]["c"].inputs["block"], ["local.a", 0])
+            for bad in (0, "false", None):
+                flags["flag0"] = bad
+                with self.assertRaisesRegex(ValueError, "Non-boolean"):
+                    self.obj.assemble(plan, prompt, "x", **flags)
+
     def test_late_timing_keeps_both_plans_and_rejects_edits(self):
         for key in ("_FRAME_GUARD_SHA256", "_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
             prompt, original = self.partition_fixture()

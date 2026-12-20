@@ -727,6 +727,23 @@ class RouteTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected continuation wiring"):
                     route.PPCFixedVideoContinuation().resume(text, "context", **args)
 
+    def test_late_timing_keeps_both_plans_and_rejects_edits(self):
+        for key in ("_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
+            prompt, original = self.partition_fixture()
+            spec = json.loads(original)
+            spec["partition"]["reference_text"] = "t"
+            spec["base"]["c"][1]["motion"] = True
+            plan = json.dumps(spec)
+            prompt["x"]["inputs"]["plan"] = plan
+            with patch.object(route, key, digest(plan)):
+                args = self.stage(prompt, plan, False)
+                node = route.PPCFixedVideoContinuation()
+                result = node.resume("time", "context", **args, reference_text="text")
+                self.assertIs(result["expand"]["c"].inputs["motion"], True)
+                prompt["x"]["inputs"]["plan"] = plan + " "
+                with self.assertRaises(ValueError):
+                    node.resume("time", "context", **args, reference_text="text")
+
     def test_scene_timing_context_fanout_stays_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

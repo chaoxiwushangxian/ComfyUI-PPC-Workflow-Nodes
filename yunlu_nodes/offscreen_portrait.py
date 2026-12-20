@@ -67,7 +67,7 @@ def _face_sizes(frames):
     return values
 
 
-def detect_prefix(frames, fps, *, single=False):
+def detect_prefix(frames, fps, *, single=False, hands=False):
     import cv2
 
     window = max(4, round(fps / 4))
@@ -99,6 +99,7 @@ def detect_prefix(frames, fps, *, single=False):
             if not detector.read(fs.getFirstTopLevelNode()):
                 return 0
             short = min(frames.shape[1:3])
+            later = []
             for i, rgb in enumerate(frames[:1+window]):
                 gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
                 boxes = detector.detectMultiScale(gray, 1.08, 5, minSize=(28, 28))
@@ -106,8 +107,12 @@ def detect_prefix(frames, fps, *, single=False):
                     strong = [b for b in boxes if abs(b[2]/short - sizes[0]) < .10 and b[2] >= .42 * short]
                     if len(strong) != 1:
                         return 0
-                elif len(boxes):
-                    return 0
+                else:
+                    if len(boxes) and hands is not True:
+                        return 0
+                    later.append(boxes)
+            if not _clear_following(frames[:1+window], strong[0], later, hands):
+                return 0
         except (cv2.error, OSError, ValueError, AttributeError):
             return 0
     return k
@@ -145,7 +150,8 @@ def repair(images, segment, fps, *, single=False):
                      and [provenance[0].get("source_block")] == segment["source_blocks"]
                      and all(_offscreen_action(provenance[0].get(key))
                              for key in ("original_action", "reference_mapped_action")))
-        k = detect_prefix(np.rint(np.clip(frames, 0, 1) * 255).astype(np.uint8), fps, single=allow)
+        k = detect_prefix(np.rint(np.clip(frames, 0, 1) * 255).astype(np.uint8), fps, single=allow,
+                          hands=allow and _two_hand_closeup(segment))
     except (ImportError, OSError, AttributeError, ValueError):
         return images, 0
     if not k:
@@ -161,3 +167,133 @@ def _offscreen_action(text):
             and not re.search(r"(?i)\b(?:walks? into|appears? on|on[- ]camera|talks? to|"
                               r"mouth|lip[s]?|smil\w*|glanc\w*|passerby|crowd|headshot|"
                               r"facial|selfie|portrait|face on|printed face|actor|host|model)\b", text))
+
+
+def _two_hand_closeup(segment):
+    # Require the same instruction before and after reference mapping.
+    source = segment.get("action_provenance")
+    if not isinstance(source, list) or len(source) != 1 or not isinstance(source[0], dict):
+        return False
+    texts = [source[0].get(key) for key in ("original_action", "reference_mapped_action")]
+    texts.append(segment["prompt"].split("[Shot 1]")[-1].split("overall_soundscape:")[0])
+    for text in texts:
+        if not isinstance(text, str):
+            return False
+        body = re.sub(r"(?is)<d>.*?</d>", "", text)
+        if not re.search(r"(?i)\b(?:two|both) hands\b", body) or re.search(
+            r"(?i)\b(?:portraits?|eyes?|selfie|print(?:ed|s)?|package|packaging|poster|"
+            r"illustration|drawing|sculpture|doll|photo|mannequin|mirror|reflection|"
+            r"character|people|facial|head|screen recording|mask|no hands|without hands)\b", body
+        ):
+            return False
+    return True
+
+
+def _confirm_texture(frames, face, detections):
+    # The alternate face cascade already confirmed a single large opening portrait
+    # and returned no hits in the next six frames. Require independent eye evidence.
+    import cv2
+    x, y, w, h = map(int, face)
+    if w < .55 * min(frames.shape[1:3]) or len(detections) != 6:
+        return False
+    if any(len(boxes) > 2 or any(b[2] > .60 * w for b in boxes) for boxes in detections):
+        return False
+    # Do not relax the check for a moving or approaching face.
+    track = [max(boxes, key=lambda b: b[2]) for boxes in detections if len(boxes)]
+    if len(track) < 4 or np.ptp(track, axis=0).max() > .08 * w:
+        return False
+    if not _secondary_clear(frames, detections):
+        return False
+    # Require persistent high-contrast overlay strokes across the cut overlapping
+    # the eye region of the questionable texture, not the opening eyes.
+    gray = np.stack([cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) for frame in frames])
+    dark = cv2.dilate((gray.max(0) < 90).astype(np.uint8), np.ones((7, 7), np.uint8))
+    strokes = (gray.min(0) > 165) & (dark > 0)
+    if strokes.sum() < 35:
+        return False
+    u, v, dx, dy = cv2.boundingRect(strokes.astype(np.uint8))
+    if dx < 2.5 * dy or dx < .18 * gray.shape[2] or v+dy > y+.22*h:
+        return False
+    for a, b, c, d in track:
+        if not (a <= u + dx/2 <= a+c and b+.18*d <= v+dy/2 <= b+.55*d):
+            return False
+    path = Path(cv2.data.haarcascades) / "haarcascade_eye.xml"
+    fs = cv2.FileStorage(path.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+    detector = cv2.CascadeClassifier()
+    if not detector.read(fs.getFirstTopLevelNode()):
+        return False
+    for i, frame in enumerate(frames):
+        gray = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
+        hits = detector.detectMultiScale(gray, 1.08, 5, minSize=(14, 14))
+        if i:
+            if len(hits):
+                return False
+            continue
+        if len(hits) != 2:
+            return False
+        left, right = sorted([(a + c/2, b + d/2) for a, b, c, d in hits])
+        if not (.23*w <= right[0]-left[0] <= .60*w and abs(left[1]-right[1]) < .1*h
+                and x < left[0] < x+w/2 < right[0] < x+w
+                and all(y+.18*h <= row <= y+.55*h for _, row in (left, right))):
+            return False
+    return True
+
+
+def _clear_following(frames, face, detections, hands):
+    import cv2
+    if any(map(len, detections)):
+        return hands is True and _confirm_texture(frames, face, detections)
+    # Catch small faces missed by the first pass in dimly lit medium shots.
+    path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_alt2.xml"
+    fs = cv2.FileStorage(path.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+    detector = cv2.CascadeClassifier()
+    if not detector.read(fs.getFirstTopLevelNode()):
+        return False
+    for rgb in frames[1:]:
+        gray = cv2.equalizeHist(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY))
+        if len(detector.detectMultiScale(gray, 1.04, 4, minSize=(24, 24))):
+            return False
+    return True
+
+
+def _secondary_clear(frames, detections):
+    """Every secondary hit must stay localized and fail a close-up face check."""
+    import cv2
+    extra = []
+    for i, boxes in enumerate(detections):
+        if len(boxes) != 2:
+            continue
+        primary, candidate = sorted(boxes, key=lambda item: item[2], reverse=True)
+        u, v, w, h = map(int, primary)
+        a, b, c, d = map(int, candidate)
+        if not (0 < c <= .5*w and 0 < d <= .5*h and u <= a and a+c <= u+w
+                and v+h <= b <= v+1.5*h):
+            return False
+        extra.append((i, a, b, c, d))
+    if not extra:
+        return True
+    if len(extra) < 4 or extra[-1][0] - extra[0][0] != len(extra)-1:
+        return False
+    pos = np.asarray(extra, dtype=float)[:, 1:]
+    centers = pos[:, :2] + .5 * pos[:, 2:]
+    limit = min(3.0, .10 * pos[:, 2:].min())
+    if np.ptp(pos, axis=0).max() > limit or np.ptp(centers, axis=0).max() > limit:
+        return False
+    eyes = []
+    for variant in ("eye", "eye_tree_eyeglasses"):
+        path = Path(cv2.data.haarcascades) / ("haarcascade_" + variant + ".xml")
+        fs = cv2.FileStorage(path.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        detector = cv2.CascadeClassifier()
+        if not detector.read(fs.getFirstTopLevelNode()):
+            return False
+        eyes.append(detector)
+    for i, a, b, c, d in extra:
+        pad = max(c, d) // 2
+        if a < pad or b < pad or a+c+pad > frames.shape[2] or b+d+pad > frames.shape[1]:
+            return False
+        roi = frames[i+1, b-pad:b+d+pad, a-pad:a+c+pad]
+        gray = cv2.cvtColor(cv2.resize(roi, (160, 160), interpolation=cv2.INTER_CUBIC), cv2.COLOR_RGB2GRAY)
+        for image in (gray, cv2.equalizeHist(gray)):
+            if any(len(det.detectMultiScale(image, 1.06, 4, minSize=(12, 12))) for det in eyes):
+                return False
+    return True

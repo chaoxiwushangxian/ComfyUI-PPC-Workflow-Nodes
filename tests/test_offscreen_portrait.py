@@ -113,10 +113,84 @@ class TestPortrait(unittest.TestCase):
             cv2, "CascadeClassifier"
         ) as classifier:
             detect = classifier.return_value.detectMultiScale
-            detect.side_effect = [[(1, 1, 56, 56)]] + [[]]*6
+            detect.side_effect = [[(1, 1, 56, 56)]] + [[]]*12
             self.assertEqual(guard.detect_prefix(frames, 24, single=True), 1)
             for hits in ([], [(1, 1, 29, 29)], [(1, 1, 56, 56)]*2):
                 detect.side_effect = [hits]
                 self.assertEqual(guard.detect_prefix(frames, 24, single=True), 0)
             detect.side_effect = [[(1, 1, 56, 56)]]*2
             self.assertEqual(guard.detect_prefix(frames, 24, single=True), 0)
+
+    def test_hand_scope_requires_both_actions(self):
+        action = "Both hands hold the item in close-up."
+        row = dict(original_action=action, reference_mapped_action=action)
+        s = dict(prompt="[Shot 1] " + action, action_provenance=[row])
+        self.assertTrue(guard._two_hand_closeup(s))
+        for bad in ("<d>Both hands</d>", "Two hands show a portrait.", "A speaker.", None):
+            for key in row:
+                self.assertFalse(guard._two_hand_closeup(dict(s, action_provenance=[dict(row, **{key:bad})])))
+        self.assertFalse(guard._two_hand_closeup(dict(s, prompt="[Shot 1] A speaker.")))
+
+    def test_medium_return_veto(self):
+        import cv2
+        with patch.object(cv2, "CascadeClassifier") as classifier:
+            detect = classifier.return_value.detectMultiScale
+            detect.side_effect = [[], [(7, 9, 30, 30)]]
+            self.assertFalse(guard._clear_following(self.frames[:7], (0,0,60,60), [[]]*6, True))
+            self.assertEqual(detect.call_count, 2)
+
+    def test_texture_needs_overlay_paired_eyes_and_stable_track(self):
+        import cv2
+        seq = np.full((7, 320, 200, 3), 110, dtype=np.uint8)
+        box = (40, 70, 120, 120)
+        track = [[(69, 55, 62, 62)]]*6
+        with patch.object(cv2, "CascadeClassifier") as classifier:
+            detect = classifier.return_value.detectMultiScale
+            self.assertFalse(guard._confirm_texture(seq, box, track))
+            seq[:, 72:83, 76:126] = 0
+            seq[:, 74:81, 78:124:3] = 240
+            self.assertFalse(guard._clear_following(seq,box,track,False))
+            self.assertFalse(guard._confirm_texture(seq, box, track[:-1]+[[(100, 55, 62, 62)]]))
+            self.assertFalse(guard._confirm_texture(seq, box, [[box]]*6))
+            detect.assert_not_called()
+            pair = [(62, 100, 20, 20), (110, 100, 20, 20)]
+            detect.side_effect = [pair]+[[]]*6
+            self.assertTrue(guard._clear_following(seq, box, track, True))
+            for bad in ([pair[:1]], [pair,[],pair], [[]], [pair+pair]):
+                detect.side_effect = bad
+                self.assertFalse(guard._confirm_texture(seq, box, track))
+
+    def test_secondary_face_veto(self):
+        import cv2
+        frames = np.full((7, 320, 200, 3), 110, dtype=np.uint8)
+        base = (69, 55, 62, 62)
+        for ids in (range(6), [1]):
+            tracks = [[base] for i in range(6)]
+            for i in ids:
+                tracks[i].append((5+22*i, 195, 32, 32))
+            self.assertFalse(guard._secondary_clear(frames, tracks))
+        near = (84, 130, 28, 28)
+        for ids in ([2], [0,1,2,4], [0,1,2]):
+            tracks = [[base, near] if i in ids else [base] for i in range(6)]
+            self.assertFalse(guard._secondary_clear(frames, tracks))
+        with patch.object(cv2, "CascadeClassifier") as classifier:
+            detector = classifier.return_value.detectMultiScale
+            detector.return_value = []
+            tracks = [[base, near] for i in range(6)]
+            self.assertTrue(guard._secondary_clear(frames, tracks))
+            tracks[-1][1] = (89, 130, 28, 28)
+            self.assertFalse(guard._secondary_clear(frames, tracks))
+            tracks[-1][1] = near
+            detector.return_value = [(51, 53, 68, 68)]
+            self.assertFalse(guard._secondary_clear(frames, tracks))
+
+    def test_reject_moving_or_transient_second_face_end_to_end(self):
+        seq = np.full((7, 320, 200, 3), 110, dtype=np.uint8)
+        seq[:, 72:83, 76:126] = 0
+        seq[:, 74:81, 78:124:3] = 240
+        for ids in ([1], range(6)):
+            for x, y in ((5, 195), (73, 125)):
+                tracks = [[(69, 55, 62, 62)] for _ in range(6)]
+                for i in ids:
+                    tracks[i].append((x+4*i, y, 28, 28))
+                self.assertFalse(guard._clear_following(seq, (40,70,120,120), tracks, True))

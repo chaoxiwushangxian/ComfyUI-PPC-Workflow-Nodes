@@ -800,6 +800,25 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.stage(prompt, plan + " ", False)
 
+    def test_segment_scope_preserves_other_inputs_and_fallback(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["ordinary"]["000001"]["links"]["c"]["y"] = ["a", 0]
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_SEGMENT_SCOPE_SHA256", digest(plan)):
+            for voice in (False, True, None, 0, "false"):
+                args = self.stage(prompt, plan, voice)
+                item = route.PPCFixedVideoContinuation().resume("segment", "full", **args)["expand"]["c"]
+                self.assertEqual(item.inputs["x"], "segment")
+                self.assertEqual(item.inputs["y"], "segment" if voice is False else "full")
+            flags = {"flag" + str(i): i in (1, 5) for i in range(6)}
+            result = self.obj.assemble(plan, prompt, "x", continuous_dialogue=False, **flags)
+            self.assertIn("c", result["expand"])
+            self.assertNotIn("next", result["expand"])
+            with self.assertRaises(ValueError):
+                self.stage(prompt, plan + " ", False)
+
     def test_late_timing_keeps_both_plans_and_rejects_edits(self):
         for key in ("_FRAME_GUARD_SHA256", "_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
             prompt, original = self.partition_fixture()

@@ -74,13 +74,27 @@ def _solo_shot(visual):
 # adds a second person or removes the speaker from view.
 _CAST_CHANGE = re.compile(
     r"\b(?:a second|another|one more|additional|two|three|multiple|other)\s+"
-    r"(?:presenters?|speakers?|hosts?|actors?|persons?|people|men|women|guests?|figures?)\b|"
+    r"(?:presenters?|speakers?|hosts?|actors?|persons?|people|man|woman|men|women|adults?|child(?:ren)?|guests?|figures?)\b|"
     r"\b(?:no|without)\s+(?:the\s+)?(?:presenter|speaker|host|actor|person|people|one)\b|"
     r"\b(?:presenter|speaker|host|actor)\s+(?:is |remains )?(?:absent|not visible|out of (?:the )?frame)\b|"
     r"\b(?:hands? only|only (?:the |his |her )?hands?|back view|seen from behind|"
     r"reflection of (?:the )?(?:presenter|speaker|actor|host))\b|"
+    r"(?:两|二|三|多)人(?:一起|同时)?(?:同框|入画|出镜|出场)|"
+    r"第[二三23]人(?!称)|(?:另一个|第二[个位名]|另一[位名])(?:孩子|儿童|小孩|男孩|女孩)|"
+    r"(?:另一名|另一位|第二名|第二位)(?:男子|女子|男士|女士|男生|女生|演员|嘉宾)|"
     r"(?:另[一两]?位|另一个|第二[个位名]|多位|两位|三位|其他)(?:讲解员|主持人|人物|人|演员|嘉宾|主播)|"
     r"(?:只|仅)(?:出现|露出|展示|拍摄)(?:一只|双)?手(?:部)?|双人同框|多人同框|无人出镜|不露脸|人物不入画|只[露见拍]双?手|仅双?手(?:入画|出镜)|背影入画|背对镜头|人物倒影",
+    re.I,
+)
+
+
+# Honor layout instructions in the global header and the current visual shot.
+_LAYOUT_LOCK = re.compile(
+    r"\b(?:pre[- ]?composed|(?:do not|never) (?:split|separate) (?:the |these )?(?:images|references)|"
+    r"(?:keep|preserve|retain) (?:the )?original (?:framing|composition)|"
+    r"(?:merge|combine) (?:both|the two) (?:references|images) into (?:one|a single) (?:image|frame))\b|"
+    r"(?:不(?:要|得|可)|禁止|请勿|勿)分图|(?:保留|保持|沿用|锁定)原(?:始|有|图)?构图|"
+    r"(?:合成|合并)(?:为|成)?(?:一张|一幅|同一张|单张)(?:图|画面|照片)",
     re.I,
 )
 
@@ -90,7 +104,9 @@ def _cast_conflict(source, visual, meta):
 
     # Dialogue and unrelated scenes must not veto a valid single-speaker shot.
     clean = re.sub(r"<d>.*?</d>", "", source, flags=re.I | re.S)
-    _, parts = authored_sections(clean)
+    header, parts = authored_sections(clean)
+    if _LAYOUT_LOCK.search(header) or _LAYOUT_LOCK.search(visual):
+        return True
     index = meta.get("shot")
     local = [text for number, text in parts if type(index) is int and number == index + 1]
     if len(local) > 1:
@@ -99,11 +115,11 @@ def _cast_conflict(source, visual, meta):
     for text in [visual, *local]:
         body = re.split(r"(?im)^overall_soundscape:|^non_diegetic_music:", text, maxsplit=1)[0]
         body = re.sub(
-            r"\b(?:no|without) (?:other|additional|second) (?:people|persons?|speakers?|presenters?)\b|"
-            r"\bno one else\b|不(?:出现|加入|要|允许)(?:其他|第二位)(?:人(?:物)?|主持人|讲解员)",
+            r"\b(?:no|without) (?:other|additional|second) (?:people|persons?|speakers?|presenters?|man|woman|adults?|child(?:ren)?)\b|"
+            r"\bno one else\b|(?:不要|禁止|不允许)(?:两|三)人同框|(?:不要|禁止|不允许|不)(?:出现|加入|新增|添加|让)?(?:其他|第二位|第[二三23])(?:人(?:物)?|主持人|讲解员)",
             "", body, flags=re.I,
         )
-        if _CAST_CHANGE.search(body):
+        if _CAST_CHANGE.search(body) or _LAYOUT_LOCK.search(body):
             return True
     return False
 

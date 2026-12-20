@@ -29,6 +29,43 @@ class SpeakerScene(unittest.TestCase):
             *inputs, scene_condition_contract=True, **options)[0])
 
 
+    def test_explicit_layout_and_second_actor(self):
+        job = (2, [1], {})
+        for phrase in (
+            "Use a precomposed image.", "Do not separate the references.",
+            "Keep the original framing.", "Merge both references into one image.",
+            "Another child appears.", "第二人出场。", "第二个孩子入画。", "Another woman enters.", "A second man appears.", "Two adults in frame.",
+            "将人物与背景合成一张图。", "不要分图。", "保留原构图。", "两人同框。",
+            "另一名男子走入画面。", "三人一起出镜。", "将两张参考图合并为一幅画面。",
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertFalse(keep_separate(self.source + phrase, self.meta, self.plan, job))
+                changed = dict(self.plan, prompt=self.plan["prompt"] + phrase)
+                self.assertFalse(keep_separate(self.source, self.meta, changed, job))
+                other = self.source + "\n[Shot 2]\n" + phrase
+                self.assertTrue(keep_separate(other, self.meta, self.plan, job))
+                spoken = self.source.replace("早上好。", phrase)
+                self.assertTrue(keep_separate(spoken, self.meta, self.plan, job))
+
+    def test_explicit_layout_scope(self):
+        for phrase in ("Do not separate the references.", "保留原构图。"):
+            source = self.source.replace("An example.", phrase)
+            self.assertFalse(keep_separate(source, self.meta, self.plan, (2, [1], {})))
+        for phrase in ("No other child appears.", "不要出现第二人。", "第二人称叙述。", "Another cup appears.", "A second door opens.", "两个杯子同框。",
+                       "No other people appear.", "No other adults appear.", "不要两人同框。", "合成材料。", "Keep the original clothing."):
+            self.assertTrue(keep_separate(self.source + phrase, self.meta, self.plan, (2, [1], {})))
+
+    def test_layout_lock_in_actual_route(self):
+        source = self.source
+        for phrase in ("Keep the original framing.", "禁止分图。", "另一名男子走入画面。", "第二人出场。", "Another child appears."):
+            self.source = source + phrase
+            old = self.run_route(separate_speaker_scene=False)
+            self.assertTrue(old["compose_scene_1"])
+            self.assertEqual(old, self.run_route(separate_speaker_scene=True))
+            self.assertEqual(old, self.run_route())
+        self.source = source.replace("早上好。", "禁止分图。")
+        self.assertFalse(self.run_route(separate_speaker_scene=True)["compose_scene_1"])
+
     def test_cast_instruction_overrides_single_binding(self):
         for phrase in ("A second presenter enters.", "One more person appears.",
                        "No presenter is visible.", "Only hands in frame.",

@@ -30,7 +30,27 @@ def smooth_prefix(images, count, fallback, *, speaking=False):
         return fallback
 
 
-def _synthesize(cv, images, count, fallback, speaking, h, w):
+def retry_small_motion(images, count, fallback):
+    """Only after confirmed silent prefix removal and failed normal smoothing."""
+    if (not isinstance(images, torch.Tensor) or images.ndim != 4
+            or images.shape[-1] != 3 or not images.is_floating_point()
+            or type(count) is not int or not 4 <= count <= 8
+            or len(images) < count * 3 + 2):
+        return fallback
+    h, w = images.shape[1:3]
+    if not 240 <= min(h, w) < 480 or max(h, w) > min(h, w)*2:
+        return fallback
+    try:
+        import cv2 as cv
+    except (ImportError, OSError):
+        return fallback
+    try:
+        return _synthesize(cv, images, count, fallback, False, h, w, proxy=True)
+    except (cv.error, ValueError, FloatingPointError, AttributeError):
+        return fallback
+
+
+def _synthesize(cv, images, count, fallback, speaking, h, w, *, proxy=False):
     clean = images[count:]
     limit = 4 if speaking else min(len(clean), 5 * count + 1)
     # Avoid transferring the full shot to the host.
@@ -42,6 +62,13 @@ def _synthesize(cv, images, count, fallback, speaking, h, w):
         np.uint8
     )
     motion = np.abs(np.diff(small.astype(np.float32), axis=0)).mean((1, 2))
+    if proxy:
+        # Stop before black/white transitions. Never retime the far side of a fade.
+        level = small.mean((1, 2))
+        flat = small.std((1, 2)) < 7
+        limiters = np.flatnonzero((level < 32) | (level > 219) | flat)
+        if len(limiters):
+            motion = motion[:max(0, int(limiters[0]) - 1)]
     edges = np.flatnonzero(motion > 28)
     if len(edges):
         motion = motion[: edges[0]]
@@ -49,12 +76,24 @@ def _synthesize(cv, images, count, fallback, speaking, h, w):
         return fallback
     grid = np.indices((h, w), dtype=np.float32)[::-1].transpose(1, 2, 0)
 
+    if proxy:
+        scale = min(2., 600 / min(h,w))
+        size = (round(w*scale), round(h*scale))
+        proxy_frames = {}
+
+        def enlarged(i):
+            if i not in proxy_frames:
+                proxy_frames[i] = cv.resize(small[i], size, interpolation=cv.INTER_CUBIC)
+            return proxy_frames[i]
+
     def flow(i, j):
         if cv.absdiff(small[i], small[j]).mean() > 18:
             return None
         v = cv.calcOpticalFlowFarneback(
-            small[i], small[j], None, 0.5, 4, 29 if step == 1 else 19, 4, 7, 1.5, 0
+            enlarged(i) if proxy else small[i], enlarged(j) if proxy else small[j], None, 0.5, 4, 29 if step == 1 else 19, 4, 7, 1.5, 0
         )
+        if proxy:
+            v = cv.resize(v,(w,h)) * np.array([w/size[0],h/size[1]],np.float32)
         if (
             not np.isfinite(v).all()
             or np.percentile(np.linalg.norm(v[::5, ::5], axis=2), 99) * step
@@ -75,6 +114,9 @@ def _synthesize(cv, images, count, fallback, speaking, h, w):
     with ThreadPoolExecutor(max_workers=1) as pool:
 
         def paired(i, j, u, v):
+            if proxy:
+                for key in (i, j, u, v):
+                    enlarged(key)
             if small[0].size < 100000:
                 return flow(i, j), flow(u, v)
             try:

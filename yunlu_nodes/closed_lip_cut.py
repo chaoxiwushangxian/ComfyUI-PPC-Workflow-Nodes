@@ -73,6 +73,25 @@ def _lips(landmarks, shape):
     return gaps
 
 
+def _settled_nod(landmarks, cut, boundary):
+    """Check the entire proposed removal, including a nod returning to its origin."""
+    import numpy as np
+    points = np.stack([np.asarray(f[0]["landmarks_xy"], dtype=float)[[33, 263, 1]]
+                       for f in landmarks["frames"][cut-1:boundary]])
+    height, width = landmarks["image_size"]
+    if (not np.isfinite(points).all() or np.any(points < 0)
+            or np.any(points >= [width, height])):
+        return False
+    span = np.linalg.norm(points[:, 0] - points[:, 1], axis=1)
+    if np.min(span) < 18:
+        return False
+    # Displacement relative to the last retained frame, in eye-span units.
+    limit = .04 * span[0]
+    pitch = points[:, 2] - points[:, :2].mean(axis=1)
+    return (np.max(np.linalg.norm(points - points[0], axis=2)) <= limit
+            and np.max(np.abs(pitch[:, 1] - pitch[0, 1])) <= limit)
+
+
 def _release(images, wave, sr, fps, gaps, end, nod):
     import numpy as np
     import torch
@@ -206,7 +225,10 @@ class PPCClosedLipCut:
             end = _speaker_end(script, asr_json, speech_ranges, b/fps)
             if end is None:
                 return skip("speech")
-            k = _release(images, wave, sr, int(fps), gaps, end, bool(re.search(r"\bnod\w*|点头",script,re.I)))
+            nod = bool(re.search(r"\bnod\w*|点头",script,re.I))
+            k = _release(images, wave, sr, int(fps), gaps, end, nod)
+            if k is not None and nod and not _settled_nod(landmarks, k, b):
+                return skip("unfinished_nod")
             if k is None:
                 return skip("no_safe_cut")
             first, stop = round(k * sr / fps), round(b * sr / fps)

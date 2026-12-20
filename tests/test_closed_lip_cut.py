@@ -76,6 +76,39 @@ class ClosedLip(unittest.TestCase):
             self.faces[i] = self.faces[0]
         self.keep()
 
+    def nod_case(self):
+        self.inputs["script"] = self.script.replace("smiles", "nods gently")
+        for i in range(36):
+            xy = self.faces[i][0]["landmarks_xy"]
+            xy[[33, 263, 1]] = [[16, 14], [64, 14], [40, 23]]
+
+    def test_nod_during_release_is_kept(self):
+        self.nod_case()
+        for i, drop in enumerate([0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0], 25):
+            self.faces[i][0]["landmarks_xy"][:, 1] += drop
+            self.images[i, 15+drop:25+drop, 25:45] = .1
+        self.keep()
+
+    def test_nod_pitch_without_translation_is_kept(self):
+        self.nod_case()
+        self.faces[30][0]["landmarks_xy"][1, 1] += 4
+        self.keep(script=self.script.replace("smiles", "轻点头"))
+
+    def test_nod_settled_before_closure(self):
+        self.nod_case()
+        self.faces[15][0]["landmarks_xy"][:, 1] += 5
+        self.faces[30][0]["landmarks_xy"][:, 1] += .3
+        self.assertTrue(PPCClosedLipCut().align(**self.inputs)[0])
+
+    def test_nod_unreliable_landmarks_are_kept(self):
+        self.nod_case()
+        xy = self.faces[30][0]["landmarks_xy"]
+        xy[1, 0] = float("nan")
+        self.keep()
+        xy[1, 0] = 40
+        xy[33] = xy[263]
+        self.keep()
+
     def test_action_and_cut(self):
         self.images[30] = .1
         self.keep()

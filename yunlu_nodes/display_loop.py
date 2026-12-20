@@ -88,3 +88,54 @@ class PPCDisplayForEnd:
 NODE_CLASS_MAPPINGS = {cls.__name__: cls for cls in (PPCDisplayForEnd, PPCDisplayWhileEnd)}
 NODE_DISPLAY_NAME_MAPPINGS = {"PPCDisplayForEnd": "PPC Display For End",
                               "PPCDisplayWhileEnd": "PPC Display While End"}
+
+
+from .scoped_loop import PPCScopedWhileEnd, link
+
+
+class PPCGuardedDisplayWhileEnd(PPCScopedWhileEnd):
+    """Specialize only loop-invariant controls, then preserve display aliases."""
+
+    def finish(self, flow, condition, dynprompt=None, unique_id=None, **kw):
+        result = super().finish(flow, condition, dynprompt, unique_id, **kw)
+        return _resolved(result, dynprompt)
+
+
+class PPCGuardedDisplayForEnd(PPCDisplayForEnd):
+    """Forward guard links separately from Easy-Use's loop state."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        spec = super().INPUT_TYPES()
+        spec["optional"].update({
+            f"guard{i}": ("BOOLEAN", {"rawLink": True, "forceInput": True}) for i in range(8)
+        })
+        return spec
+
+    def finish(self, flow, dynprompt=None, unique_id=None, **kwargs):
+        guards = {k: kwargs.pop(k) for k in (f"guard{i}" for i in range(8)) if k in kwargs}
+        result = super().finish(flow, dynprompt=dynprompt, unique_id=unique_id, **kwargs)
+        if (not guards or not link(flow) or not isinstance(result, dict)
+                or not isinstance(result.get("expand"), dict)
+                or not callable(getattr(dynprompt, "has_node", None))
+                or not all(link(v) and v[1] >= 0 and dynprompt.has_node(v[0]) for v in guards.values())):
+            return result
+        expanded = result["expand"]
+        children = [(k, v) for k, v in expanded.items()
+                    if isinstance(v, dict) and v.get("class_type") == "PPCDisplayWhileEnd"]
+        if len(children) != 1:
+            return result
+        key, child = children[0]
+        inputs = child.get("inputs", {})
+        if inputs.get("flow") != flow or guards.keys() & inputs.keys():
+            return result
+        replacement = dict(child, class_type="PPCGuardedDisplayWhileEnd", inputs={**inputs, **guards})
+        return dict(result, expand={**expanded, key: replacement})
+
+
+NODE_CLASS_MAPPINGS.update({cls.__name__: cls for cls in (
+    PPCGuardedDisplayForEnd, PPCGuardedDisplayWhileEnd)})
+NODE_DISPLAY_NAME_MAPPINGS.update({
+    "PPCGuardedDisplayForEnd": "PPC Guarded Display For End",
+    "PPCGuardedDisplayWhileEnd": "PPC Guarded Display While End",
+})

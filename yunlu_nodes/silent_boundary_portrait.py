@@ -453,6 +453,99 @@ def _pair_gap(frames, row, story):
     return a, b
 
 
+def _opening_count(frames):
+    """A single early, spatially broad jump followed by stable product frames."""
+    h, w = frames.shape[1:3]
+    view = frames[:, ::max(1, h // 72), ::max(1, w // 72)].detach().float()
+    changes = view.diff(dim=0).abs().mean((1, 2, 3))
+    if changes[:3].max().item() < .19 or view[0].std() < .025:
+        return 0
+    from .middle import small
+    view = small(frames)
+    if view is None or not torch.isfinite(view).all():
+        return 0
+    delta = view.diff(dim=0).abs().mean((1, 2, 3))
+    cuts = torch.where(delta > .08)[0].tolist()
+    if len(cuts) != 1 or cuts[0] >= 3:
+        return 0
+    n = cuts[0] + 1
+    if delta[n-1] < .21 or delta[n:n+6].max() > .035:
+        return 0
+    if n > 1 and delta[:n-1].max() > .035:
+        return 0
+    diff = (view[n] - view[n-1]).abs().mean(-1)
+    if (diff > .12).float().mean() < .53:
+        return 0
+    return n
+
+
+def _opening_portrait(frames, reference, count):
+    import cv2
+    from .hand_opening import boxes
+
+    def resize(arr, size):
+        return torch.nn.functional.interpolate(
+            arr.movedim(-1, 1).float(), scale_factor=size / max(arr.shape[1:3]),
+            mode="area"
+        ).movedim(1, -1).detach().cpu().numpy()
+
+    # Keep large faces protected; use the alternate classifier at two scales
+    # for smaller faces where printed patterns can mislead the first detector.
+    from pathlib import Path
+    for variant, sizes in (("default", (512,)), ("alt2", (384, 512))):
+        xml = Path(cv2.data.haarcascades, "haarcascade_frontalface_" + variant + ".xml")
+        store = cv2.FileStorage(xml.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        detector = cv2.CascadeClassifier()
+        if not detector.read(store.getFirstTopLevelNode()):
+            return False
+        for size in sizes:
+            batches = (reference, frames[count:count+2], frames[-1:]) if variant == "default" else (reference,)
+            for batch in batches:
+                for rgb in resize(batch, size):
+                    if not np.isfinite(rgb).all() or min(rgb.shape[:2]) < 64:
+                        return False
+                    gray = cv2.cvtColor(np.uint8(np.clip(rgb*255+.5, 0, 255)), cv2.COLOR_RGB2GRAY)
+                    minimum = (max(24, round(min(gray.shape) * .18))
+                               if batch is reference and variant == "default" else 24)
+                    if len(detector.detectMultiScale(gray, 1.07, 4, minSize=(minimum, minimum))):
+                        return False
+    votes = 0
+    for size in (304, 384, 432):
+        hits = boxes(resize(frames[:count], size))
+        if len(hits) == count and all(len(row) == 1 for row in hits):
+            centers = np.array([row[0] for row in hits])
+            if np.ptp(centers, axis=0).max() <= centers[0, 2] * .16:
+                votes += 1
+        if votes >= 2:
+            return True
+    return False
+
+
+def _repair_pair_start(frames, reference, story, rows):
+    if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
+            or reference.shape[0] != 1 or reference.shape[-1] != 3
+            or not reference.is_floating_point() or min(reference.shape[1:3]) < 96
+            or max(reference.shape[1:3]) > 8192):
+        return None
+    if any(row.get(key) for row in rows for key in (
+        "locked_last_frame", "authored_insert_enabled", "same_take_group",
+        "internal_split_origin", "local_cut_frames", "check_cut_only",
+    )):
+        return None
+    if re.search(r"(?i)\b(?:prints?|printed|portraits?|characters?|drawings?|"
+                 r"artwork|cartoons?|sketch\w*|painted|appears?|exits?|zoom\w*|"
+                 r"opening|begins?|starts?|reveal\w*|flash\w*|fade\w*)\b", story):
+        return None
+    n = _opening_count(frames)
+    if not n or not _opening_portrait(frames, reference, n):
+        return None
+    from .prefix_motion import smooth_prefix
+    fixed = smooth_prefix(frames, n, frames)
+    if fixed is frames:
+        return None
+    return fixed, n
+
+
 class PPCStaticPairInterruption:
     """Conservative interior repair for a selected two-shot product voiceover."""
     CATEGORY = "PPC/Shot isolation"
@@ -462,9 +555,15 @@ class PPCStaticPairInterruption:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return PPCSilentPairPortrait.INPUT_TYPES()
+        schema = PPCSilentPairPortrait.INPUT_TYPES()
+        schema["optional"] = {
+            "repair_pair_start": ("BOOLEAN", {"default": False}),
+            "product_reference": ("IMAGE",),
+        }
+        return schema
 
-    def apply(self, images, prior_images, story, plan_json, fps, enabled=False):
+    def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
+              repair_pair_start=False, product_reference=None):
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return unchanged
@@ -493,6 +592,10 @@ class PPCStaticPairInterruption:
             return unchanged
         try:
             gaps = [_pair_gap(x, row, story) for x, row in zip(clips, rows)]
+            if repair_pair_start is True and not any(gaps):
+                result = _repair_pair_start(prior_images, product_reference, story, rows)
+                if result:
+                    return result[0], images, result[1]
         except (cv2.error, OSError, ValueError, AttributeError, ImportError):
             return unchanged
         if sum(bool(x) for x in gaps) != 1:

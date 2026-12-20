@@ -391,10 +391,11 @@ class PPCVisualOnlyOpeningGuard:
                             "repair_fading_device_prefix":("BOOLEAN", {"default":False}),
                             "preserve_device_motion":("BOOLEAN", {"default":False}),
                             "repair_offscreen_portrait":("BOOLEAN", {"default":False}),
-                            "repair_return_panel":("BOOLEAN", {"default":False})}}
+                            "repair_return_panel":("BOOLEAN", {"default":False}),
+                            "smooth_confirmed_prefix":("BOOLEAN", {"default":False})}}
     def apply(self, images, segment_json, fps, confirm_reference_page=False,
               repair_fading_device_prefix=False, preserve_device_motion=False,
-              repair_offscreen_portrait=False, repair_return_panel=False, **reference_inputs):
+              repair_offscreen_portrait=False, repair_return_panel=False, smooth_confirmed_prefix=False, **reference_inputs):
         try:
             segment=json.loads(segment_json)
         except (ValueError,TypeError):
@@ -415,11 +416,17 @@ class PPCVisualOnlyOpeningGuard:
             if not AUTHORED_SCREEN.search(str(segment.get("prompt", ""))):
                 repaired, removed = repair_return(images, segment, fps)
                 if removed:
+                    if smooth_confirmed_prefix is True:
+                        from .prefix_motion import smooth_prefix
+                        repaired = smooth_prefix(images, removed, repaired, speaking=True)
                     return repaired, removed
         if repair_offscreen_portrait is True:
             from .offscreen_portrait import repair
             fixed, removed = repair(images, segment, fps)
             if removed:
+                if smooth_confirmed_prefix is True:
+                    from .prefix_motion import smooth_prefix
+                    fixed = smooth_prefix(images, removed, fixed)
                 return fixed, removed
         if preserve_device_motion and repair_fading_device_prefix:
             restored = _moving_device(images, segment, fps)

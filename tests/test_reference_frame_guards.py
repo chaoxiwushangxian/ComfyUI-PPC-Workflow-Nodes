@@ -232,7 +232,7 @@ class ReferenceFrameGuardsTest(unittest.TestCase):
                             after.repeat(31, 1, 1, 1)))
         guard = PPCVisualOnlyOpeningGuard()
         self.assertEqual(tuple(guard.INPUT_TYPES()["optional"]),
-                         tuple(f"ref_{i}" for i in range(1, 10)) + ("confirm_reference_page", "repair_fading_device_prefix", "preserve_device_motion", "repair_offscreen_portrait", "repair_return_panel"))
+                         tuple(f"ref_{i}" for i in range(1, 10)) + ("confirm_reference_page", "repair_fading_device_prefix", "preserve_device_motion", "repair_offscreen_portrait", "repair_return_panel", "smooth_confirmed_prefix"))
         self.assertFalse(guard.INPUT_TYPES()["optional"]["preserve_device_motion"][1]["default"])
         self.assertFalse(guard.INPUT_TYPES()["optional"]["confirm_reference_page"][1]["default"])
 

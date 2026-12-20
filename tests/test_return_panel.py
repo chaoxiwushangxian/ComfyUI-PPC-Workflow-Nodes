@@ -35,8 +35,8 @@ class ReturnPanelTests(unittest.TestCase):
             Node.INPUT_TYPES()["optional"]["repair_return_panel"][1]["default"], False
         )
         self.assertEqual(
-            list(Node.INPUT_TYPES()["optional"])[-2:],
-            ["repair_offscreen_portrait", "repair_return_panel"],
+            list(Node.INPUT_TYPES()["optional"])[-3:],
+            ["repair_offscreen_portrait", "repair_return_panel", "smooth_confirmed_prefix"],
         )
         self.assertTrue(m.scope(self.s))
 

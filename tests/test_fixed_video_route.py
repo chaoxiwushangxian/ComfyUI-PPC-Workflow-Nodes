@@ -819,6 +819,28 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.stage(prompt, plan + " ", False)
 
+    def test_sequence_scope_expands_only_for_ordinary_dialogue(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        ordinary = spec["ordinary"]["000001"]
+        ordinary["links"] = {}
+        ordinary["order"].remove("xtra")
+        ordinary["extra"] = {"c": ["PPCFixedTextSequence", {
+            "group": "799251", "input_text": ["a", 0], "input_json": ["b", 0]}]}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_SEQUENCE_SCOPE_SHA256", digest(plan)):
+            for voice in (False, True, None, 0, "false"):
+                args = self.stage(prompt, plan, voice)
+                item = route.PPCFixedVideoContinuation().resume("segment", "full", **args)["expand"]["c"]
+                if voice is False:
+                    self.assertEqual(item.inputs, dict(group="799251", input_text="segment", input_json="full"))
+                else:
+                    self.assertNotIn("group", item.inputs)
+                    self.assertEqual(item.inputs["y"], "full")
+            with self.assertRaises(ValueError):
+                self.stage(prompt, plan + " ", False)
+
     def test_late_timing_keeps_both_plans_and_rejects_edits(self):
         for key in ("_FRAME_GUARD_SHA256", "_LATE_TIMING_SHA256", "_SCENE_TIMING_SHA256"):
             prompt, original = self.partition_fixture()

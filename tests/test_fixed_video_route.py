@@ -921,6 +921,30 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.stage(prompt, changed, False)
 
+    def test_resolved_flags_keep_source_port_and_fallback(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["base"]["choice"] = ["Choice", {"selected": ["t", 2]}]
+        spec["base"]["c"][1]["z"] = ["choice", 0]
+        for section in ("ordinary", "routes"):
+            spec[section]["000001"]["links"].setdefault("c", {})["z"] = ["t", 2]
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_RESOLVED_FLAGS_SHA256", digest(plan)):
+            for mode in (None, False, True):
+                pending = self.stage(prompt, plan, mode)
+                result = route.PPCFixedVideoContinuation().resume("one", "two", **pending)
+                self.assertEqual(result["expand"]["c"].inputs["z"], ["t", 2])
+                self.assertNotIn("choice", result["expand"])
+            flags = {"flag" + str(i): False for i in range(6)}
+            result = self.obj.assemble(plan, prompt, "x", **flags)
+            self.assertEqual(result["expand"]["c"].inputs["z"], ["local.choice", 0])
+            self.assertEqual(result["expand"]["choice"].inputs["selected"], ["t", 2])
+            changed = plan + " "
+            prompt["x"]["inputs"]["plan"] = changed
+            with self.assertRaises(ValueError):
+                self.stage(prompt, changed, False)
+
     def test_guarded_reference_continuation_is_task_local(self):
         prompt, original = self.partition_fixture()
         spec = json.loads(original)

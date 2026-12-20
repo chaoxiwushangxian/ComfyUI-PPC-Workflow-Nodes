@@ -231,6 +231,10 @@ class PPCClosedLipCut:
                 return skip("unfinished_nod")
             if k is None:
                 return skip("no_safe_cut")
+            # The first closed pose must leave a full video frame after both
+            # speech endpoints. Never search past a possible second opening.
+            if k <= math.ceil(end * fps):
+                return skip("tail_margin")
             first, stop = round(k * sr / fps), round(b * sr / fps)
             seam = (wave[..., first - 1] - wave[..., stop]).abs()
             if not torch.isfinite(seam).all() or seam.max() > .01:

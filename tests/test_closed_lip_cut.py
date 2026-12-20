@@ -40,6 +40,15 @@ class ClosedLip(unittest.TestCase):
         self.assertTrue(torch.equal(audio['waveform'], torch.cat(
             [self.wave[..., :round(26*32000/24)], self.wave[..., 48000:]], -1)))
 
+    def test_last_word_requires_a_complete_frame(self):
+        for end in (1042, 1083):
+            self.keep(asr_json=self.inputs['asr_json'].replace("1000", str(end)))
+        self.keep(speech_ranges="0.02-1.05")
+        ok, _, _, info = PPCClosedLipCut().align(**dict(
+            self.inputs, asr_json=self.inputs["asr_json"].replace("1000", "1041")))
+        self.assertTrue(ok)
+        self.assertEqual(json.loads(info)["cut"], 26)
+
     def test_dynamic_and_sentence_gap(self):
         self.inputs['speech_ranges'] = "0.02-0.25,0.53-1.00"
         self.faces[25][0]['landmarks_xy'][14, 1] = 40

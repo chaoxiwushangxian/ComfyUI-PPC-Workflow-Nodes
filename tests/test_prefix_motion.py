@@ -133,3 +133,25 @@ class TestMotion(unittest.TestCase):
                 node.apply(self.x, self.x[:1], "{}", 24, True, True)[0], self.x
             )
             call.assert_called_once()
+
+    def test_parallel_matches_serial_on_thread_exhaustion(self):
+        try:
+            import cv2
+        except ImportError:
+            self.skipTest("OpenCV unavailable")
+        x = self.x.repeat(1, 4, 3, 1)
+        fallback = x.clone()
+        got = smooth_prefix(x, 2, fallback)
+        self.assertIsNot(got, fallback)
+        with patch(
+            "yunlu_nodes.prefix_motion.ThreadPoolExecutor.submit",
+            side_effect=RuntimeError("busy"),
+        ) as submit:
+            expected = smooth_prefix(x, 2, fallback)
+            self.assertTrue(submit.called)
+        self.assertTrue(torch.equal(got, expected))
+
+    def test_small_flow_avoids_thread_start(self):
+        with patch("yunlu_nodes.prefix_motion.ThreadPoolExecutor.submit") as submit:
+            smooth_prefix(self.x, 2, self.fallback)
+            submit.assert_not_called()

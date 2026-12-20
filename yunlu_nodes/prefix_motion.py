@@ -1,5 +1,7 @@
 """Optional local motion compensation after a confirmed prefix removal."""
 
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import torch
 
@@ -69,9 +71,27 @@ def _synthesize(cv, images, count, fallback, speaking, h, w):
             frame, grid + t * v, None, cv.INTER_LINEAR, borderMode=cv.BORDER_REFLECT_101
         )
 
+    # Only the auxiliary CPU flow runs off-thread. Keep tensors on their owner thread.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        def paired(i, j, u, v):
+            if small[0].size < 100000:
+                return flow(i, j), flow(u, v)
+            try:
+                second = pool.submit(flow, u, v)
+            except RuntimeError:
+                return flow(i, j), flow(u, v)
+            return flow(i, j), second.result()
+
+        return _compose(
+            cv, images, count, fallback, speaking, h, w, clean, motion, paired, warp
+        )
+
+
+def _compose(cv, images, count, fallback, speaking, h, w, clean, motion, paired, warp):
     if speaking:
         # Do not shift any of the surviving lip movements.
-        v, test = flow(0, 2), flow(1, 3)
+        v, test = paired(0, 2, 1, 3)
         if v is None or test is None:
             return fallback
         target = clean[0].detach().float().cpu().numpy()
@@ -100,7 +120,7 @@ def _synthesize(cv, images, count, fallback, speaking, h, w):
         if attempts >= 2 * count:
             return fallback
         attempts += 1
-        f, g = flow(i, i + 1), flow(i + 1, i)
+        f, g = paired(i, i + 1, i + 1, i)
         if f is None or g is None:
             continue
         a, b = warp(i, f, -0.5), warp(i + 1, g, -0.5)

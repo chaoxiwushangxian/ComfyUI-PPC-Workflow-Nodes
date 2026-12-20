@@ -134,3 +134,54 @@ class InterruptionTests(unittest.TestCase):
             self.assertIs(run(head)[0], head)
         with patch(self.confirm, side_effect=[True, False]):
             self.assertIs(run(pair)[0], pair)
+
+    def test_static_edges_require_independent_confirmation(self):
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["repair_edge_portraits"][1]["default"], False)
+        def run(x, flag=True, story=None, plan=None, ref=None):
+            return self.node.apply(self.clean, x, story or self.story, plan or self.plan, 24, enabled=True,
+                                   product_reference=self.base if ref is None else ref, repair_edge_portraits=flag)
+        target = "yunlu_nodes.silent_boundary_portrait._opening_portrait"
+        with patch(target, return_value=True), patch("yunlu_nodes.prefix_motion.smooth_prefix",
+                                                    side_effect=lambda x, n, fallback, **kw: fallback):
+            for pos in (1, 46, 47):
+                x = self.clean.clone()
+                x[pos] += .5
+                for flag in (False, "true", 1, None):
+                    self.assertIs(run(x, flag)[0], x)
+                a, b, count = run(x)
+                self.assertEqual(count, 1)
+                self.assertTrue(torch.equal(a, self.clean))
+                self.assertIs(b, self.clean)
+                self.assertFalse(torch.equal(a, x))
+                for word in ("zoom", "printed", "last", "closing", "transition", "fade", "portrait"):
+                    self.assertIs(run(x, story=self.story + " " + word)[0], x)
+                for key in ("locked_first_frame", "last_frame_enabled", "protected_frames", "guide_image",
+                            "locked_last_frame", "reference_video", "authored_insert"):
+                    plan = json.loads(self.plan)
+                    plan["segments"][1][key] = True
+                    self.assertIs(run(x, plan=json.dumps(plan))[0], x)
+                self.assertIs(run(x, ref=self.clean)[0], x)
+            x[-3] += .015
+            self.assertIs(run(x)[0], x)
+            cut = self.clean.clone()
+            cut[-2:] += .5
+            self.assertIs(run(cut)[0], cut)
+        x = self.clean.clone()
+        x[-1] += .5
+        with patch(target, return_value=False):
+            self.assertIs(run(x)[0], x)
+
+    def test_edge_does_not_hide_other_interior_or_retime_clean_frames(self):
+        edge = self.clean.clone()
+        edge[-2] += .5
+        with patch("yunlu_nodes.silent_boundary_portrait._opening_portrait", return_value=True), \
+                patch(self.confirm, return_value=True):
+            first, second, n = self.node.apply(self.shot, edge, self.story, self.plan, 24,
+                                               enabled=True, product_reference=self.base,
+                                               repair_edge_portraits=True)
+            self.assertEqual(n, 2)
+            self.assertTrue(torch.equal(first, self.clean))
+            self.assertTrue(torch.equal(second, self.clean))
+            self.assertTrue(torch.equal(first[-1], edge[-1]))
+            self.assertFalse(torch.equal(edge, first))
+            self.assertFalse(torch.equal(self.shot, second))

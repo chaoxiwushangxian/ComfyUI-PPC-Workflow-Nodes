@@ -609,6 +609,85 @@ def _repeated_static_gaps(frames, row, story):
     return fixed, b-a+d-c, False
 
 
+def _static_edge_portrait(frames, reference, story, neighbor, first):
+    """One isolated portrait at a static edge. Never borrow pixels across a cut."""
+    if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
+            or reference.shape[0] != 1 or reference.shape[-1] != 3
+            or not reference.is_floating_point() or min(reference.shape[1:3]) < 96
+            or max(reference.shape[1:3]) > 8192):
+        return None
+    if re.search(r"(?i)\b(?:prints?|printed|portraits?|characters?|drawings?|artwork|cartoons?|"
+                 r"sketch\w*|painted|appears?|exits?|zoom\w*|opening|begins?|starts?|reveal\w*|"
+                 r"flash\w*|fade\w*|closing|ending|end|final|last|outro|inserts?|transition\w*)\b"
+                 r"|首帧|尾帧|定格|闪回|转场|插入|淡出|肖像", story):
+        return None
+    h, w = frames.shape[1:3]
+    preview = frames[:, ::max(1, h // 72), ::max(1, w // 72)]
+    edge = torch.cat((preview[:3], preview[-3:]), dim=0).detach().float()
+    if max((edge[1]-edge[2]).abs().mean(), (edge[-1]-edge[-2]).abs().mean(),
+           (edge[-2]-edge[-3]).abs().mean()) < .19:
+        return None
+    from .middle import small
+    view = small(frames)
+    if view is None or not torch.isfinite(view).all():
+        return None
+    delta = view.diff(dim=0).abs().mean((1, 2, 3))
+    cuts = (torch.where(delta > .08)[0] + 1).tolist()
+    n = len(view)
+    if cuts == [n-1]:
+        i = n-1
+    elif cuts == [1, 2]:
+        i = 1
+    elif cuts == [n-2, n-1]:
+        i = n-2
+    else:
+        return None
+    if any(delta[j-1] < .21 or ((view[j]-view[j-1]).abs().mean(-1) > .12).float().mean() < .53
+           for j in cuts):
+        return None
+    clean = torch.cat((view[:i], view[i+1:]))
+    if clean.diff(dim=0).abs().mean((1, 2, 3)).max() > .035:
+        return None
+    if i != n-1:
+        diff = (view[i-1]-view[i+1]).abs()
+        if diff.mean() > .027 or (diff.amax(-1) > .14).float().mean() > .01:
+            return None
+    if (first and i >= n-2) or (not first and i == 1):
+        adjacent = small(neighbor[:3] if first else neighbor[-3:])
+        if adjacent is None or not torch.isfinite(adjacent).all() or (adjacent-view[i]).abs().mean((1,2,3)).min() < .21:
+            return None
+    check = [i, i-1, i+1 if i+1 < n else i-2, 0 if i>1 else n-1]
+    if not _opening_portrait(frames[check], reference, 1):
+        return None
+    if i == n-1:
+        from .prefix_motion import smooth_prefix
+        tail = frames[-8:].flip(0)
+        estimate = smooth_prefix(tail, 1, tail, speaking=True)
+        if estimate is tail:
+            # Test only the three source frames used by the temporal median.
+            # Denoise stable pixels only. Preserve moving details from the last good frame.
+            recent = tail[1:4]
+            drift = recent.diff(dim=0).abs()
+            if (not torch.isfinite(recent).all() or recent.min() < 0 or recent.max() > 1
+                    or drift.mean((1, 2, 3)).max() > .003
+                    or (drift.amax(-1) > .05).float().mean((1, 2)).max() > .01):
+                return None
+            median = recent.median(0).values
+            stable = drift.amax((0, 3)) < .02
+            frame = torch.where(stable[..., None], torch.lerp(recent[0], median, .5), recent[0])
+        elif torch.equal(estimate[1:], tail[1:]):
+            frame = estimate[0]
+        else:
+            return None
+    else:
+        frame = torch.lerp(frames[i-1], frames[i+1], .5)
+    if not torch.isfinite(frame).all() or (frame - frames[i-1]).abs().mean() > .035:
+        return None
+    result = frames.clone()
+    result[i] = frame
+    return result
+
+
 class PPCStaticPairInterruption:
     """Conservative interior repair for a selected two-shot product voiceover."""
     CATEGORY = "PPC/Shot isolation"
@@ -625,12 +704,13 @@ class PPCStaticPairInterruption:
             "repair_second_flash": ("BOOLEAN", {"default": False}),
             "repair_both_interiors": ("BOOLEAN", {"default": False}),
             "repair_repeated_portraits": ("BOOLEAN", {"default": False}),
+            "repair_edge_portraits": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
-              repair_both_interiors=False, repair_repeated_portraits=False):
+              repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False):
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return unchanged
@@ -658,6 +738,18 @@ class PPCStaticPairInterruption:
                      r"dynamic|whip|timelapse|handheld|roll\w*|swing\w*|rapid|fast|action)\b", story):
             return unchanged
         try:
+            if repair_edge_portraits is True:
+                left = _static_edge_portrait(prior_images, product_reference, story, images, True)
+                right = _static_edge_portrait(images, product_reference, story, prior_images, False)
+                if left is not None or right is not None:
+                    # Allow existing checks on the other shot, without recursive edge handling.
+                    first, second, count = self.apply(
+                        right if right is not None else images, left if left is not None else prior_images,
+                        story, plan_json, fps, enabled=True, repair_pair_start=repair_pair_start,
+                        product_reference=product_reference, repair_second_flash=repair_second_flash,
+                        repair_both_interiors=repair_both_interiors,
+                        repair_repeated_portraits=repair_repeated_portraits)
+                    return first, second, count + int(left is not None) + int(right is not None)
             if repair_repeated_portraits is True and repair_both_interiors is True:
                 # Keep the original gates for each event. At most two passes across the pair.
                 options = dict(enabled=True, repair_pair_start=repair_pair_start,

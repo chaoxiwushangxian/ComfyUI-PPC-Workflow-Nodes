@@ -111,7 +111,7 @@ class RouteTest(unittest.TestCase):
         self.outer["x"]["inputs"]["plan"] = plan
         text = {"value": ""}
         self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": text}
-        for key in ("_TAIL_TEXTURE2146_SHA256", "_PAIR_EDGE2141_SHA256", "_VOICE_TYPED_SLOTS_SHA256", "_VOICE2133_SHA256", "_REUSE2130_SHA256", "_BOTH2125_SHA256", "_LAYERS2123_SHA256", "_EARLY2121_SHA256", "_FIRST2116_SHA256", "_COMPACT_SHA256", "_FORMAL18_TEST_SHA256", "_SLOT_SHA256", "_PROTECTED_SLOT_SHA256", "_FALLBACK_SLOT_SHA256", "_TEXT_SLOT_SHA256", "_ORDINARY_SHA256", "_SEQUENCE_SHA256", "_AUDIO_SCOPE_SHA256", "_PREPARED_SHA256"):
+        for key in ("_FIELDS2148_SHA256", "_TAIL_TEXTURE2146_SHA256", "_PAIR_EDGE2141_SHA256", "_VOICE_TYPED_SLOTS_SHA256", "_VOICE2133_SHA256", "_REUSE2130_SHA256", "_BOTH2125_SHA256", "_LAYERS2123_SHA256", "_EARLY2121_SHA256", "_FIRST2116_SHA256", "_COMPACT_SHA256", "_FORMAL18_TEST_SHA256", "_SLOT_SHA256", "_PROTECTED_SLOT_SHA256", "_FALLBACK_SLOT_SHA256", "_TEXT_SLOT_SHA256", "_ORDINARY_SHA256", "_SEQUENCE_SHA256", "_AUDIO_SCOPE_SHA256", "_PREPARED_SHA256"):
             with patch.object(route, key, digest(plan)):
                 for value, size in (("", 3), ("  ", 3), ("a", 2), ("a" * 32000, 2), ("a" * 32001, 3)):
                     text["value"] = value

@@ -756,6 +756,103 @@ def _static_edge_portrait(frames, reference, story, neighbor, first, close=False
     return result
 
 
+def _short_portrait_run(clips, reference, story, texture):
+    """Only one short, uniformly confirmed portrait in an otherwise static pair."""
+    if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
+            or reference.shape[0] != 1 or reference.shape[-1] != 3
+            or not reference.is_floating_point() or min(reference.shape[1:3]) < 96
+            or max(reference.shape[1:3]) > 8192
+            or clips[0].device != clips[1].device or clips[0].dtype != clips[1].dtype):
+        return
+    if re.search(r"(?i)\b(?:prints?|printed|portraits?|characters?|drawings?|artwork|cartoons?|"
+                 r"sketch\w*|painted|appears?|exits?|zoom\w*|opening|begins?|starts?|reveal\w*|"
+                 r"flash\w*|fade\w*|closing|ending|end|final|last|outro|inserts?|transition\w*|"
+                 r"labels? (?:with|featuring|depicting|showing)|logos?|illustrations?|posters?|packaging art|pictures? of)\b", story):
+        return
+    from .middle import small
+    from .hand_opening import boxes
+    from .prefix_motion import smooth_prefix
+
+    cut = len(clips[0])
+    h, w = clips[0].shape[1:3]
+    if not any((x[:, ::max(1,h//72), ::max(1,w//72)].diff(dim=0).abs().mean((1,2,3)) > .19).any()
+               for x in clips):
+        return
+    views = [small(x) for x in clips]
+    if any(x is None or not torch.isfinite(x).all() for x in views):
+        return
+    view = torch.cat(views)
+    length = len(view)
+    jumps = view.diff(dim=0).abs().mean((1,2,3))
+    points = [0] + (torch.where(jumps > .08)[0]+1).tolist() + [length]
+    events = [(a,b) for a,b in zip(points,points[1:]) if 2 <= b-a <= 5]
+    if len(events) != 1:
+        return
+    a,b = events[0]
+    if any(i not in (a,b,cut) for i in points[1:-1]):
+        return
+    for i in (a,b):
+        if i in (0,length):
+            continue
+        if jumps[i-1] < .21 or ((view[i]-view[i-1]).abs().mean(-1) > .12).float().mean() < .53:
+            return
+    if jumps[a:b-1].max() > .035:
+        return
+    spans = []
+    for base, x in zip((0,cut), views):
+        lo, hi = max(0,a-base), min(len(x),b-base)
+        clean = torch.cat((x[:lo],x[hi:])) if lo < hi else x
+        if clean.diff(dim=0).abs().mean((1,2,3)).max() > .035:
+            return
+        if lo < hi and lo and hi < len(x):
+            diff = (x[lo-1]-x[hi]).abs()
+            if diff.mean() > .027 or (diff.amax(-1) > .14).float().mean() > .01:
+                return
+        spans.append((lo,hi))
+
+    def at(i):
+        return clips[int(i >= cut)][i-cut if i >= cut else i]
+
+    run = torch.stack([at(i) for i in range(a,b)])
+    margins = [at(i) for i in (a-1,b,a-2,b+1,0,length-1) if 0 <= i < length and not a <= i < b]
+    probe = torch.stack([run[0], margins[0], margins[1], margins[-1]])
+    if not _opening_portrait(probe, reference, 1, True, texture):
+        return
+    sample = torch.stack([*run,*margins]).movedim(-1,1).float()
+    if not torch.isfinite(sample).all() or sample.min() < 0 or sample.max() > 1:
+        return
+    votes = []
+    for size in (384,512,640):
+        reduced = torch.nn.functional.interpolate(sample,scale_factor=size/max(h,w),mode="area")
+        hits = boxes(reduced.movedim(1,-1).detach().cpu().numpy())
+        if len(hits) != len(sample) or any(hits[len(run):]) or any(len(v)!=1 for v in hits[:len(run)]):
+            return
+        votes.extend(np.asarray([v[0] for v in hits[:len(run)]])/min(reduced.shape[-2:]))
+    if np.ptp(votes,axis=0).max() > .06 or min(v[2] for v in votes) < .35:
+        return
+    outputs = list(clips)
+    for index,(lo,hi) in enumerate(spans):
+        if lo >= hi:
+            continue
+        x = clips[index]
+        fixed = x.clone()
+        if lo and hi < len(x):
+            for i in range(lo,hi):
+                fixed[i] = torch.lerp(x[lo-1],x[hi],(i-lo+1)/(hi-lo+1))
+        else:
+            window = x[:20] if not lo else x[-20:].flip(0)
+            restored = smooth_prefix(window,hi-lo,window)
+            if restored is window or not torch.isfinite(restored).all():
+                return
+            if not lo:
+                fixed[:20] = restored
+            else:
+                fixed[-20:] = restored.flip(0)
+        outputs[index] = fixed
+    return outputs[0], outputs[1], b-a
+
+
+
 class PPCStaticPairInterruption:
     """Conservative interior repair for a selected two-shot product voiceover."""
     CATEGORY = "PPC/Shot isolation"
@@ -775,13 +872,14 @@ class PPCStaticPairInterruption:
             "repair_edge_portraits": ("BOOLEAN", {"default": False}),
             "verify_close_portraits": ("BOOLEAN", {"default": False}),
             "verify_tail_texture": ("BOOLEAN", {"default": False}),
+            "verify_short_runs": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
               repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False,
-              verify_close_portraits=False, verify_tail_texture=False):
+              verify_close_portraits=False, verify_tail_texture=False, verify_short_runs=False):
         close = verify_close_portraits is True
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
@@ -810,6 +908,11 @@ class PPCStaticPairInterruption:
                      r"dynamic|whip|timelapse|handheld|roll\w*|swing\w*|rapid|fast|action)\b", story):
             return unchanged
         try:
+            if (verify_short_runs is True and close and repair_edge_portraits is True
+                    and repair_pair_start is True and repair_both_interiors is True):
+                result = _short_portrait_run(clips, product_reference, story, verify_tail_texture)
+                if result:
+                    return result
             if repair_edge_portraits is True:
                 left = _static_edge_portrait(prior_images, product_reference, story, images, True, close, verify_tail_texture)
                 right = _static_edge_portrait(images, product_reference, story, prior_images, False, close, verify_tail_texture)

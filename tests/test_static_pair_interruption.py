@@ -32,6 +32,47 @@ class InterruptionTests(unittest.TestCase):
     def apply(self, a, b, enabled=True, story=None):
         return self.node.apply(b, a, story or self.story, self.plan, 24, enabled)
 
+
+    def test_short_runs_static_only(self):
+        options = dict(enabled=True, repair_pair_start=True, repair_both_interiors=True,
+                       repair_edge_portraits=True, verify_close_portraits=True,
+                       product_reference=self.base)
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["verify_short_runs"][1]["default"], False)
+        def run(length, flag=True, story=None, plan=None):
+            first = self.clean.clone()
+            first[17:17+length] += .5
+            return self.node.apply(self.clean, first, story or self.story, plan or self.plan, 24,
+                                   verify_short_runs=flag, **options)
+
+        def boxes(batch):
+            side = min(batch.shape[1:3])
+            return [[(.16*side,.11*side,.48*side)] if x.mean() > .5 else [] for x in batch]
+
+        with patch('yunlu_nodes.silent_boundary_portrait._opening_portrait', return_value=True), \
+                patch('yunlu_nodes.hand_opening.boxes', side_effect=boxes), \
+                patch(self.confirm, return_value=False):
+            for length in (2,3,4,5):
+                a,b,n = run(length)
+                self.assertEqual(n,length)
+                self.assertTrue(torch.allclose(a,self.clean))
+                self.assertIs(b,self.clean)
+            for flag in (False, None, 1, 'true'):
+                self.assertEqual(run(4,flag)[2],0)
+            for length in (6,7,12):
+                self.assertEqual(run(length)[2],0)
+            for word in ('poster','flashback','insert','portrait','moving','transition','logo','label with artwork','label featuring a child'):
+                self.assertEqual(run(4,story=self.story+' '+word)[2],0)
+            for key in ('protected_frames','first_frame_enabled','last_frame_enabled','locked_first_frame',
+                        'locked_last_frame','protected_ranges','authored_insert','reference_video'):
+                for idx in (0,1):
+                    plan = json.loads(self.plan)
+                    plan['segments'][idx][key] = True
+                    self.assertEqual(run(4,plan=json.dumps(plan))[2],0)
+            with patch('yunlu_nodes.hand_opening.boxes',return_value=[]):
+                self.assertEqual(run(4)[2],0)
+            with patch('yunlu_nodes.silent_boundary_portrait._opening_portrait',return_value=False):
+                self.assertEqual(run(4)[2],0)
+
     def test_opt_in_only(self):
         self.assertIs(self.node.INPUT_TYPES()["required"]["enabled"][1]["default"], False)
         for flag in (1, 0, False, "true", None):

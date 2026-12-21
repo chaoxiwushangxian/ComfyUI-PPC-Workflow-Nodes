@@ -94,14 +94,31 @@ def eligible(q):
     return not re.search(conflicts, x)
 
 
-def findbed(v, edges, votes, props):
+def _bed_edges(a, b, votes):
+    """Check the middle of each legal start interval missed by a 50 ms scan."""
+    left = int(np.ceil((a + 0.13) * rate))
+    end = int(np.floor((b - 1.32) * rate))
+    for start, stop in sorted(pair for vote in votes for pair in vote):
+        if left > end:
+            return
+        right = min(end, int(np.floor((start - 1.43) * rate)))
+        if left <= right and right - left < rate // 20:
+            yield ((left + right) // 2) / rate
+        left = max(left, int(np.ceil((stop + 0.23) * rate)))
+    if left <= end and end - left < rate // 20:
+        yield ((left + end) // 2) / rate
+
+
+def findbed(v, edges, votes, props, *, edges_only=False):
     pool = []
     for j, (a, b) in enumerate(itertools.pairwise(edges)):
         if re.search(
             "footfalls?|footsteps?|steps on", props[j]["prompt"], re.IGNORECASE
         ):
             continue
-        for i in np.arange(a + 0.13, b - 1.32, 0.05):
+        starts = (_bed_edges(a, b, votes) if edges_only
+                  else np.arange(a + 0.13, b - 1.32, 0.05))
+        for i in starts:
             if any(y > i - 0.23 and x < i + 1.43 for vote in votes for x, y in vote):
                 continue
             first = round(i * rate)
@@ -345,7 +362,7 @@ def _short_ambience_gap(y, end, start, high, edges):
         return False
     return True
 
-def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False):
+def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False, refine_bed_edges=False):
     rows, ends, j, actions = spec
     a = round(rate * ends[j] / 24)
     y = x[a:]
@@ -390,6 +407,8 @@ def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_ga
     if not strong:
         return
     donor = findbed(y, edges, votes, rows[j:])
+    if donor is None and refine_bed_edges is True:
+        donor = findbed(y, edges, votes, rows[j:], edges_only=True)
     if donor is None:
         return
     bed = y[donor : donor + 38400]
@@ -471,6 +490,7 @@ class PPCQuietTail:
             "optional": {
                 "protect_actions_separately": ("BOOLEAN", {"default": False}),
                 "smooth_short_gaps": ("BOOLEAN", {"default": False}),
+                "refine_bed_edges": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -523,6 +543,7 @@ class PPCQuietTail:
         previously_selected=True,
         protect_actions_separately=False,
         smooth_short_gaps=False,
+        refine_bed_edges=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if not spec:
@@ -547,13 +568,14 @@ class PPCQuietTail:
         previously_selected=True,
         protect_actions_separately=False,
         smooth_short_gaps=False,
+        refine_bed_edges=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if spec:
             x = audio["waveform"][0].detach().resolve_neg().T.numpy()
             if not np.isfinite(x).all():
                 return audio, False
-            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps)
+            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps, refine_bed_edges)
             if result is not None:
                 return {
                     **audio,

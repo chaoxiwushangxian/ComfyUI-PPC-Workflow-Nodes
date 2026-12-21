@@ -1,5 +1,9 @@
 import json
 import unittest
+import sys
+import types
+from unittest.mock import Mock, patch
+import yunlu_nodes.dialogue_join as join
 
 import torch
 from yunlu_nodes.dialogue_join import PPCDialogueJoinProbe, PPCDialogueJoinReview
@@ -361,3 +365,66 @@ class JoinTests(unittest.TestCase):
                             target = row
                         target[field] = cue + ". " + target[field] if field == "tail" else target[field] + " " + cue
                         self.bypass()
+
+
+class LocalReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.base = JoinTests()
+        self.base.setUp()
+        self.base.wave[..., 2400:3840] = 0
+        self.args = self.base.args() | dict(protect_long_onset=True, local_text_review=True)
+        self.review = self.base.review
+        self.probe = self.base.probe
+        self.text = self.base.b["text"]
+        self.good = dict(text=self.text, segments=[dict(text=self.text, temperature=0,
+                         avg_logprob=-0.15, compression_ratio=1.0, no_speech_prob=0.02)])
+
+    def run_mock(self, replies):
+        model = Mock()
+        model.transcribe.side_effect = replies
+        deps = {"folder_paths": types.SimpleNamespace(get_temp_directory=lambda: "."),
+                "soundfile": types.SimpleNamespace(write=Mock())}
+        with patch.dict(sys.modules, deps), patch.object(join, "_local_medium", return_value=model) as loader:
+            rv, *clips = self.probe.inspect_join(**self.args)
+            self.assertEqual(loader.call_count, 1)
+        return rv, clips, model
+
+    def test_four_readings_one_load(self):
+        rv, clips, model = self.run_mock([self.good]*4)
+        self.assertEqual(model.transcribe.call_count, 4)
+        self.assertTrue(all(c.kwargs["word_timestamps"] is False for c in model.transcribe.call_args_list))
+        self.assertEqual(self.review.check_lazy_status(rv), [])
+        result, applied = self.review.choose(rv)
+        self.assertIs(result, clips[-1])
+        self.assertIs(applied, True)
+
+    def test_reject_each_uncertain_reading(self):
+        for i in range(4):
+            for bad in [dict(self.good, text="额外"+self.text), dict(self.good,segments=[]),
+                        dict(self.good,segments=[dict(self.good["segments"][0],avg_logprob=-1)]),
+                        dict(self.good,segments=[dict(self.good["segments"][0],no_speech_prob=float("nan"))]),
+                        RuntimeError("unavailable")]:
+                replies = [self.good]*4
+                replies[i] = bad
+                rv, clips, model = self.run_mock(replies)
+                self.assertEqual(model.transcribe.call_count, i+1)
+                self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+                self.assertIs(self.review.choose(rv)[0], self.args["current"])
+                self.assertIs(self.review.choose(rv, **dict.fromkeys(self.review.keys,self.text))[0], clips[-1])
+
+    def test_opt_in_and_prior_protections(self):
+        port = self.probe.INPUT_TYPES()["optional"]["local_text_review"]
+        self.assertIs(port[1]["default"], False)
+        with patch.object(join,"_confirm_text") as call:
+            for value in (False, None, 1, "true"):
+                self.probe.inspect_join(**dict(self.args,local_text_review=value))
+            self.probe.inspect_join(**dict(self.args,protect_long_onset=False))
+            for name in ("mixed","narration","visual","special"):
+                self.probe.inspect_join(**dict(self.args,**{name:True}))
+            call.assert_not_called()
+
+    def test_missing_model_falls_back(self):
+        with patch.object(join, "_confirm_text",side_effect=ImportError()):
+            rv,*_ = self.probe.inspect_join(**self.args)
+        self.assertEqual(self.review.check_lazy_status(rv),["full"])
+        self.assertIs(self.review.choose(rv)[1],False)

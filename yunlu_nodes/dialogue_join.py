@@ -462,6 +462,86 @@ def propose_audio(
         return None
 
 
+
+class _TextReview:
+    """Only produced for an opt-in, fully checked probe."""
+    def __init__(self, review, texts):
+        self.review = review
+        self.texts = texts
+
+
+def _local_medium():
+    import hashlib
+    from pathlib import Path
+    import folder_paths
+    import whisper
+
+    # Only use the installed official checkpoint. Never trigger a download.
+    roots = []
+    for key in ("stt_whisper", "whisper", "stt"):
+        try:
+            for path in folder_paths.get_folder_paths(key):
+                roots.append(Path(path) / "whisper" if key == "stt" else Path(path))
+        except KeyError:
+            continue
+    roots.append(Path(folder_paths.models_dir) / "whisper")
+    path = next((p / "medium.pt" for p in roots if (p / "medium.pt").is_file()), None)
+    if path is None:
+        return None
+    expected = whisper._MODELS["medium"].split("/")[-2]
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != expected:
+        return None
+    return whisper.load_model(str(path), device="cpu")
+
+
+def _confirm_text(review, clips):
+    """Single local model lifetime. Every uncertainty requests the wired verifier."""
+    import math
+    import soundfile as sf
+    import tempfile
+    from pathlib import Path
+    import folder_paths
+
+    target = norm(review[0])
+    if not target or len(clips) != 4:
+        return None
+    for item in clips:
+        wave = item["waveform"]
+        if (item["sample_rate"] != 32000 or wave.ndim != 3 or wave.shape[0] != 1
+                or wave.shape[1] not in (1, 2) or not 9600 <= wave.shape[2] <= 320000):
+            return None
+    model = _local_medium()
+    if model is None:
+        return None
+    texts = []
+    with tempfile.TemporaryDirectory(dir=folder_paths.get_temp_directory()) as folder:
+        path = Path(folder) / "review.wav"
+        for item in clips:
+            pcm = item["waveform"][0].detach().cpu().numpy().T
+            if not np.isfinite(pcm).all():
+                return None
+            sf.write(str(path), pcm, 32000, subtype="PCM_16")
+            result = model.transcribe(
+                str(path), language="zh", initial_prompt="普通话，简体中文。",
+                word_timestamps=False, temperature=0, fp16=False, verbose=None)
+            segments = result["segments"]
+            if len(segments) != 1 or norm(result["text"]) != target:
+                return None
+            seg = segments[0]
+            if (norm(seg["text"]) != target or seg["temperature"] != 0
+                    or not all(math.isfinite(seg[k]) for k in
+                               ("no_speech_prob", "avg_logprob", "compression_ratio"))
+                    or seg["no_speech_prob"] >= 0.5 or seg["avg_logprob"] < -0.6
+                    or seg["compression_ratio"] > 2.0):
+                return None
+            texts.append(result["text"])
+    return _TextReview(review, tuple(texts))
+
+
 class PPCDialogueJoinProbe:
     @classmethod
     def INPUT_TYPES(cls):
@@ -481,7 +561,10 @@ class PPCDialogueJoinProbe:
         required["enabled"] = ("BOOLEAN", {"default": False})
         return {
             "required": required,
-            "optional": {"protect_long_onset": ("BOOLEAN", {"default": False})},
+            "optional": {
+                "protect_long_onset": ("BOOLEAN", {"default": False}),
+                "local_text_review": ("BOOLEAN", {"default": False}),
+            },
         }
 
     RETURN_TYPES = ("PPC_JOIN_REVIEW", "AUDIO", "AUDIO", "AUDIO", "AUDIO")
@@ -490,12 +573,22 @@ class PPCDialogueJoinProbe:
     CATEGORY = "PPC/audio"
 
     def inspect_join(self, **kwargs):
+        local = kwargs.pop("local_text_review", False)
         probe = propose_audio(**kwargs)
         x = kwargs["current"]
         if not probe:
             return (("", x, x), x, x, x, x)
         text, clips = probe
-        return ((text, x, clips[-1]), *clips)
+        review = (text, x, clips[-1])
+        if local is True and kwargs.get("protect_long_onset") is True:
+            try:
+                checked = _confirm_text(review, clips)
+            except (ImportError, AttributeError, KeyError, TypeError, IndexError,
+                    OSError, ValueError, RuntimeError, StopIteration):
+                checked = None
+            if checked is not None:
+                return (checked, *clips)
+        return (review, *clips)
 
 
 class PPCDialogueJoinReview:
@@ -516,6 +609,8 @@ class PPCDialogueJoinReview:
     CATEGORY = "PPC/audio"
 
     def check_lazy_status(self, review, **values):
+        if isinstance(review, _TextReview):
+            return []
         expected = norm(review[0])
         if not expected:
             return []
@@ -527,6 +622,9 @@ class PPCDialogueJoinReview:
         return []
 
     def choose(self, review, **values):
+        if isinstance(review, _TextReview):
+            values = dict(zip(self.keys, review.texts))
+            review = review.review
         expected, original, candidate = review
         text = norm(expected)
         if text and all(norm(values.get(k)) == text for k in self.keys):

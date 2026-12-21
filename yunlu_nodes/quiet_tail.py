@@ -388,10 +388,10 @@ def _after_action(y, left, right, boundary):
 
 
 
-def _short_ambience_gap(y, end, start, high, edges):
+def _short_ambience_gap(y, end, start, high, edges, extended=False):
     # Only join already confirmed edits across a sustained, unprotected bed.
     gap = start - end
-    if not 0.42 <= gap <= 0.49:
+    if not 0.42 <= gap <= (0.60 if extended is True else 0.49):
         return False
     if any(end <= e <= start for e in edges):
         return False
@@ -410,7 +410,36 @@ def _short_ambience_gap(y, end, start, high, edges):
         return False
     return True
 
-def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False, refine_bed_edges=False, allow_short_bed=False, refine_action_tail=False):
+
+def _supported_peaks(y, offset, local, votes, edges, actions, first_shot):
+    # Both masks must cover each peak with margin in one non-action shot.
+    # Reject sustained overload and sharp transients. Do not normalize audio.
+    peaks = np.flatnonzero(np.max(np.abs(local), axis=1) > .99)
+    if not len(peaks) or len(peaks) > rate // 50 or np.max(np.abs(local)) > 1:
+        return False
+    if not np.isfinite(local).all():
+        return False
+    for group in np.split(peaks, np.flatnonzero(np.diff(peaks) > rate // 100) + 1):
+        if group[-1] - group[0] >= rate // 50 or len(group) > rate // 1000:
+            return False
+        lo, hi = int(group[0]) + offset, int(group[-1]) + offset
+        left, right = lo / rate - .12, hi / rate + .12
+        shot = int(np.searchsorted(edges, left, side="right")) - 1
+        if shot < 0 or shot + 1 >= len(edges) or right >= edges[shot + 1] or first_shot + shot in actions:
+            return False
+        if len(votes) != 2 or not all(any(l <= left and r >= right for l, r in mask) for mask in votes):
+            return False
+        for i in (lo, hi):
+            wave = y[i-rate//100:i+rate//100]
+            if len(wave) != rate//50 or np.mean(wave.astype(np.float64)**2) < .04:
+                return False
+        for block in (y[lo-rate//20:lo], y[hi+1:hi+1+rate//20]):
+            if len(block) != rate//20 or np.mean(block.astype(np.float64)**2) < .0025:
+                return False
+    return True
+
+
+def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False, refine_bed_edges=False, allow_short_bed=False, refine_action_tail=False, protect_peak_context=False):
     rows, ends, j, actions = spec
     a = round(rate * ends[j] / 24)
     y = x[a:]
@@ -451,7 +480,15 @@ def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_ga
                 continue
         if strong and (l - strong[-1][1] < 0.42 or (
             smooth_short_gaps is True
-            and _short_ambience_gap(y, strong[-1][1], l, votes[1], edges)
+            and _short_ambience_gap(
+                y, strong[-1][1], l, votes[1], edges,
+                extended=(
+                    protect_peak_context is True
+                    and j + int(np.searchsorted(edges, l, side="right")) - 1 not in actions
+                    and l - strong[-1][1] <= 0.60
+                    and _supported_peaks(y, round(l * rate), y[round(l * rate):round(r * rate)], votes, edges, actions, j)
+                ),
+            )
         )):
             strong[-1][1] = r
         else:
@@ -498,7 +535,10 @@ def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_ga
         if b > donor and u < donor + samples:
             return
         local = y[u:b]
-        if np.max(abs(local)) > 0.99:
+        if np.max(abs(local)) > 0.99 and (
+            protect_peak_context is not True
+            or not _supported_peaks(y, u, local, votes, edges, actions, j)
+        ):
             return
         # Preserve sharp physical transients even when a voice mask includes them.
         chunk = rate // 50
@@ -552,6 +592,7 @@ class PPCQuietTail:
                 "refine_bed_edges": ("BOOLEAN", {"default": False}),
                 "allow_short_bed": ("BOOLEAN", {"default": False}),
                 "refine_action_tail": ("BOOLEAN", {"default": False}),
+                "protect_peak_context": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -607,6 +648,7 @@ class PPCQuietTail:
         refine_bed_edges=False,
         allow_short_bed=False,
         refine_action_tail=False,
+        protect_peak_context=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if not spec:
@@ -634,13 +676,14 @@ class PPCQuietTail:
         refine_bed_edges=False,
         allow_short_bed=False,
         refine_action_tail=False,
+        protect_peak_context=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if spec:
             x = audio["waveform"][0].detach().resolve_neg().T.numpy()
             if not np.isfinite(x).all():
                 return audio, False
-            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps, refine_bed_edges, allow_short_bed, refine_action_tail)
+            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps, refine_bed_edges, allow_short_bed, refine_action_tail, protect_peak_context)
             if result is not None:
                 return {
                     **audio,

@@ -183,6 +183,22 @@ class ClosedLip(unittest.TestCase):
             faces = faces[:b] + [[]] * (60-b)
             self.lazy(images=images, landmarks=dict(frames=faces, image_size=(64, 96)))
 
+    def test_lazy_one_frame_margin_does_not_request_face_analysis(self):
+        self.images[25:] = 1
+        self.faces[25:] = [[]] * 35
+        self.assertEqual(self.lazy(), ["speech_ranges"])
+        self.assertEqual(self.lazy(speech_ranges="0.02-0.95"), ["speech_ranges", "asr_json"])
+        self.assertEqual(self.lazy(["asr_json"]), ["speech_ranges"])
+
+    def test_lazy_first_feasible_cut_retains_last_syllable(self):
+        self.images[26:] = 1
+        self.faces[26:] = [[]] * 34
+        self.faces[23] = self.faces[24]
+        flag, _, _, info = PPCClosedLipCut().align(**self.inputs)
+        self.assertTrue(flag, info)
+        self.assertEqual(json.loads(info), dict(cut=25, original=26))
+        self.assertEqual(self.lazy(), ["speech_ranges", "asr_json", "landmarks"])
+
     def test_lazy_second_block(self):
         images = torch.zeros((100, 64, 96, 3))
         images[81:] = 1

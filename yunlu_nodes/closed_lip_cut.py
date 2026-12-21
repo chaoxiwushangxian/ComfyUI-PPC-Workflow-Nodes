@@ -185,9 +185,10 @@ class PPCClosedLipCut:
                 end = _speaker_end(script, asr_json, speech_ranges, len(images)/fps)
                 if end is None:
                     return []
-            # _release requires k >= ceil(end*fps), b > k and eight trailing frames.
+            # align requires k > ceil(end*fps), and _release requires b > k.
+            # The VAD endpoint is a lower bound even before ASR is available.
             # Inspect at most 32 frames per chunk, with the exact same sample grid.
-            lo = max(12, math.ceil(end*fps) + 1)
+            lo = max(12, math.ceil(end*fps) + 2)
             hi = len(images) - 8
             for i in range(lo, hi+1, 32):
                 block = images[i-1:min(i+32, hi+1), ::5, ::5, :3].detach().float()

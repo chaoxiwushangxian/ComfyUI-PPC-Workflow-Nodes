@@ -50,6 +50,7 @@ def eligible(segment, fps, count):
         return False
     if any(segment.get(k) for k in (
         "boundary_image_inherit", "last_frame_enabled", "authored_insert_windows",
+        "reference_video", "source_video", "guide_video", "guide_image", "transition",
         "authored_shot_windows", "raw_passthrough", "same_take_group", "internal_split_origin"
     )):
         return False

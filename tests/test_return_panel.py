@@ -30,6 +30,14 @@ class ReturnPanelTests(unittest.TestCase):
             boundary_image_inherit=False,
         )
 
+    def test_source_guidance_and_transition(self):
+        for key in ("reference_video", "source_video", "guide_video", "guide_image", "transition"):
+            with self.subTest(key=key):
+                for value in (True, "fade", [1]):
+                    self.assertFalse(m.scope(dict(self.s, **{key: value})))
+                for value in (None, False, ""):
+                    self.assertTrue(m.scope(dict(self.s, **{key: value})))
+
     def test_contract(self):
         self.assertIs(
             Node.INPUT_TYPES()["optional"]["repair_return_panel"][1]["default"], False

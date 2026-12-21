@@ -20,6 +20,14 @@ class TestPortrait(unittest.TestCase):
         cls.frames = np.repeat(np.stack([a]*4+[b]*52), 8, axis=1).repeat(8, axis=2)
         cls.images = torch.from_numpy(cls.frames).float()/255
 
+    def test_source_guidance_and_transition(self):
+        for key in ("reference_video", "source_video", "guide_video", "guide_image", "transition"):
+            with self.subTest(key=key):
+                for value in (True, "fade", [1]):
+                    self.assertFalse(guard.eligible(dict(self.seg, **{key: value}), 24, 56))
+                for value in (None, False, ""):
+                    self.assertTrue(guard.eligible(dict(self.seg, **{key: value}), 24, 56))
+
     def test_opt_in(self):
         node = PPCVisualOnlyOpeningGuard()
         self.assertFalse(node.INPUT_TYPES()['optional']['repair_offscreen_portrait'][1]['default'])

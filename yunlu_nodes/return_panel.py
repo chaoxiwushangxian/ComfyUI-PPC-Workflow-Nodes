@@ -71,6 +71,7 @@ def intent(s):
             s.get(k)
             for k in (
                 "last_frame_enabled",
+                "reference_video", "source_video", "guide_video", "guide_image", "transition",
                 "authored_insert_windows",
                 "authored_shot_windows",
                 "same_take_group",

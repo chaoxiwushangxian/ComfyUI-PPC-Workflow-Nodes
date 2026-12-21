@@ -96,6 +96,24 @@ class JoinTests(unittest.TestCase):
         self.assertIs(out, args["current"])
         self.assertTrue(all(x is out for x in clips))
 
+    def test_optional_onset_threshold(self):
+        port = self.probe.INPUT_TYPES()["optional"]["protect_long_onset"]
+        self.assertEqual(port, ("BOOLEAN", {"default": False}))
+        for end_ms, skip in [(110, False), (115, True), (120, True), (135, True)]:
+            self.wave[..., 640:5120] = 0
+            self.wave[..., 640:end_ms * 32] = self.signal[640:end_ms * 32]
+            rv, *_ = self.probe.inspect_join(**self.args(), protect_long_onset=True)
+            self.assertEqual(self.review.check_lazy_status(rv), [] if skip else ["full"])
+
+    def test_protect_capped_recovery(self):
+        self.bypass(protect_long_onset=True)
+        for value in [False, None, "true", 1]:
+            rv, *_ = self.probe.inspect_join(**self.args(), protect_long_onset=value)
+            self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+        self.wave[..., 3200:3840] = 0
+        rv, *_ = self.probe.inspect_join(**self.args(), protect_long_onset=True)
+        self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+
     def test_preserve_timing_and_onset_isolation(self):
         for channels in [2, 1]:
             self.wave = self.wave[:, :channels]

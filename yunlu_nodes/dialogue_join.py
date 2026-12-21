@@ -362,6 +362,7 @@ def propose_audio(
     visual,
     special,
     enabled=False,
+    protect_long_onset=False,
 ):
     if enabled is not True:
         return None
@@ -432,6 +433,10 @@ def propose_audio(
         if not span or not np.isfinite(x).all():
             return None
         lo, on, end, hi = span
+        # Leave ambiguous onsets intact when the recovery ramp would hit
+        # the edge of the analysis window. Skip all transcript requests.
+        if protect_long_onset is True and hi >= round(sr * 0.180):
+            return None
         y = x.copy()
         floor = 0.012 if end <= round(sr * 0.09) else 0.035
         y[lo:on] *= np.linspace(1, floor, on - lo)[:, None]
@@ -474,7 +479,10 @@ class PPCDialogueJoinProbe:
             }
         )
         required["enabled"] = ("BOOLEAN", {"default": False})
-        return {"required": required}
+        return {
+            "required": required,
+            "optional": {"protect_long_onset": ("BOOLEAN", {"default": False})},
+        }
 
     RETURN_TYPES = ("PPC_JOIN_REVIEW", "AUDIO", "AUDIO", "AUDIO", "AUDIO")
     RETURN_NAMES = ("review", "original", "after_190ms", "after_250ms", "preview")

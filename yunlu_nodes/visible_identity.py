@@ -123,8 +123,12 @@ def _restore(source, meta, inventory, route, result):
         return result
     body = prompt.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
     body = re.sub(r"<d>[^<>]*</d>", "", body)
-    if re.search(rf"<Subject {subject}>\s+(?:stands|sits|walks|smiles|faces|beside|"
-                 r"remains visible|is visible|looks at the camera)\b", body, re.I):
+    # A speaker label may name a different voice slot. Strip it only for visibility checks.
+    body = re.sub(rf"(<Subject {subject}>)[ \t]*(?:\(S[1-9]\d*\)|（S[1-9]\d*）)[ \t]*",
+                  r"\1 ", body, flags=re.I)
+    if re.search(rf"<Subject {subject}>\s+(?:(?:微笑|正对镜头|面对镜头)(?=[。！？；\s]|$)|"
+                 r"(?:stands|sits|walks|smiles|faces|beside|"
+                 r"remains visible|is visible|looks at the camera)\b)", body, re.I):
         body = _EMPTY_BACKGROUND.sub("", body)
     if _UNSEEN.search(body):
         return result

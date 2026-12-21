@@ -50,6 +50,23 @@ class VisibleIdentity(unittest.TestCase):
                     "[Shot 1]\nFrontal detail of <Picture 1>. <Subject 2> " + term + ".")
                 self.assertEqual(self.apply(), json.dumps(self.plan))
 
+    def test_voice_label_does_not_override_off_camera_direction(self):
+        for label in ("(S2)", "(S1)", "（S3）", "(s10)"):
+            for term in ("provides narration only", "is not visible", "is audio only",
+                         "never appears", "is outside the frame", "只提供配音", "不入画", "不出现"):
+                with self.subTest(label=label, term=term):
+                    self.plan["prompt"] = self.prompt.split("[Shot 1]")[0] + (
+                        "[Shot 1]\nFrontal detail of <Picture 1>. <Subject 2> " + label + " " + term + ".")
+                    self.assertEqual(self.apply(), json.dumps(self.plan))
+
+    def test_voice_label_keeps_visible_subject_and_quoted_words(self):
+        for term in ("faces the camera.", "speaks: <d>She never appears.</d>",
+                     "微笑。背景无人。", "speaks: <d>不出现。</d>"):
+            with self.subTest(term=term):
+                self.plan["prompt"] = self.prompt.split("[Shot 1]")[0] + (
+                    "[Shot 1]\nFrontal shot. <Subject 2> (S1) " + term)
+                self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
+
     def test_visible_actor_ignores_spoken_terms_and_hidden_product(self):
         for term in ("The product is not visible.", "The product never appears.",
                      "商品不可见。", "<d>Audio only. She never appears.</d>", "<d>人物不出现。</d>"):

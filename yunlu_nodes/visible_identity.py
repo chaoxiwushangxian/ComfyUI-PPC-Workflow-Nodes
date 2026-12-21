@@ -58,6 +58,18 @@ _UNSEEN = re.compile(
 )
 
 
+# A separate background exclusion can coexist with a visible foreground subject.
+# Ignore only a complete clause in the eligibility check. Preserve the rendered prompt.
+_EMPTY_BACKGROUND = re.compile(
+    r"(?:^|(?<=[.!?。！？;；\n]))[ \t]*(?:"
+    r"no (?:(?:other |visible )?(?:people|persons?|humans?|human figures?)|one is visible)"
+    r" (?:in the background|behind (?:her|him|the presenter|the host))|"
+    r"(?:the )?background is an empty scene|(?:背景中?|身后|后方)无人)"
+    r"(?=[ \t]*(?:[.!?。！？;；\n]|$))",
+    re.I,
+)
+
+
 def restore(source, metadata, inventory, result):
     if not all(isinstance(s, str) for s in (source, metadata, inventory, result)):
         return result
@@ -111,6 +123,9 @@ def _restore(source, meta, inventory, route, result):
         return result
     body = prompt.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
     body = re.sub(r"<d>[^<>]*</d>", "", body)
+    if re.search(rf"<Subject {subject}>\s+(?:stands|sits|walks|smiles|faces|beside|"
+                 r"remains visible|is visible|looks at the camera)\b", body, re.I):
+        body = _EMPTY_BACKGROUND.sub("", body)
     if _UNSEEN.search(body):
         return result
     if _EXCLUDE.search(body) or _CONFLICT.search(body) or set(re.findall(r"<Subject (\d+)>", prompt)) - {subject}:

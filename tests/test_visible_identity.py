@@ -69,6 +69,29 @@ class VisibleIdentity(unittest.TestCase):
                 self.plan["prompt"] = self.prompt + " " + term
                 self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
 
+    def test_background_exclusion_keeps_visible_subject_and_prompt(self):
+        for term in ("No people in the background.", "No person in the background.",
+                     "No visible person in the background.", "No other people in the background.",
+                     "No people behind her.", "背景无人。", "身后无人。", "后方无人。",
+                     "No one is visible behind the presenter.", "No human figures in the background.",
+                     "The background is an empty scene."):
+            with self.subTest(term=term):
+                self.plan["prompt"] = self.prompt + " " + term
+                actual = json.loads(self.apply())
+                self.assertEqual(actual["route_slot_2"], 4)
+                self.assertEqual(actual["prompt"].split("summary:")[1], self.plan["prompt"].split("summary:")[1])
+
+    def test_unscoped_or_conflicting_exclusions_still_block(self):
+        for term in ("No people.", "No people in the background or foreground.",
+                     "No people in the background. No face.", "背景无人。无人出镜。",
+                     "No person in the background. Hands only.", "No person in the background. Back view.",
+                     "No people behind her. <Subject 2> is not visible."):
+            with self.subTest(term=term):
+                self.plan["prompt"] = self.prompt + " " + term
+                self.assertEqual(self.apply(), json.dumps(self.plan))
+        self.plan["prompt"] = self.prompt.replace("beside", "narrates over") + " No people in the background."
+        self.assertEqual(self.apply(), json.dumps(self.plan))
+
     def test_ineligible_views(self):
         for term in ["hands only", "back-view", "face hidden", "off-screen", "no face", "from behind",
                      "voice-over", "out of frame", "mirror", "无人", "<Subject 3>", "only hands"]:

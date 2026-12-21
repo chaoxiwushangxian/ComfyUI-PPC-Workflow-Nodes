@@ -79,14 +79,20 @@ def _fold_constants(nodes, owned, controls, changes):
         selected = inputs["on_true" if check[0] else "on_false"]
         if link(selected):
             changes[key] = {**node, "inputs": {"boolean": check[1], "on_true": selected, "on_false": selected}}
-    # Only forward a literal to another lazy switch. Preserve typed and raw-link consumers.
+    # Keep data links intact except for the existing literal forwarding between lazy switches.
     literals = {}
+    conditions = {}
     for key, node in changes.items():
         edge = node["inputs"]["on_true"]
         source = nodes[edge[0]]
         if (edge[1] == 0 and source["class_type"] == "PrimitiveBoolean"
                 and type(source["inputs"].get("value")) is bool):
             literals[key] = edge
+        elif (edge[1] == 0 and source["class_type"] in ("GetBoolFromJson", "RegexMatch")
+              and set(node["inputs"]) == {"boolean", "on_true", "on_false"}
+              and node["inputs"]["on_false"] == edge):
+            # Only bypass a resolved selector on a boolean input. Keep data paths intact.
+            conditions[key] = edge
     for key in owned:
         node = changes.get(key, nodes[key])
         if node["class_type"] != "easy ifElse":
@@ -94,6 +100,9 @@ def _fold_constants(nodes, owned, controls, changes):
         patch = {name: literals[value[0]] for name, value in node.get("inputs", {}).items()
                  if name in ("boolean", "on_true", "on_false") and link(value)
                  and value[1] == 0 and value[0] in literals}
+        flag = node["inputs"].get("boolean")
+        if link(flag) and flag[1] == 0 and flag[0] in conditions:
+            patch["boolean"] = conditions[flag[0]]
         if patch:
             changes[key] = {**node, "inputs": {**node["inputs"], **patch}}
 

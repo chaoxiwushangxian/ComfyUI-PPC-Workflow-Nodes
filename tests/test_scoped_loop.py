@@ -100,5 +100,39 @@ class TestScopedLoop(unittest.TestCase):
                                  fold_constants=True), g)
 
 
+
+class TestResolvedConditions(unittest.TestCase):
+    def case(self, kind, port=0, output=0):
+        g = Graph()
+        g.nodes["a"]["class_type"] = kind
+        g.nodes["select"]["inputs"]["on_true"] = ["a", port]
+        g.nodes["next"] = {"class_type": "easy ifElse", "inputs": {
+            "boolean": ["select", output], "on_true": ["select", 0], "on_false": ["b", 0]}}
+        g.nodes["end"]["inputs"].update(initial_value0=["next", 0], initial_value1=["select", 0])
+        return g
+
+    def test_resolved_boolean_only(self):
+        for typ in ("RegexMatch", "GetBoolFromJson"):
+            g = self.case(typ)
+            old = copy.deepcopy(g.nodes)
+            result = specialize(g, "end", "start", {"guard0": True}, fold_constants=True)
+            self.assertEqual(result.get_node("next")["inputs"], {
+                "boolean": ["a", 0], "on_true": ["select", 0], "on_false": ["b", 0]})
+            self.assertEqual(result.get_node("end"), old["end"])
+            self.assertEqual(old, g.nodes)
+
+    def test_other_sources_and_ports_unchanged(self):
+        for args in (("RegexMatch", 1), ("RegexMatch", 0, 1), ("Sampler",), ("easy ifElseOther",)):
+            g = self.case(*args)
+            result = specialize(g, "end", "start", {"guard0": True}, fold_constants=True)
+            self.assertEqual(result.get_node("next"), g.nodes["next"])
+
+    def test_unknown_and_disabled(self):
+        for flag, fold in ((None, True), (1, True), (False, True), (True, 1), (True, False)):
+            g = self.case("RegexMatch")
+            result = specialize(g, "end", "start", {"guard0": flag}, fold_constants=fold)
+            self.assertEqual(result.get_node("next"), g.nodes["next"])
+
+
 if __name__ == "__main__":
     unittest.main()

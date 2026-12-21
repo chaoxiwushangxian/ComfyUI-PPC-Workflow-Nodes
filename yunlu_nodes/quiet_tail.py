@@ -94,12 +94,12 @@ def eligible(q):
     return not re.search(conflicts, x)
 
 
-def _bed_edges(a, b, votes, *, compact=False):
+def _bed_edges(a, b, votes, *, compact=False, narrow=False):
     """Check narrow gaps missed by the grid or too short for the standard bed."""
     if compact:
         # Work on the sample clock. Within 1e-6 sample, discard only float
         # cancellation noise from translating timestamps to the shot origin.
-        width = 35840
+        width = 29440 if narrow else 35840
         slack = 38400 - width
         left = int(np.ceil(a * rate - 1e-6)) + 4160
         start_limit = a * rate + 4160
@@ -130,15 +130,15 @@ def _bed_edges(a, b, votes, *, compact=False):
         yield ((left + end) // 2) / rate
 
 
-def findbed(v, edges, votes, props, *, edges_only=False, compact=False):
-    samples = 35840 if compact else 38400
+def findbed(v, edges, votes, props, *, edges_only=False, compact=False, narrow=False):
+    samples = (29440 if narrow else 35840) if compact else 38400
     pool = []
     for j, (a, b) in enumerate(itertools.pairwise(edges)):
         if re.search(
             "footfalls?|footsteps?|steps on", props[j]["prompt"], re.IGNORECASE
         ):
             continue
-        starts = (_bed_edges(a, b, votes, compact=compact) if edges_only or compact
+        starts = (_bed_edges(a, b, votes, compact=compact, narrow=narrow) if edges_only or compact
                   else np.arange(a + 0.13, b - 1.32, 0.05))
         for i in starts:
             if not compact and any(y > i - 0.23 and x < i + 1.43 for vote in votes for x, y in vote):
@@ -342,6 +342,32 @@ def _parse(tokens, duration):
     return result
 
 
+def _after_impulses(y, left, right, boundary, end):
+    # A padded voice span may overlap short transients. Require a quiet
+    # separation before sustained speech. Never advance into a protected action.
+    if left < boundary - 0.38 or right - boundary < 0.50:
+        return None
+    chunk = rate // 50
+    start = round(boundary * rate)
+    stop = min(round(min(right, end) * rate), start + 38 * chunk)
+    n = (stop - start) // chunk
+    if n < 10:
+        return None
+    rms = np.sqrt(np.mean(y[start:start+n*chunk].reshape(n, -1)**2, axis=1))
+    floor = max(0.04, 4 * float(np.percentile(rms, 20)))
+    onsets = np.flatnonzero(np.convolve(rms > floor, np.ones(5), "valid") == 5)
+    if not len(onsets):
+        return None
+    k = int(onsets[0])
+    while k > 0 and rms[k-1] > floor * 0.6:
+        k -= 1
+    if boundary + k * 0.02 < left - 0.08:
+        return None
+    if k < 5 or np.max(rms[k-5:k]) > floor * 0.6:
+        return None
+    return boundary + (k-5) * 0.02
+
+
 def _after_action(y, left, right, boundary):
     """Trim only leading detector padding, leaving the protected action intact."""
     if boundary - left > 0.12 or right - boundary < 0.6:
@@ -384,7 +410,7 @@ def _short_ambience_gap(y, end, start, high, edges):
         return False
     return True
 
-def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False, refine_bed_edges=False, allow_short_bed=False):
+def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_gaps=False, refine_bed_edges=False, allow_short_bed=False, refine_action_tail=False):
     rows, ends, j, actions = spec
     a = round(rate * ends[j] / 24)
     y = x[a:]
@@ -408,14 +434,18 @@ def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_ga
             continue
         edit_start = l - 0.17
         boundary = max(1.7, 0.52 * edges[1])
-        if actions and l < edges[1] and l < boundary:
+        adjust = refine_action_tail is True and protect_actions_separately is True
+        if actions and l < edges[1] and (l < boundary or (adjust and l < boundary + 0.3)):
             if protect_actions_separately is not True:
                 return
-            edit_start = _after_action(y, l, r, boundary)
+            if adjust:
+                edit_start = _after_impulses(y, l, r, boundary, edges[1])
+            else:
+                edit_start = _after_action(y, l, r, boundary)
             if edit_start is None:
                 continue
             # Both detectors must support the remaining interval independently.
-            onset = edit_start + 0.12
+            onset = edit_start + (0.10 if adjust else 0.12)
             support = sum(max(0, min(b, r) - max(u, onset)) for u, b in votes[1])
             if r - onset < 0.28 or support < 0.65 * (r - onset):
                 continue
@@ -435,6 +465,9 @@ def _clean(x, spec, low, high, protect_actions_separately=False, smooth_short_ga
     if donor is None and allow_short_bed is True:
         donor = findbed(y, edges, votes, rows[j:], compact=True)
         samples = 35840  # 1.12 s, keeping 230 ms on each side of speech.
+    if donor is None and refine_action_tail is True and allow_short_bed is True:
+        donor = findbed(y, edges, votes, rows[j:], compact=True, narrow=True)
+        samples = 29440
     if donor is None:
         return
     bed = y[donor : donor + samples]
@@ -518,6 +551,7 @@ class PPCQuietTail:
                 "smooth_short_gaps": ("BOOLEAN", {"default": False}),
                 "refine_bed_edges": ("BOOLEAN", {"default": False}),
                 "allow_short_bed": ("BOOLEAN", {"default": False}),
+                "refine_action_tail": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -572,6 +606,7 @@ class PPCQuietTail:
         smooth_short_gaps=False,
         refine_bed_edges=False,
         allow_short_bed=False,
+        refine_action_tail=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if not spec:
@@ -598,13 +633,14 @@ class PPCQuietTail:
         smooth_short_gaps=False,
         refine_bed_edges=False,
         allow_short_bed=False,
+        refine_action_tail=False,
     ):
         spec = self._eligible(audio, enabled, source, plan, mixed, previously_selected)
         if spec:
             x = audio["waveform"][0].detach().resolve_neg().T.numpy()
             if not np.isfinite(x).all():
                 return audio, False
-            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps, refine_bed_edges, allow_short_bed)
+            result = _clean(x, spec, low, high, protect_actions_separately, smooth_short_gaps, refine_bed_edges, allow_short_bed, refine_action_tail)
             if result is not None:
                 return {
                     **audio,

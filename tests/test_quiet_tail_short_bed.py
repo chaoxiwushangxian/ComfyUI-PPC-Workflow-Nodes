@@ -116,3 +116,38 @@ class ShortBedTests(unittest.TestCase):
                 votes[1][0] = (start+1.66-1/qt.rate, 122.)
                 self.assertEqual(len(list(qt._bed_edges(-1.,122.,votes,compact=True))), 1)
         self.assertEqual(list(qt._bed_edges(0, 10, [[(0,6.400046875),(8.060046875,10)]],compact=True)), [])
+
+
+class ActionTailTests(unittest.TestCase):
+ def test_separated_transient(self):
+  for nch in [1,2]:
+   y=np.zeros((32000*5,nch),dtype=np.float32)
+   y[32000*2+1280]=.8
+   y[32000*2+7680:32000*3]=.12
+   for left in [1.65,1.8,2.1,2.2]:
+    t=qt._after_impulses(y,left,3.5,2.,4.)
+    self.assertAlmostEqual(t,2.14)
+   for left in [1.25,2.6]:
+    self.assertIsNone(qt._after_impulses(y,left,3.5,2.,4.))
+   y[64000:72000]=.2
+   self.assertIsNone(qt._after_impulses(y,2.,3.5,2.,4.))
+ def test_only_explicit(self):
+  kw=fixture()
+  kw.update(allow_short_bed=True,low="0.3-2.3,3.85-6.55,7.98-8.94")
+  kw['high']=kw['low']
+  node=qt.PPCQuietTail()
+  for flag in (False,None,1,'True',True):
+   o,ok=node.apply(**kw,refine_action_tail=flag)
+   self.assertEqual(ok,flag is True)
+   self.assertTrue(np.array_equal(o['waveform'][:,:,:96000],kw['audio']['waveform'][:,:,:96000]))
+  for x in [dict(mixed=True),dict(previously_selected=True),dict(high=''),dict(high='0-2'),dict(enabled=False),dict(allow_short_bed=False),dict(source=kw['source'].replace('None.', 'Vocal music.'))]:
+   self.assertFalse(node.apply(**{**kw,**x},refine_action_tail=True)[1])
+ def test_margin(self):
+  for size in [29439,29440,30000,35839]:
+   for start in [0.2,0.9,1.2345]:
+    v=[[(0,start),(start+size/32000+.46,5)]]
+    z=list(qt._bed_edges(0,5,v,compact=True,narrow=True))
+    self.assertEqual(len(z),int(size>=29440))
+    if z:
+     self.assertGreaterEqual(z[0]+1e-8,start+.23)
+     self.assertLessEqual(z[0]+.92,v[0][1][0]-.23+1e-8)

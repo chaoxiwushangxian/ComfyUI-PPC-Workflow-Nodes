@@ -141,6 +141,27 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **self.flags)
 
+    def test_voice_scope_start_text_limits_and_fallback(self):
+        spec = json.loads(self.plan)
+        spec["fields"] = {"t": "value"}
+        exterior = {
+            "x": ["Fixture", {"plan": ""}],
+            "t": ["PrimitiveStringMultiline", {"value": None}],
+        }
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        text = {"value": ""}
+        self.outer["t"] = {"class_type": "PrimitiveStringMultiline", "inputs": text}
+        with patch.object(route, "_FIRST2426_SHA256", digest(plan)):
+            for value, size in (("", 3), ("  ", 3), ("a", 2), ("a" * 16000, 2), ("a" * 16001, 3), ("字" * 16000, 2), ("字" * 16001, 3), ("a" * 32000, 3)):
+                text["value"] = value
+                out = self.obj.assemble(plan, self.outer, "x", **self.flags)
+                self.assertEqual(len(out["expand"]), size)
+            text["value"] = 1
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **self.flags)
+
     def test_compact_text_limits_and_fallback(self):
         spec = json.loads(self.plan)
         spec["fields"] = {"t": "value"}

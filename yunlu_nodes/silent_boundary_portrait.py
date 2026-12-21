@@ -553,7 +553,7 @@ def _reference_texture(regions, reference):
     return False
 
 
-def _opening_portrait(frames, reference, count, close=False, texture=False):
+def _opening_portrait(frames, reference, count, close=False, texture=False, *, check_margins_only=False):
     regions = []
     import cv2
     from .hand_opening import boxes
@@ -594,6 +594,8 @@ def _opening_portrait(frames, reference, count, close=False, texture=False):
                     regions.append((x, y, np.uint8(rgb[y:y+h, x:x+w]*255+.5)))
     if regions and not _reference_texture(regions, np.uint8(resize(reference, 1024)[0]*255+.5)):
         return False
+    if check_margins_only is True:
+        return True
     votes = 0
     anchor = None
     for size in (304, 384, 432):
@@ -816,7 +818,58 @@ def _stable_tail_witness(run, clean, reference, opposite):
     return True
 
 
-def _short_portrait_run(clips, reference, story, texture):
+def _distant_votes(sample, count, observed_votes):
+    """Require matching face geometry at multiple scales with two classifiers."""
+    import cv2
+    from pathlib import Path
+
+    if not 2 <= count <= 5 or len(sample) < count + 2:
+        return False
+    votes = list(observed_votes)
+    classifiers = ("alt2",) if len(votes) == 3*count else ("default", "alt2")
+    for variant in classifiers:
+        xml = Path(cv2.data.haarcascades, "haarcascade_frontalface_" + variant + ".xml")
+        store = cv2.FileStorage(xml.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        detector = cv2.CascadeClassifier()
+        try:
+            if not detector.read(store.getFirstTopLevelNode()):
+                return False
+        finally:
+            store.release()
+        complete = 0
+        for size in (384, 512, 640):
+            reduced = torch.nn.functional.interpolate(
+                sample, scale_factor=size/max(sample.shape[-2:]), mode="area"
+            ).movedim(1, -1).detach().cpu().numpy()
+            observed = []
+            for index, rgb in enumerate(reduced):
+                gray = cv2.cvtColor(np.uint8(rgb*255+.5), cv2.COLOR_RGB2GRAY)
+                h, w = gray.shape
+                m = min(h, w)
+                hits = detector.detectMultiScale(gray, 1.07, 5, minSize=(max(24, int(.14*m)),)*2)
+                central = [(x/m, y/m, a/m) for x, y, a, b in hits
+                           if .22*w < x+a/2 < .78*w and .12*h < y+b/2 < .55*h and a >= .15*m]
+                if index >= count and central:
+                    return False
+                if len(central) == 2:
+                    # Overlapping proposals count as a missing vote, never positive evidence.
+                    left, right = central
+                    if max(abs(u-v) for u,v in zip(left,right)) < .45*min(left[2],right[2]):
+                        continue
+                if len(central) > 1:
+                    return False
+                if central:
+                    observed.extend(central)
+            if len(observed) == count:
+                complete += 1
+            votes.extend(observed)
+        if complete < 2:
+            return False
+    return np.ptp(votes, axis=0).max() <= .06 and max(v[2] for v in votes) < .46
+
+
+
+def _short_portrait_run(clips, reference, story, texture, distant=False):
     """Only one short, uniformly confirmed portrait in an otherwise static pair."""
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
             or reference.shape[0] != 1 or reference.shape[-1] != 3
@@ -851,12 +904,17 @@ def _short_portrait_run(clips, reference, story, texture):
     a,b = events[0]
     if any(i not in (a,b,cut) for i in points[1:-1]):
         return
+    require_extra = False
     for i in (a,b):
         if i in (0,length):
             continue
-        if jumps[i-1] < .21 or ((view[i]-view[i-1]).abs().mean(-1) > .12).float().mean() < .53:
-            return
-    if jumps[a:b-1].max() > .035:
+        coverage = ((view[i]-view[i-1]).abs().mean(-1) > .12).float().mean()
+        if jumps[i-1] < .21 or coverage < .53:
+            if distant is not True or jumps[i-1] < .29 or coverage < .48:
+                return
+            require_extra = True
+    movement = jumps[a:b-1].max()
+    if movement > (.045 if distant is True else .035):
         return
     spans = []
     for base, x in zip((0,cut), views):
@@ -876,10 +934,6 @@ def _short_portrait_run(clips, reference, story, texture):
     run = torch.stack([at(i) for i in range(a,b)])
     margins = [at(i) for i in (a-1,b,a-2,b+1,0,length-1) if 0 <= i < length and not a <= i < b]
     probe = torch.stack([run[0], margins[0], margins[1], margins[-1]])
-    if not _opening_portrait(probe, reference, 1, True, texture):
-        if (texture is not True or b != length or a < cut + 5
-                or not _stable_tail_witness(run, clips[1][:a-cut], reference, clips[0][0])):
-            return
     sample = torch.stack([*run,*margins]).movedim(-1,1).float()
     if not torch.isfinite(sample).all() or sample.min() < 0 or sample.max() > 1:
         return
@@ -887,10 +941,21 @@ def _short_portrait_run(clips, reference, story, texture):
     for size in (384,512,640):
         reduced = torch.nn.functional.interpolate(sample,scale_factor=size/max(h,w),mode="area")
         hits = boxes(reduced.movedim(1,-1).detach().cpu().numpy())
-        if len(hits) != len(sample) or any(hits[len(run):]) or any(len(v)!=1 for v in hits[:len(run)]):
+        if len(hits) != len(sample) or any(hits[len(run):]) or any(len(v)>1 for v in hits[:len(run)]):
             return
+        if any(not v for v in hits[:len(run)]):
+            break
         votes.extend(np.asarray([v[0] for v in hits[:len(run)]])/min(reduced.shape[-2:]))
-    if np.ptp(votes,axis=0).max() > .06 or min(v[2] for v in votes) < .35:
+    regular = (not require_extra and len(votes) == 3*len(run) and np.ptp(votes,axis=0).max() <= .06
+               and min(v[2] for v in votes) >= .35 and movement <= .035)
+    if regular:
+        if not _opening_portrait(probe, reference, 1, True, texture):
+            if (texture is not True or b != length or a < cut + 5
+                    or not _stable_tail_witness(run, clips[1][:a-cut], reference, clips[0][0])):
+                return
+    elif (distant is not True
+          or not _opening_portrait(probe, reference, 1, True, texture, check_margins_only=True)
+          or not _distant_votes(sample, len(run), votes)):
         return
     outputs = list(clips)
     for index,(lo,hi) in enumerate(spans):
@@ -935,13 +1000,14 @@ class PPCStaticPairInterruption:
             "verify_close_portraits": ("BOOLEAN", {"default": False}),
             "verify_tail_texture": ("BOOLEAN", {"default": False}),
             "verify_short_runs": ("BOOLEAN", {"default": False}),
+            "verify_distant_runs": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
               repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False,
-              verify_close_portraits=False, verify_tail_texture=False, verify_short_runs=False):
+              verify_close_portraits=False, verify_tail_texture=False, verify_short_runs=False, verify_distant_runs=False):
         close = verify_close_portraits is True
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
@@ -970,9 +1036,15 @@ class PPCStaticPairInterruption:
                      r"dynamic|whip|timelapse|handheld|roll\w*|swing\w*|rapid|fast|action)\b", story):
             return unchanged
         try:
+            if verify_distant_runs is True and verify_short_runs is True:
+                # Every pair subcheck needs at least one jump on this exact preview grid.
+                h, w = images.shape[1:3]
+                if all(x[:, ::max(1,h//72), ::max(1,w//72)].detach().float().diff(dim=0)
+                       .abs().mean((1,2,3)).max() < .075 for x in clips):
+                    return unchanged
             if (verify_short_runs is True and close and repair_edge_portraits is True
                     and repair_pair_start is True and repair_both_interiors is True):
-                result = _short_portrait_run(clips, product_reference, story, verify_tail_texture)
+                result = _short_portrait_run(clips, product_reference, story, verify_tail_texture, verify_distant_runs)
                 if result:
                     return result
             if repair_edge_portraits is True:

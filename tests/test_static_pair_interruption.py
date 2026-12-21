@@ -108,6 +108,63 @@ class InterruptionTests(unittest.TestCase):
             clear.side_effect = [True, False]
             self.assertFalse(eligible(self.clean))
 
+    def test_two_detector_votes_and_margins(self):
+        from yunlu_nodes.silent_boundary_portrait import _distant_votes
+        sample = self.clean[:4].movedim(-1,1)
+        def check(mode, prior=()):
+            step = 0
+            def detect(im, *args, **kwargs):
+                nonlocal step
+                index = step % 4
+                step += 1
+                w = im.shape[1]
+                def box(x):
+                    return (int(w*x), int(w*.25), int(w*.25), int(w*.25))
+                if index >= 2:
+                    return [box(.4)] if mode == 'margin' else []
+                if mode == 'missing' and step > 12:
+                    return []
+                if mode == 'two':
+                    return [box(.2), box(.6)]
+                if mode == 'jump' and index:
+                    return [box(.55)]
+                return [box(.3)]
+            with patch('cv2.CascadeClassifier') as mock:
+                mock.return_value.detectMultiScale.side_effect = detect
+                return _distant_votes(sample, 2, prior)
+        self.assertTrue(check('clean'))
+        self.assertTrue(check('clean', [(.3, .25, .25)]*6))
+        self.assertFalse(check('clean', [(.4, .25, .25)]*6))
+        for mode in ('margin', 'missing', 'two', 'jump'):
+            self.assertFalse(check(mode))
+
+    def test_distant_scope_and_quiet_skip(self):
+        settings = dict(enabled=True, repair_pair_start=True, repair_both_interiors=True,
+                        repair_edge_portraits=True, verify_close_portraits=True,
+                        product_reference=self.base, verify_short_runs=True)
+        self.assertIs(self.node.INPUT_TYPES()['optional']['verify_distant_runs'][1]['default'], False)
+        def apply(x, flag, story=None):
+            return self.node.apply(self.clean, x, story or self.story, self.plan, 24,
+                                   verify_distant_runs=flag, **settings)
+        with patch('yunlu_nodes.silent_boundary_portrait._short_portrait_run') as branch:
+            self.assertEqual(apply(self.clean, True)[2], 0)
+            branch.assert_not_called()
+        shot = self.clean.clone()
+        shot[18:22] += .55
+        with patch('yunlu_nodes.silent_boundary_portrait._opening_portrait',return_value=True), \
+                patch('yunlu_nodes.hand_opening.boxes',return_value=[[]]*10), \
+                patch('yunlu_nodes.silent_boundary_portrait._distant_votes',return_value=True) as verify:
+            for flag in (1, None, False, 'true'):
+                self.assertEqual(apply(shot, flag)[2], 0)
+            for text in (' portrait', ' flashback', ' person', ' first frame', ' tilt', ' zoom'):
+                self.assertEqual(apply(shot, True, self.story + text)[2], 0)
+            verify.assert_not_called()
+            first, second, count = apply(shot, True)
+            self.assertEqual(count, 4)
+            self.assertIs(second, self.clean)
+            self.assertTrue(torch.allclose(first,self.clean))
+            verify.assert_called_once()
+
     def test_opt_in_only(self):
         self.assertIs(self.node.INPUT_TYPES()["required"]["enabled"][1]["default"], False)
         for flag in (1, 0, False, "true", None):

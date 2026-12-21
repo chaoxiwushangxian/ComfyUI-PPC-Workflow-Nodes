@@ -80,6 +80,150 @@ def _hands_only(prompt, source):
     return head + "[Shot 1]" + action + "overall_soundscape:" + sound.replace(_VOICE, _OFF)
 
 
+
+# An explicitly scoped action can be declared once in the header without
+# repeating its picture number in the shot. Never import appearance from it.
+_HANDS = r"\b(?:both|two) hands (?:gently |slowly |firmly |steadily )?"
+_ACTIONS = {
+    "downward weight drop": _HANDS + r"(?:sink|drop|lower)\b[^.;!?\n]{0,105}\bweight\b",
+    "upward lift": _HANDS + r"(?:lift|raise) (?:(?!(?:and|while|are|is|but) )[a-z-]+ ){0,6}(?:up|upward|upwards|higher)\b",
+    "outward pull": _HANDS + r"pull (?!back |away )(?:(?!(?:and|while|are|is|but) )[a-z-]+ ){0,6}(?:apart|outward|outwards)\b",
+}
+_BLOCK = re.compile(
+    r"(?i)\b(?:not|no|never|cannot|don.t|doesn.t|isn.t|won.t|nothing|without|avoid|except|skip|instead|ignore|"
+    r"stop\w*|before|after|or|if|unless|whether|while|rather than|apart from)\b|不|禁止|不要|避免|[?？]"
+)
+_REF = re.compile(
+    r"(?i)\b(?:references?|ref|pictures?|images?|photos?|compositions?|inputs?|assets?|motion|action|slots?)\b"
+    r"|构图|参考|动作图|图像|图片|图\s*[一二三四五六七八九0-9]|素材"
+)
+_OVERRIDE = re.compile(
+    r"(?i)\b(?:ignore\w*|skip\w*|avoid\w*|except|not|no|never|don.t|doesn.t|cannot|won.t|"
+    r"omit\w*|without|exclud\w*|discard\w*|disregard\w*|only use|use only|forbid\w*|disable\w*|"
+    r"unused|disabled|unwanted|instead of|except for|leave out)\b"
+    r"|不|忽略|跳过|避免|禁止|勿|别用|排除|舍弃|仅用|只用|无需|不用|不得|无须"
+)
+
+
+_LOCAL_SCOPE = re.compile(
+    r"(?i)\b(?:shots?|scenes?|frames?|segments?)\s*(?:#?\s*\d+|one\b|two\b|three\b|four\b|five\b|six\b|seven\b|eight\b|nine\b|ten\b)"
+    r"|\b(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|last|opening|closing|previous|next|\d+(?:st|nd|rd|th))\s+(?:shots?|scenes?|frames?|segments?)\b"
+    r"|(?:第\s*)?[零一二三四五六七八九十百两\d]+\s*(?:镜|场|帧|段)|(?:镜头|场景|片段)\s*[零一二三四五六七八九十百两\d]+"
+    r"|首镜|尾镜|上一镜|下一镜|仅限|只限"
+)
+
+
+def _overrides(raw):
+    # Check both orders, including references by plain-language ordinal.
+    # Do not let a clause about excluded decorations cancel an unrelated action.
+    raw = re.sub(r"(?i)\bin that image are not used\b|\bno further action\b|"
+                 r"\bnever rendered as new readable graphic text in the image\b", " ", raw)
+    # Strip structural headings, but keep explicit shot restrictions in prose.
+    raw = re.sub(r"(?im)^\s*\[shot\s+\d+\]", " ", raw)
+    return any(_REF.search(part) and (_OVERRIDE.search(part) or _LOCAL_SCOPE.search(part))
+               for part in re.split(r"[.;!?\n。；！？]", raw))
+
+
+def _action_reference(source, body, prompt, available):
+    if not available or len(source)>100000 or prompt.count("\nsummary:")!=1:
+        return None
+    raw = re.sub(r"(?is)<d>.*?</d>", " ", source)
+    header, sep, _ = raw.partition("[Shot ")
+    if not sep or not header.startswith("subject_definitions:"):
+        return None
+    definitions = header.split("\nsummary:",1)[0]
+    if _overrides(raw):
+        return None
+
+    def match(text, action):
+        visual = re.sub(r"(?is)<d>.*?</d>", " ", text)
+        clauses = re.split(r"[.;\n。；]", visual)
+        hits = [x for x in clauses if re.search(action, x, re.I)]
+        return len(hits) == 1 and not _BLOCK.search(hits[0])
+
+    candidates = []
+    for slot in available:
+        label = f"<Picture {slot}>"
+        if source.lower().count(label.lower())!=1:
+            continue
+        line = re.search(r"(?m)^"+re.escape(label)+r": composition reference for the two-handed ([a-z -]{2,48}) only([.;][^\r\n]{0,200})$", definitions)
+        if not line or "<" in line[2] or ">" in line[2]:
+            continue
+        if line[2]!="." and not re.fullmatch(r"; its [\w -]{1,80}(?: and its [\w -]{1,80})? (?:are|is) not used\.",line[2]):
+            continue
+        action = _ACTIONS.get(line[1])
+        compiled = prompt.partition("[Shot 1]")[2].partition("overall_soundscape:")[0]
+        if action and match(body, action) and match(compiled, action):
+            candidates.append((slot, line[0][len(label):]))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+
+# When the subject of an occlusion is ambiguous, avoid adding an inferred image.
+_HIDDEN = re.compile(
+    r"(?i)\b(?:occlud(?:ed|es|ing)|obscur(?:ed|es|ing)|hid(?:e|es|den|ing)|conceal(?:s|ed|ing)?|"
+    r"disappear(?:s|ed|ing)?|(?:fully|entirely|completely|totally)\s+(?:covered|blocked)|"
+    r"blocked from view|nothing of (?:it|them) is visible|not visible|out of (?:the )?(?:frame|view)|off[- ]screen)\b"
+    r"|遮挡|遮住|挡住|遮蔽|被盖住|完全覆盖|不可见|看不见|消失|移出画面|画面外|不入镜|不入画"
+)
+
+
+# A secondary object can be required without a repeated image tag. Bind
+# its visible side only when both versions name the same object uniquely.
+def _surface_front(source, body, prompt, available):
+    if not available or len(source)>100000 or prompt.count("\nsummary:")!=1:
+        return None
+    raw = re.sub(r"(?is)<d>.*?</d>", " ", source)
+    header, sep, _ = raw.partition("[Shot ")
+    if not sep or not header.startswith("subject_definitions:") or _overrides(raw):
+        return None
+    definitions = header.split("\nsummary:", 1)[0]
+    candidates = re.findall(
+        r"(?im)^<Picture ([1-9])>: the front face of the single ([^,;:.<>\n]{3,80})(?:, net content [0-9]{1,5}(?:\.[0-9]{1,3})? ?(?:ml|l|g|kg|oz))?\.$",
+        definitions)
+    if len(candidates)!=1 or len(re.findall(r"(?im)^[ \t]*<Picture [1-9]>:[^\n]*\bfront face of the single\b", definitions))!=1:
+        return None
+    slot, name = candidates[0]
+    if int(slot) not in available or len(re.findall(r"(?im)^[ \t]*<Picture "+slot+r">:", definitions))!=1:
+        return None
+    if _BLOCK.search(name) or re.search(r"(?i)\b(?:person|subject|man|woman|portrait|model|presenter|child|actor|hands?|face)\b",name):
+        return None
+    compiled = prompt.partition("[Shot 1]")[2].partition("overall_soundscape:")[0]
+    if (not re.fullmatch(r"[\w-]+(?: [\w-]+){1,9}",name)
+            or not re.search(r"(?i) (?:pouch|bottle|jar|box|carton|tube|can|packet|bag|case|flask|cup)$",name)
+            or re.search(r"(?i)\b(?:caption\w*|subtitle\w*|watermark\w*|people|actors?|persons?|with|including|and|plus|sticker\w*|shot|only)\b",name)):
+
+        return None
+    aliases = [re.escape(name)]
+    words = name.split()
+    if (re.fullmatch(r"[\w-]{2,30}",words[0])
+            and words[0].lower() not in {"one","the","red","black","white","blue","green","small","large"}):
+        others = [line for line in definitions.splitlines() if line.lstrip().lower().startswith("<picture ")
+                  and not line.lower().startswith(f"<picture {slot}>:")]
+        if any(words[0].lower() in line.lower() for line in others):
+            return None
+        aliases.append(re.escape(words[-1]+" of "+words[0]))
+    pattern = (r"(?i)^on (?:the |a )?(?:table|desk|shelf|counter|surface)"
+               r"(?: (?:at|to) the (?:right|left) of the [\w-]+)? "
+               r"(?:stands|sits|rests|lies) the same single (?:"+"|".join(aliases)+")"+
+               r", front face toward camera(?=,|$)")
+    for text in (body, compiled):
+        visual = re.sub(r"(?is)<d>.*?</d>", " ", text)
+        owner = re.compile(r"(?i)\b(?:it|its|this|that|object|product|item|package|packaging|"
+                           + re.escape(words[-1])+r")\b|"+re.escape(words[0])
+                           +r"|商品|物品|产品|包装|主体|它|罐|盒|袋|瓶|杯|管|包")
+        if any(_HIDDEN.search(x) and owner.search(x) for x in re.split(r"[.;!?\n。；！？]", visual)):
+            return None
+        if any((_OVERRIDE.search(x) or re.search(r"(?i)\b(?:hidden|obscured|outside|off[- ]screen|invisible|removed|occluded|behind (?:the )?camera|out of (?:the )?frame|out of view|cropped out|covered|concealed|excluded)\b",x))
+               and re.search(r"(?i)\b(?:object|product|item|package|"+re.escape(words[-1])+r")\b|"+re.escape(words[0]),x)
+               for x in re.split(r"[.;\n。；]",visual)):
+            return None
+        hits = [x.strip() for x in re.split(r"[.;\n。；]", visual) if re.search(pattern,x.strip())]
+        if len(hits)!=1 or _BLOCK.search(hits[0]) or _OVERRIDE.search(hits[0]):
+            return None
+    return int(slot)
+
+
 def isolate(source, metadata, result):
     try:
         row, route = json.loads(metadata), json.loads(result)
@@ -140,6 +284,18 @@ def isolate(source, metadata, result):
         route["prompt"] = _hands_only(prompt, source)
         for i in range(n+1,len(live)+1):
             route["route_slot_"+str(i)] = 0
+        anchor = _action_reference(source,body,route["prompt"],live[n:])
+        if anchor:
+            slot,decl=anchor
+            route["route_slot_"+str(n+1)]=slot
+            route["prompt"]=route["prompt"].replace("\nsummary:",f"\n<Picture {n+1}>{decl} Use only the indicated motion. Keep the established hands, objects, count and setting.\nsummary:",1)
+            n += 1
+        front = _surface_front(source, body, route["prompt"], live[len(used):])
+        if front and n < len(live) and (not anchor or front != anchor[0]):
+            route["route_slot_"+str(n+1)] = front
+            route["prompt"] = route["prompt"].replace(
+                "\nsummary:", f"\n<Picture {n+1}>: front appearance of the same object on the surface only. "
+                "Keep its specified position and scale. Do not add a copy or change the action.\nsummary:", 1)
         return json.dumps(route,ensure_ascii=False)
     except (ValueError, TypeError, IndexError, KeyError, AttributeError):
         return result

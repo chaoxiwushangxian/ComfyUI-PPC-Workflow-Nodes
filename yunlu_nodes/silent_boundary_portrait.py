@@ -374,9 +374,9 @@ class PPCSilentPairPortrait:
             "plan_json": ("STRING", {"forceInput": True}),
             "fps": ("FLOAT", {"default": 24.0}),
             "enabled": ("BOOLEAN", {"default": False}),
-        }}
+        }, "optional": {"align_pair_prefix": ("BOOLEAN", {"default": False})}}
 
-    def apply(self, images, prior_images, story, plan_json, fps, enabled=False):
+    def apply(self, images, prior_images, story, plan_json, fps, enabled=False, align_pair_prefix=False):
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
             return images, 0
         for clip in (images, prior_images):
@@ -401,7 +401,9 @@ class PPCSilentPairPortrait:
             if not 1 <= k <= 8:
                 return images, 0
             from .prefix_motion import smooth_prefix
-            fixed = smooth_prefix(images, k, images)
+            fixed = _aligned_start(images, k) if align_pair_prefix is True else images
+            if fixed is images:
+                fixed = smooth_prefix(images, k, images)
             if fixed is images:
                 return images, 0
             return fixed, k
@@ -611,7 +613,33 @@ def _opening_portrait(frames, reference, count, close=False, texture=False, *, c
     return close is True and votes == 1 and _close_portrait_vote(frames[:count+2], 0, count, anchor)
 
 
-def _repair_pair_start(frames, reference, story, rows, close=False):
+def _aligned_start(frames, n):
+    """Rebuild only a confirmed one- or two-frame prefix. Keep surviving frames in place."""
+    from .prefix_motion import smooth_prefix
+    if not isinstance(frames, torch.Tensor) or frames.ndim != 4 or frames.shape[-1] != 3:
+        return frames
+    if type(n) is not int or n not in (1, 2) or len(frames) < n + 4 or not frames.is_floating_point():
+        return frames
+    h, w = frames.shape[1:3]
+    if min(h, w) < 96 or h * w > 2200000:
+        return frames
+    recent = frames[n:n+4]
+    if not torch.isfinite(recent).all() or recent.min() < 0 or recent.max() > 1:
+        return frames
+    drift = recent.diff(dim=0).abs()
+    if drift.mean((1, 2, 3)).max() > .005 or (drift.amax(-1) > .05).float().mean((1, 2)).max() > .01:
+        # The motion estimator's speech mode keeps every surviving timestamp intact.
+        return smooth_prefix(frames, n, frames, speaking=True)
+    stable = drift.amax((0, 3)) < .035
+    target = torch.where(stable[..., None], recent[:3].median(0).values, recent[0])
+    prefix = torch.stack([torch.lerp(recent[0], target, i / (n + 1))
+                          for i in range(n, 0, -1)] + [recent[0]])
+    if (prefix.float().mul(255).round().diff(dim=0).abs().sum((1, 2, 3)) == 0).any():
+        return frames
+    return torch.cat((prefix[:-1], frames[n:]))
+
+
+def _repair_pair_start(frames, reference, story, rows, close=False, align=False):
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
             or reference.shape[0] != 1 or reference.shape[-1] != 3
             or not reference.is_floating_point() or min(reference.shape[1:3]) < 96
@@ -630,7 +658,9 @@ def _repair_pair_start(frames, reference, story, rows, close=False):
     if not n or not _opening_portrait(frames, reference, n, close):
         return None
     from .prefix_motion import smooth_prefix
-    fixed = smooth_prefix(frames, n, frames)
+    fixed = _aligned_start(frames, n) if align is True else frames
+    if fixed is frames:
+        fixed = smooth_prefix(frames, n, frames)
     if fixed is frames:
         return None
     return fixed, n
@@ -869,7 +899,7 @@ def _distant_votes(sample, count, observed_votes):
 
 
 
-def _short_portrait_run(clips, reference, story, texture, distant=False):
+def _short_portrait_run(clips, reference, story, texture, distant=False, align=False):
     """Only one short, uniformly confirmed portrait in an otherwise static pair."""
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
             or reference.shape[0] != 1 or reference.shape[-1] != 3
@@ -968,7 +998,9 @@ def _short_portrait_run(clips, reference, story, texture, distant=False):
                 fixed[i] = torch.lerp(x[lo-1],x[hi],(i-lo+1)/(hi-lo+1))
         else:
             window = x[:20] if not lo else x[-20:].flip(0)
-            restored = smooth_prefix(window,hi-lo,window)
+            restored = _aligned_start(window, hi-lo) if align is True and not lo else window
+            if restored is window:
+                restored = smooth_prefix(window,hi-lo,window)
             if restored is window or not torch.isfinite(restored).all():
                 return
             if not lo:
@@ -1001,13 +1033,15 @@ class PPCStaticPairInterruption:
             "verify_tail_texture": ("BOOLEAN", {"default": False}),
             "verify_short_runs": ("BOOLEAN", {"default": False}),
             "verify_distant_runs": ("BOOLEAN", {"default": False}),
+            "align_pair_prefix": ("BOOLEAN", {"default": False}),
         }
         return schema
 
     def apply(self, images, prior_images, story, plan_json, fps, enabled=False,
               repair_pair_start=False, product_reference=None, repair_second_flash=False,
               repair_both_interiors=False, repair_repeated_portraits=False, repair_edge_portraits=False,
-              verify_close_portraits=False, verify_tail_texture=False, verify_short_runs=False, verify_distant_runs=False):
+              verify_close_portraits=False, verify_tail_texture=False, verify_short_runs=False, verify_distant_runs=False,
+              align_pair_prefix=False):
         close = verify_close_portraits is True
         unchanged = prior_images, images, 0
         if enabled is not True or fps != 24 or not isinstance(plan_json, str) or len(plan_json) > 262144:
@@ -1044,7 +1078,7 @@ class PPCStaticPairInterruption:
                     return unchanged
             if (verify_short_runs is True and close and repair_edge_portraits is True
                     and repair_pair_start is True and repair_both_interiors is True):
-                result = _short_portrait_run(clips, product_reference, story, verify_tail_texture, verify_distant_runs)
+                result = _short_portrait_run(clips, product_reference, story, verify_tail_texture, verify_distant_runs, align_pair_prefix)
                 if result:
                     return result
             if repair_edge_portraits is True:
@@ -1057,13 +1091,13 @@ class PPCStaticPairInterruption:
                         story, plan_json, fps, enabled=True, repair_pair_start=repair_pair_start,
                         product_reference=product_reference, repair_second_flash=repair_second_flash,
                         repair_both_interiors=repair_both_interiors,
-                        repair_repeated_portraits=repair_repeated_portraits, verify_close_portraits=close)
+                        repair_repeated_portraits=repair_repeated_portraits, verify_close_portraits=close, align_pair_prefix=align_pair_prefix)
                     return first, second, count + int(left is not None) + int(right is not None)
             if repair_repeated_portraits is True and repair_both_interiors is True:
                 # Keep the original gates for each event. At most two passes across the pair.
                 options = dict(enabled=True, repair_pair_start=repair_pair_start,
                                product_reference=product_reference, repair_second_flash=repair_second_flash,
-                               repair_both_interiors=True, verify_close_portraits=close)
+                               repair_both_interiors=True, verify_close_portraits=close, align_pair_prefix=align_pair_prefix)
                 first, second, count = self.apply(images, prior_images, story, plan_json, fps, **options)
                 if count:
                     left, right, more = self.apply(second, first, story, plan_json, fps, **options)
@@ -1091,7 +1125,7 @@ class PPCStaticPairInterruption:
                 return unchanged
             gaps = [_pair_gap(x, row, story, close) for x, row in zip(clips, rows)]
             if repair_pair_start is True and not any(gaps):
-                result = _repair_pair_start(prior_images, product_reference, story, rows, close)
+                result = _repair_pair_start(prior_images, product_reference, story, rows, close, align_pair_prefix)
                 if result:
                     return result[0], images, result[1]
             # A one-frame flash cannot supply two independent portrait frames.
@@ -1106,7 +1140,7 @@ class PPCStaticPairInterruption:
                     return unchanged
                 if min(delta(x, right) for x in left) < .21:
                     return unchanged
-                result = _repair_pair_start(images, product_reference, story, rows, close)
+                result = _repair_pair_start(images, product_reference, story, rows, close, align_pair_prefix)
                 if result and result[1] == 1:
                     return prior_images, result[0], 1
         except (cv2.error, OSError, ValueError, AttributeError, ImportError):

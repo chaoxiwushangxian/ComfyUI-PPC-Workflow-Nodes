@@ -95,3 +95,16 @@ class PairPortraitTests(unittest.TestCase):
             self.assertEqual(k, 2)
             self.assertIs(z, fixed)
             fn.assert_called_once()
+
+    def test_second_prefix_opt_in(self):
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["align_pair_prefix"][1]["default"], False)
+        with patch("yunlu_nodes.silent_boundary_portrait._portrait_frames", return_value=2), \
+                patch("yunlu_nodes.silent_boundary_portrait._aligned_start", return_value=self.img.clone()) as fn, \
+                patch("yunlu_nodes.prefix_motion.smooth_prefix", return_value=self.img) as old:
+            for flag in (False, None, 1, "true"):
+                self.node.apply(self.img, self.img, self.story, json.dumps(self.plan), 24, True, flag)
+            fn.assert_not_called()
+            self.assertEqual(old.call_count, 4)
+            _, k = self.node.apply(self.img, self.img, self.story, json.dumps(self.plan), 24, True, True)
+            self.assertEqual(k, 2)
+            fn.assert_called_once()

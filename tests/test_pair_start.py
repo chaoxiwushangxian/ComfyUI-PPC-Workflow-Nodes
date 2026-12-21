@@ -35,7 +35,7 @@ class PairStartTests(unittest.TestCase):
 
     def test_optional_ports(self):
         fields = self.node.INPUT_TYPES()["optional"]
-        self.assertEqual(tuple(fields), ("repair_pair_start", "product_reference", "repair_second_flash", "repair_both_interiors", "repair_repeated_portraits", "repair_edge_portraits", "verify_close_portraits", "verify_tail_texture", "verify_short_runs", "verify_distant_runs"))
+        self.assertEqual(tuple(fields), ("repair_pair_start", "product_reference", "repair_second_flash", "repair_both_interiors", "repair_repeated_portraits", "repair_edge_portraits", "verify_close_portraits", "verify_tail_texture", "verify_short_runs", "verify_distant_runs", "align_pair_prefix"))
         self.assertIs(fields["repair_pair_start"][1]["default"], False)
         for flag in (False, None, 1, "true"):
             self.assertIs(self.check(flag, self.base)[0], self.bad)
@@ -121,3 +121,40 @@ class PairStartTests(unittest.TestCase):
             second[1] += .5
             self.assertIs(run()[1], second)
             face.assert_not_called()
+
+    def test_anchored_short_prefix(self):
+        self.assertIs(self.node.INPUT_TYPES()["optional"]["align_pair_prefix"][1]["default"], False)
+        for n in (1, 2):
+            bad = self.clean.clone()
+            bad[:n] += .5
+            bad[n+1:n+3, :32] += .007
+            with patch(self.match, return_value=True):
+                a, b, count = self.node.apply(self.clean, bad, self.story, self.plan, 24, True,
+                                             True, self.base, align_pair_prefix=True)
+            self.assertEqual(count, n)
+            self.assertIs(b, self.clean)
+            self.assertTrue(torch.equal(a[n:], bad[n:]))
+            self.assertTrue((a[:n] < .45).all())
+            self.assertTrue((a[:n+1].mul(255).round().diff(dim=0).abs().sum((1,2,3)) > 0).all())
+
+    def test_align_strict_opt_in(self):
+        with patch(self.match, return_value=True), patch("yunlu_nodes.silent_boundary_portrait._aligned_start") as fn:
+            for flag in (False, 1, "true", None):
+                self.node.apply(self.clean, self.bad, self.story, self.plan, 24,
+                                True, True, self.base, align_pair_prefix=flag)
+            fn.assert_not_called()
+
+    def test_align_invalid_or_frozen(self):
+        from yunlu_nodes.silent_boundary_portrait import _aligned_start
+        for x in (self.clean, self.clean[:4], self.clean.int(), self.clean + float("nan"),
+                  self.clean + 2, self.clean[:, :40]):
+            self.assertIs(_aligned_start(x, 1), x)
+        self.assertIs(_aligned_start(self.clean, 3), self.clean)
+
+    def test_strong_drift_uses_motion_check(self):
+        from yunlu_nodes.silent_boundary_portrait import _aligned_start
+        sample = self.clean.clone()
+        sample[2:4] += .007
+        with patch("yunlu_nodes.prefix_motion.smooth_prefix", return_value=sample) as fn:
+            self.assertIs(_aligned_start(sample, 1), sample)
+            self.assertIs(fn.call_args.kwargs["speaking"], True)

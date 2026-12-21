@@ -40,6 +40,35 @@ class VisibleIdentity(unittest.TestCase):
             with self.subTest(patch=patch):
                 self.assertEqual(self.apply(**patch), json.dumps(self.plan))
 
+    def test_frontal_object_does_not_restore_unseen_narrator(self):
+        for term in ("provides narration only", "is not visible", "is audio only",
+                     "narrates with no humans", "never appears", "does not enter",
+                     "remains unseen", "remains out of shot", "is outside the frame", "is heard but not seen", "is only heard", "is voice-only",
+                     "不出现", "不入画", "只提供配音", "不露面", "仅旁白"):
+            with self.subTest(term=term):
+                self.plan["prompt"] = self.prompt.split("[Shot 1]")[0] + (
+                    "[Shot 1]\nFrontal detail of <Picture 1>. <Subject 2> " + term + ".")
+                self.assertEqual(self.apply(), json.dumps(self.plan))
+
+    def test_visible_actor_ignores_spoken_terms_and_hidden_product(self):
+        for term in ("The product is not visible.", "The product never appears.",
+                     "商品不可见。", "<d>Audio only. She never appears.</d>", "<d>人物不出现。</d>"):
+            with self.subTest(term=term):
+                self.plan["prompt"] = self.prompt + " " + term
+                self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
+
+    def test_unrelated_scope_preserves_foreground_identity(self):
+        for term in ("No humans in the background.", "背景音乐停止，仅有声音提示。",
+                     "The product shot is audio only.", "Background figures are not visible.",
+                     "The background host is not visible.", "The background has no humans.",
+                     "Only the background music is audible.", "画外背景仅有旁白提示。",
+                     "<Subject 2> is not visible in the background.",
+                     "<Subject 2> is not visible on the poster.", "背景人物不出现。",
+                     "<Subject 2> 仅有声音提示。", "The narrator never appears in the painting."):
+            with self.subTest(term=term):
+                self.plan["prompt"] = self.prompt + " " + term
+                self.assertEqual(json.loads(self.apply())["route_slot_2"], 4)
+
     def test_ineligible_views(self):
         for term in ["hands only", "back-view", "face hidden", "off-screen", "no face", "from behind",
                      "voice-over", "out of frame", "mirror", "无人", "<Subject 3>", "only hands"]:

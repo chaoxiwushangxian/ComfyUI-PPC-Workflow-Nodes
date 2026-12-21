@@ -40,6 +40,24 @@ _EXCLUDE = re.compile(
 )
 
 
+# A frontal camera angle can describe a product, even with a named narrator.
+# Test the current shot after removing quoted speech, not the global cast.
+_UNSEEN = re.compile(
+    r"(?:<Subject [1-9]\d*>|(?:^|[.!?。！？;；])\s*(?:she|he|the presenter|the host|主持人|主角))"
+    r"\s*(?:"
+    r"(?:(?:is|remains|stays)\s+)?(?:not (?:visible|seen|shown|in view|on screen)|unseen|"
+    r"only (?:heard|audible)|heard but not seen|outside the frame|out of shot|completely absent|"
+    r"absent from view|not part of this shot|the narrator, unseen by the audience|"
+    r"behind the camera|(?:audio|voice|narration|narrator)[ -]only)|"
+    r"(?:never|does not|doesn't) (?:appear|enter)s?|"
+    r"(?:provides|supplies) (?:audio|voice|narration) only|narrates with no humans|"
+    r"only narrates|仅(?:有)?(?:声音|旁白|配音)|只(?:闻其声|提供(?:声音|旁白|配音))|"
+    r"不露面|不现身|不入画|不出现|不可见|不在画面中"
+    r")(?=\s*(?:[.!?。！？;；]|$))",
+    re.I | re.M,
+)
+
+
 def restore(source, metadata, inventory, result):
     if not all(isinstance(s, str) for s in (source, metadata, inventory, result)):
         return result
@@ -93,6 +111,8 @@ def _restore(source, meta, inventory, route, result):
         return result
     body = prompt.split("[Shot ", 1)[1].split("overall_soundscape:", 1)[0]
     body = re.sub(r"<d>[^<>]*</d>", "", body)
+    if _UNSEEN.search(body):
+        return result
     if _EXCLUDE.search(body) or _CONFLICT.search(body) or set(re.findall(r"<Subject (\d+)>", prompt)) - {subject}:
         return result
     if "<d>" in body or "</d>" in body:

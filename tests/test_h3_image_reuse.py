@@ -1,3 +1,4 @@
+import math
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -33,6 +34,14 @@ class Reuse(unittest.TestCase):
         self.g = Graph()
         self.x = torch.zeros(1, 4, 4, 3)
         self.node = h.PPCScopedH3ImageReuse()
+
+    def test_linked_enable_refreshes_without_opting_in(self):
+        for value in (True, None):
+            self.assertTrue(math.isnan(self.node.IS_CHANGED(enabled=value)))
+        for value in (False, 0, 1, "true"):
+            self.assertIs(self.node.IS_CHANGED(enabled=value), False)
+        self.assertIs(self.node.IS_CHANGED(), False)
+        self.assertIs(self.node.bind(self.v, None, self.g)[0], self.v)
 
     def test_opt_in(self):
         for flag in [False, None, 1, "true"]:

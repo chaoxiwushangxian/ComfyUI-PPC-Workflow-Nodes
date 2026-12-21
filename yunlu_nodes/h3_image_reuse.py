@@ -187,7 +187,9 @@ class PPCScopedH3ImageReuse:
 
     @classmethod
     def IS_CHANGED(cls, enabled=False, **kw):
-        return float("nan") if enabled is True else False
+        # ComfyUI passes None for linked inputs during fingerprinting.
+        # A later True must bind to the current prompt, never a closed memo.
+        return float("nan") if enabled is True or enabled is None else False
 
     def bind(self, vae, enabled=False, dynprompt=None):
         if enabled is not True or dynprompt is None:

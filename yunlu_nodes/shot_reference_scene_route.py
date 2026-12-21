@@ -194,8 +194,9 @@ class PPCShotReferenceSceneRoute:
                             'scope_silent_references':('BOOLEAN',{'default':False}),
                             'restore_visible_identity':('BOOLEAN',{'default':False}),
                             'separate_speaker_scene':('BOOLEAN',{'default':False}),
-                            'preserve_separate_detail':('BOOLEAN',{'default':False})}}
-    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False,restore_visible_identity=False,separate_speaker_scene=False,preserve_separate_detail=False):
+                            'preserve_separate_detail':('BOOLEAN',{'default':False}),
+                            'scope_spoken_hands':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False,restore_visible_identity=False,separate_speaker_scene=False,preserve_separate_detail=False,scope_spoken_hands=False):
         result=route(plan,source,metadata,inventory)
         if scene_condition_contract:
             from .shot_scene_conditions import contract
@@ -246,6 +247,9 @@ class PPCShotReferenceSceneRoute:
             result=restore(source, metadata, inventory, result)
             from .silent_identity_scope import isolate
             result=isolate(source, metadata, inventory, result)
+        if scope_spoken_hands is True and scene_condition_contract is True:
+            from .spoken_hand_scope import isolate
+            result=isolate(source,metadata,result)
         return (result,)
 from .authored_still_presentation import PPCAuthoredStillPresentation
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,

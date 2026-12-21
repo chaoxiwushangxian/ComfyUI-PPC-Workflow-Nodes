@@ -209,3 +209,49 @@ class ClosedLip(unittest.TestCase):
                     audio=dict(waveform=snd, sample_rate=32000), speech_ranges="0.1-2.0",
                     asr_json=json.dumps(dict(text="你 好", timestamp=[[0, 1200], [1200, 2000]])))
         self.assertEqual(self.lazy(**args), ["speech_ranges", "asr_json", "landmarks"])
+
+
+    def scoped_inputs(self):
+        script = self.script.replace("[Shot 1]", "[Shot 1] From 00:00.000 to 00:01.500,")
+        script = script.replace("[Shot 2]", "[Shot 2] From 00:01.500 to 00:02.200,")
+        return dict(self.inputs, script=script, scope_cut_duration=True,
+                    speech_ranges="0.02-1.0,1.5-2.0")
+
+    def test_scoped_lips_opt_in(self):
+        node = PPCClosedLipCut()
+        self.assertIs(node.INPUT_TYPES()["optional"]["scope_cut_duration"][1]["default"], False)
+        args = self.scoped_inputs()
+        for flag in (False, None, 1, "true"):
+            self.assertFalse(node.align(**dict(args, scope_cut_duration=flag))[0])
+        data = {k: v for k, v in args.items() if k not in ("landmarks", "asr_json", "speech_ranges")}
+        for field in ("speech_ranges", "asr_json", "landmarks"):
+            self.assertEqual(node.check_lazy_status(**data), [field])
+            data[field] = args[field]
+        flag, video, audio, detail = node.align(**data)
+        self.assertTrue(flag, detail)
+        self.assertEqual(len(video), 53)
+        self.assertEqual(json.loads(detail), dict(cut=29, original=36))
+        self.assertTrue(torch.equal(video[29:], self.images[36:]))
+        self.assertTrue(torch.equal(audio["waveform"][..., round(29*32000/24):],
+                                    self.wave[..., 48000:]))
+
+    def test_scoped_lips_respect_timeline(self):
+        args = self.scoped_inputs()
+        for old, new in [("02.200", "02.500"), ("02.200", "02.400"),
+                         ("01.500 to", "01.501 to"), ("smiles", "smiles and waits"),
+                         ("smiles", "smiles at exactly one second")]:
+            self.keep(**dict(args, script=args["script"].replace(old, new)))
+        for spans in ("0.02-1,1.49-1.9", "0.02-1,1.6-2.7", "0.02-1.6", "0.02-1,1.9-1.5"):
+            self.keep(**dict(args, speech_ranges=spans))
+        self.images[55:] = 0
+        self.keep(**args)
+
+    def test_scoped_lips_no_late_recut(self):
+        args = self.scoped_inputs()
+        for i in range(25, 29):
+            wave = self.wave.clone()
+            wave[..., round(i*32000/24):round((i+1)*32000/24)] = .08
+            self.keep(**dict(args, audio=dict(waveform=wave, sample_rate=32000)))
+            self.faces[i][0]["landmarks_xy"][14, 1] = 38
+            self.keep(**args)
+            self.faces[i][0]["landmarks_xy"][14, 1] = 30

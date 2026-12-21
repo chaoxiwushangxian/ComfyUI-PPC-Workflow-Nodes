@@ -131,6 +131,79 @@ def _release(images, wave, sr, fps, gaps, end, nod):
     return None
 
 
+
+def _minimum_length(script, fps):
+    """Only contiguous automatic two-shot timelines have usable slack."""
+    if not isinstance(script, str) or len(script) > 16000:
+        return None
+    if re.search(r"固定时长|切点固定|严格按|精确到|必须在|exact (?:cut|timing|duration)|"
+                 r"fixed (?:cut|timing|duration)|cut exactly|at exactly", script, re.I):
+        return None
+    marks = re.findall(r"\[Shot\s+([12])\]\s+From\s+(\d{2}):([0-5]\d\.\d{1,3})\s+"
+                       r"to\s+(\d{2}):([0-5]\d\.\d{1,3}),", script, re.I)
+    if [m[0] for m in marks] != ["1", "2"]:
+        return None
+
+    def ms(minutes, seconds):
+        whole, fraction = seconds.split(".")
+        return int(minutes)*60000 + int(whole)*1000 + int(fraction.ljust(3, "0"))
+
+    (a, b), (c, d) = [(ms(m, t), ms(x, y)) for _, m, t, x, y in marks]
+    if a == 0 < b == c < d:
+        return (d*int(fps) + 999)//1000
+    return None
+
+
+def _first_scene_ranges(images, fps, vad, boundary=None):
+    """Scope the detector only. Never split a sound or trim second-scene audio."""
+    import torch
+    if not isinstance(vad, str) or len(vad) > 4096 or "," not in vad:
+        return vad
+    spans = vad_speech_intervals(vad)
+    if not spans:
+        return vad
+    last = 0
+    for start, stop in spans:
+        if not last <= start < stop <= len(images)/fps:
+            return vad
+        last = stop
+    # Require a single visible discontinuity, including near both ends.
+    changes = []
+    for i in range(1, len(images), 32):
+        sample = images[i-1:i+32, ::5, ::5, :3].detach().float()
+        changes.append((sample[1:]-sample[:-1]).abs().mean((1, 2, 3))*255)
+    delta = torch.cat(changes)
+    if not torch.isfinite(delta).all():
+        return vad
+    cuts = (delta > 35).nonzero().flatten()
+    if len(cuts) != 1:
+        return vad
+    cut = int(cuts[0]) + 1
+    if not 12 <= cut <= len(images)-8 or (boundary is not None and boundary != cut):
+        return vad
+    for j in range(1, len(spans)):
+        if spans[j-1][1] < cut/fps <= spans[j][0]:
+            return ",".join(vad.split(",")[:j])
+    return vad
+
+
+def _closed_margin(gaps, first, cut, wave, sr, fps):
+    """Use only existing continuously closed, quiet frames. Never pad or mute."""
+    import torch
+    if not first <= cut < len(gaps) or cut-first > math.floor(.18*fps):
+        return False
+    if any(not 0 <= v <= .055 for v in gaps[first-1:cut]):
+        return False
+    extra = wave[..., round(first*sr/fps):round(cut*sr/fps)]
+    if extra.numel():
+        if not torch.isfinite(extra).all():
+            return False
+        for block in extra.split(round(.01*sr), dim=-1):
+            if block.float().square().mean(-1).max() > 1e-4:
+                return False
+    return True
+
+
 class PPCClosedLipCut:
     CATEGORY = "PPC/Video"
     FUNCTION = "align"
@@ -147,10 +220,10 @@ class PPCClosedLipCut:
             "landmarks": ("FACE_LANDMARKS", {"lazy": True}),
             "asr_json": ("STRING", {"forceInput": True, "lazy": True}),
             "speech_ranges": ("STRING", {"forceInput": True, "lazy": True}),
-        }}
+        }, "optional": {"scope_cut_duration": ("BOOLEAN", {"default": False})}}
 
     def check_lazy_status(self, eligible, script, images, audio, fps,
-                          landmarks=None, asr_json=None, speech_ranges=None):
+                          landmarks=None, asr_json=None, speech_ranges=None, scope_cut_duration=False):
         # A necessary condition only. The original full check always makes the cut.
         import torch
         if eligible is not True or fps != 24:
@@ -167,6 +240,11 @@ class PPCClosedLipCut:
                     or wave.shape[0] != 1 or wave.shape[1] not in (1, 2)
                     or abs(wave.shape[-1] / rate - len(images)/fps) > .015):
                 return []
+            if scope_cut_duration is True:
+                target = _minimum_length(script, fps)
+                if target is None or target >= len(images):
+                    return []
+                speech_ranges = _first_scene_ranges(images, fps, speech_ranges)
             if speech_ranges is None:
                 return ["speech_ranges"]
             if len(speech_ranges) > 4096:
@@ -200,7 +278,8 @@ class PPCClosedLipCut:
             return []
         return []
 
-    def align(self, eligible, script, images, audio, fps, landmarks, asr_json, speech_ranges):
+    def align(self, eligible, script, images, audio, fps, landmarks, asr_json, speech_ranges,
+              scope_cut_duration=False):
         import torch
         def skip(reason):
             return False, images, audio, reason
@@ -223,6 +302,11 @@ class PPCClosedLipCut:
             if not gaps:
                 return skip("face")
             b = len(gaps)
+            if scope_cut_duration is True:
+                target = _minimum_length(script, fps)
+                if target is None or target >= len(images):
+                    return skip("no_slack")
+                speech_ranges = _first_scene_ranges(images, fps, speech_ranges, b)
             end = _speaker_end(script, asr_json, speech_ranges, b/fps)
             if end is None:
                 return skip("speech")
@@ -236,7 +320,25 @@ class PPCClosedLipCut:
             # speech endpoints. Never search past a possible second opening.
             if k <= math.ceil(end * fps):
                 return skip("tail_margin")
+            if scope_cut_duration is True:
+                start = math.ceil(end*fps)
+                # Do not search past even a brief close-reopen sequence.
+                closed = next((i for i in range(start, k) if gaps[i] <= .055), None)
+                if closed is None or any(g > .085 for g in gaps[closed:k]):
+                    return skip("reopened")
+                closure = next((i for i in range(max(2, start+1), k+1)
+                                if max(gaps[i-2:i]) <= .085 and gaps[i-1] <= .055), None)
+                if closure != k:
+                    return skip("late_closure")
+                proposed = max(k, target-len(images)+b)
+                if not _closed_margin(gaps, k, proposed, wave, sr, fps):
+                    return skip("no_clean_margin")
+                k = proposed
             first, stop = round(k * sr / fps), round(b * sr / fps)
+            if scope_cut_duration is True:
+                duration = (wave.shape[-1] - stop + first)/sr
+                if abs(duration - (len(images)-b+k)/fps) > .015:
+                    return skip("clock")
             seam = (wave[..., first - 1] - wave[..., stop]).abs()
             if not torch.isfinite(seam).all() or seam.max() > .01:
                 return skip("audio_edge")

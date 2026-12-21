@@ -307,6 +307,22 @@ def build_causal_pace(plan_text: str, options_text: str):
     return options
 
 
+def _authored_grid_seconds(start, end, requested, needed):
+    """Undo millisecond display rounding only for a complete 24 fps grid interval."""
+    if not all(type(t) in (int, float) and 0 <= t <= 120 for t in (start, end, requested, needed)):
+        return requested
+    if abs(end - start - requested) > 1e-9:
+        return requested
+    left, right = round(start * 24), round(end * 24)
+    if abs(start - round(left / 24, 3)) > 1e-9 or abs(end - round(right / 24, 3)) > 1e-9:
+        return requested
+    frames = right - left
+    if frames < 22 or frames > 719 or (frames - 5) % 17:
+        return requested
+    exact = frames / 24
+    return exact if needed <= exact < requested else requested
+
+
 def build_duration_estimate(plan_text: str, options_text: str):
     plan = json.loads(plan_text)
     options = json.loads(options_text)
@@ -378,6 +394,24 @@ def build_duration_estimate(plan_text: str, options_text: str):
                 }
             )
             entries[-1]["visual_padding_seconds"] = max(0, seconds - original_required)
+        if (options.get("restore_grid_ms") is True and duration_mode == "自动时长"
+                and not unknown and "frame_target_seconds" not in hints
+                and len(entries) == len(plan["shots"]) > 1 and hints["parallel_minimum"] == 0):
+            for shot, hint, entry in zip(plan["shots"], hints["shots"], entries):
+                if (shot["visual_only"] or len(entry["rows"]) != 1 or hint["tail"] or entry["source_tail"]
+                        or entry["silence_seconds"] or entry["rows"][0]["source_clock"] not in (
+                            None, [], [entry["source_start"], entry["source_end"]]
+                        )
+                        or entry["tail_seconds"] != entry["visual_padding_seconds"]):
+                    continue
+                requested = entry["estimated_seconds"]
+                exact = _authored_grid_seconds(
+                    shot.get("authored_start"), shot.get("authored_end"), requested, entry["speech_seconds"]
+                )
+                if exact < requested:
+                    entry["estimated_seconds"] = exact
+                    entry["frames"] = round(exact * 24)
+                    entry["tail_seconds"] = entry["visual_padding_seconds"] = exact - entry["speech_seconds"]
         extra = max(0, hints["parallel_minimum"] - sum(entry["estimated_seconds"] for entry in entries))
         if extra:
             entry = entries[-1]

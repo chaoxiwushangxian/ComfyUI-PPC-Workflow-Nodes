@@ -55,3 +55,43 @@ class HandScopeTest(unittest.TestCase):
     def test_malformed(self):
         for x in ("bad","[]","null","{}"):
             self.assertEqual(isolate(self.script,x,x),x)
+
+    def test_exclusion_matches_both_descriptions(self):
+        for text in ("Her face is not in the frame.", "His face remains off-screen.",
+                     "不露脸。", "面部不入镜。"):
+            source = self.script+"\n"+text
+            route = dict(self.route,prompt=self.route["prompt"]+"\n"+text)
+            self.assertEqual(self.run_case(source,route=route),dict(route,route_slot_3=0,route_slot_4=0))
+            self.assertEqual(self.run_case(source),self.route)
+            self.assertEqual(self.run_case(route=route),route)
+            for extra in (" Later she appears.", " Then her face is visible.", " 随后露脸。",
+                          " Her profile comes into view.", " Show the presenter."):
+                self.assertEqual(self.run_case(source+extra,route=route),route)
+
+    def test_generated_sound_only(self):
+        from yunlu_nodes.spoken_hand_scope import _KEEP, _SOUND, _VOICE, _OFF
+        sample = ("retention_analysis:\n"+_KEEP+"\n"+self.route["prompt"]+
+                  "\n<d>Stay close.</d>\n"+_SOUND+_VOICE)
+        route = dict(self.route,prompt=sample)
+        result = self.run_case(route=route)
+        self.assertIn(_OFF,result["prompt"])
+        self.assertNotIn(_KEEP,result["prompt"])
+        self.assertIn("<d>Stay close.</d>",result["prompt"])
+        self.assertEqual(result["route_audio_slot_1"],2)
+        self.assertEqual(self.run_case(script=self.script+"\n<d>"+_VOICE+"</d>",route=route)["prompt"],sample)
+        for v in (sample.replace(_SOUND,""), sample+_VOICE, sample.replace("</d>","")):
+            self.assertEqual(self.run_case(route=dict(route,prompt=v))["prompt"],v)
+
+    def test_requested_face_and_conflicting_return(self):
+        from yunlu_nodes.spoken_hand_scope import _SOUND, _VOICE
+        for direction in ("镜头切至她的侧脸。", "让她的脸清晰可见。", "Face is visible.",
+                          "不露脸。镜头切至她的侧脸。", "出现人物五官", "Show her profile.",
+                          "The camera moves to the presenter.", "Face becomes visible.",
+                          "脸清晰可见。", "切至主角面容。", "A woman's face fills the screen."):
+            for prefix in ("", "不露脸。", "Her face is not in the frame. "):
+                for where in ("source", "compiled", "both"):
+                    note = "\n"+prefix
+                    source = self.script+note+(direction if where!="compiled" else "")
+                    prompt = self.route["prompt"]+note+(direction if where!="source" else "")
+                    route = dict(self.route,prompt=prompt+"\n"+_SOUND+_VOICE)
+                    self.assertEqual(self.run_case(source,route=route),route,(where,prefix,direction))

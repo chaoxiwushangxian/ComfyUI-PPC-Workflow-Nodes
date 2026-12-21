@@ -73,6 +73,41 @@ class InterruptionTests(unittest.TestCase):
             with patch('yunlu_nodes.silent_boundary_portrait._opening_portrait',return_value=False):
                 self.assertEqual(run(4)[2],0)
 
+
+    def test_disjoint_tail_detections(self):
+        from yunlu_nodes.silent_boundary_portrait import _disjoint_print_hits
+        def eligible(hits):
+            with patch('cv2.CascadeClassifier') as mock:
+                mock.return_value.detectMultiScale.side_effect = hits
+                return _disjoint_print_hits(self.clean[:2])
+        left = [(36, 40, 48, 48)]
+        right = [(240, 172, 80, 80)]
+        self.assertTrue(eligible([left, [], [], right, [], []]))
+        self.assertTrue(eligible([[], left, [], [], right, []]))
+        for seq in ([[], [], [], [], [], []], [left, [], [], [], [], []],
+                    [left, [], [], left, [], []], [left, right, [], [], [], []],
+                    [left, [], right, [], [], []], [left, [], [], right, [], right],
+                    [left, [], [], right*2, [], []], [left, [], [], [(0, 0, 220, 220)], [], []]):
+            self.assertFalse(eligible(seq))
+
+    def test_static_history_required(self):
+        from yunlu_nodes.silent_boundary_portrait import _stable_tail_witness
+        def eligible(x):
+            return _stable_tail_witness(self.shot[17:19], x, self.base, self.clean[0])
+        with patch("yunlu_nodes.silent_boundary_portrait._opening_portrait", return_value=True) as clear, \
+                patch("yunlu_nodes.silent_boundary_portrait._disjoint_print_hits", return_value=True) as flicker:
+            self.assertTrue(eligible(self.clean))
+            self.assertFalse(eligible(self.clean[:4]))
+            for value in (1., float("nan"), float("inf")):
+                changed = self.clean.clone()
+                changed[-1, 10:15, 10:15] = value
+                self.assertFalse(eligible(changed))
+            flicker.return_value = False
+            self.assertFalse(eligible(self.clean))
+            flicker.return_value = True
+            clear.side_effect = [True, False]
+            self.assertFalse(eligible(self.clean))
+
     def test_opt_in_only(self):
         self.assertIs(self.node.INPUT_TYPES()["required"]["enabled"][1]["default"], False)
         for flag in (1, 0, False, "true", None):

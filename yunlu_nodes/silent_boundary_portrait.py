@@ -756,6 +756,66 @@ def _static_edge_portrait(frames, reference, story, neighbor, first, close=False
     return result
 
 
+def _disjoint_print_hits(pair):
+    """Require only isolated, non-repeating detections on different neighbours."""
+    import cv2
+    from pathlib import Path
+
+    seen = {}
+    for variant, sizes in (("default", (512,)), ("alt2", (384, 512))):
+        xml = Path(cv2.data.haarcascades, "haarcascade_frontalface_" + variant + ".xml")
+        store = cv2.FileStorage(xml.read_text("utf8"), cv2.FILE_STORAGE_READ | cv2.FILE_STORAGE_MEMORY)
+        detector = cv2.CascadeClassifier()
+        try:
+            if not detector.read(store.getFirstTopLevelNode()):
+                return False
+        finally:
+            store.release()
+        for size in sizes:
+            reduced = torch.nn.functional.interpolate(
+                pair.movedim(-1, 1), scale_factor=size/max(pair.shape[1:3]), mode="area"
+            ).movedim(1, -1).cpu().numpy()
+            for frame, rgb in enumerate(reduced):
+                gray = cv2.cvtColor(np.uint8(rgb*255+.5), cv2.COLOR_RGB2GRAY)
+                hits = detector.detectMultiScale(gray, 1.07, 4, minSize=(24, 24))
+                if not len(hits):
+                    continue
+                if len(hits) != 1 or frame in seen:
+                    return False
+                x, y, w, h = map(int, hits[0])
+                if max(w, h) > min(gray.shape) * (.20 if variant == "default" else .45):
+                    return False
+                seen[frame] = (np.array((x+w/2, y+h/2))/size, max(w,h)/size, variant)
+    if len(seen) != 2:
+        return False
+    (u, w, first), (v, h, second) = seen.values()
+    return first != second and np.abs(u-v).max() > (w+h)/2
+
+
+def _stable_tail_witness(run, clean, reference, opposite):
+    """A detector may flicker on print. Require three earlier, near-identical clear views."""
+    if len(clean) < 5:
+        return False
+    recent = clean[-5:].detach().float()
+    if not torch.isfinite(recent).all() or recent.min() < 0 or recent.max() > 1:
+        return False
+    for edge in recent[-2:]:
+        error = (recent[:3] - edge).abs()
+        if (error.mean((1, 2, 3)).max() > .006
+                or (error.amax(-1) > .05).float().mean((1, 2)).max() > .015):
+            return False
+        local = torch.nn.functional.adaptive_avg_pool2d(error.movedim(-1, 1), (16, 16))
+        if local.max() > .05:
+            return False
+    if not _disjoint_print_hits(recent[-2:]):
+        return False
+    for index in (0, 1):
+        probe = torch.stack([run[0], recent[index], recent[index+1], opposite])
+        if not _opening_portrait(probe, reference, 1, True, False):
+            return False
+    return True
+
+
 def _short_portrait_run(clips, reference, story, texture):
     """Only one short, uniformly confirmed portrait in an otherwise static pair."""
     if (not isinstance(reference, torch.Tensor) or reference.ndim != 4
@@ -817,7 +877,9 @@ def _short_portrait_run(clips, reference, story, texture):
     margins = [at(i) for i in (a-1,b,a-2,b+1,0,length-1) if 0 <= i < length and not a <= i < b]
     probe = torch.stack([run[0], margins[0], margins[1], margins[-1]])
     if not _opening_portrait(probe, reference, 1, True, texture):
-        return
+        if (texture is not True or b != length or a < cut + 5
+                or not _stable_tail_witness(run, clips[1][:a-cut], reference, clips[0][0])):
+            return
     sample = torch.stack([*run,*margins]).movedim(-1,1).float()
     if not torch.isfinite(sample).all() or sample.min() < 0 or sample.max() > 1:
         return

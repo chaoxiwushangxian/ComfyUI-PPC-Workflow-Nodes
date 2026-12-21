@@ -55,5 +55,50 @@ class TestScopedLoop(unittest.TestCase):
         self.assertEqual(lazy(flow, True, g, "end"), [])
 
 
+
+    def nested(self):
+        g = Graph()
+        g.nodes["off"] = {"class_type": "PrimitiveBoolean", "inputs": {"value": False}}
+        g.nodes["test"] = {"class_type": "easy ifElse", "inputs": {
+            "boolean": ["outer", 2], "on_true": ["a", 0], "on_false": ["off", 0]}}
+        g.nodes["select"]["inputs"]["boolean"] = ["test", 0]
+        g.nodes["end"]["inputs"]["initial_value1"] = ["a", 0]
+        return g
+
+    def test_nested_constant(self):
+        g = self.nested()
+        before = copy.deepcopy(g.nodes)
+        result = specialize(g, "end", "start", {"guard0": False}, fold_constants=True)
+        self.assertEqual(result.get_node("select")["inputs"],
+                         {"boolean": ["off", 0], "on_true": ["b", 0], "on_false": ["b", 0]})
+        self.assertEqual(before, g.nodes)
+        self.assertIs(PPCScopedWhileEnd.INPUT_TYPES()["optional"]["fold_constants"][1]["default"], False)
+
+    def test_strict_activation(self):
+        for setting in (False, 1, None, "True"):
+            g = self.nested()
+            result = specialize(g, "end", "start", {"guard0": False}, fold_constants=setting)
+            self.assertEqual(result.get_node("select"), g.get_node("select"))
+
+    def test_varying_and_untyped(self):
+        for value in (0, "False", None, ["outer", 1]):
+            g = self.nested()
+            g.nodes["off"]["inputs"]["value"] = value
+            result = specialize(g, "end", "start", {"guard0": False}, fold_constants=True)
+            self.assertEqual(result.get_node("select"), g.get_node("select"))
+        g = self.nested()
+        result = specialize(g, "end", "start", {"guard0": True}, fold_constants=True)
+        self.assertEqual(result.get_node("select"), g.get_node("select"))
+
+    def test_retain_non_switch_and_conflicting_guards(self):
+        g = self.nested()
+        del g.nodes["end"]["inputs"]["initial_value1"]
+        result = specialize(g, "end", "start", {"guard0": False}, fold_constants=True)
+        self.assertEqual(result.get_node("select"), g.get_node("select"))
+        g.nodes["end"]["inputs"]["guard1"] = ["outer", 2]
+        self.assertIs(specialize(g, "end", "start", {"guard0": True, "guard1": False},
+                                 fold_constants=True), g)
+
+
 if __name__ == "__main__":
     unittest.main()

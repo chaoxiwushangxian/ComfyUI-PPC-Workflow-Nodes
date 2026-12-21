@@ -244,6 +244,8 @@ class PPCShotReferenceSceneRoute:
         if restore_visible_identity is True and scene_condition_contract is True:
             from .visible_identity import restore
             result=restore(source, metadata, inventory, result)
+            from .silent_identity_scope import isolate
+            result=isolate(source, metadata, inventory, result)
         return (result,)
 from .authored_still_presentation import PPCAuthoredStillPresentation
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,

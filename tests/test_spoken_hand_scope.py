@@ -23,7 +23,7 @@ class HandScopeTest(unittest.TestCase):
 
     def test_layout(self):
         option = PPCShotReferenceSceneRoute.INPUT_TYPES()["optional"]
-        self.assertEqual(list(option)[-1],"scope_spoken_hands")
+        self.assertEqual(list(option)[-2:],["scope_spoken_hands", "scope_continued_presenter"])
         self.assertIs(option["scope_spoken_hands"][1]["default"],False)
 
     def test_tail_only(self):

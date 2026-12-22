@@ -72,6 +72,52 @@ class RouteTest(unittest.TestCase):
         with patch.object(route, "_PLAN_SHA256", digest(self.plan)):
             return self.obj.assemble(self.plan, self.outer, "x", **self.flags)
 
+    def test_bound_single_source_menu_is_copied_only_for_eligible_form(self):
+        fields = {"232": "value", "132": "value", "990021": "index", "voice": "audio", "other": "audio"}
+        inputs = {
+            "232": ("PrimitiveStringMultiline", {"value": "demo"}),
+            "132": ("PrimitiveFloat", {"value": 4}),
+            "990021": ("Switch", {"value0": "a", "value1": "b", "index": 0}),
+            "voice": ("LoadAudio", {"audio": "one"}),
+            "other": ("LoadAudio", {"audio": "None"}),
+            "out": ("Fixture", {"plan": ""}),
+        }
+        outer = {key: {"class_type": kind, "inputs": dict(args)} for key, (kind, args) in inputs.items()}
+        for key, field in fields.items():
+            inputs[key][1][field] = None
+        spec = {
+            "outer": digest(json.dumps(inputs, sort_keys=True, separators=(",", ":"))),
+            "fields": fields, "routes": {},
+            "base": {"base": ["Original", {}]}, "default": ["base", 0],
+            "tests": {"filled": ["voice"], "fixed": {"other": "None"},
+                      "require": ["demo"], "exclude": ["skip"]},
+            "fast": {"990021": ["Switch", {"index": None, "value0": "a", "value1": "b"}]},
+            "fast_end": ["990021", 0],
+        }
+        plan = json.dumps(spec)
+        outer["out"]["inputs"]["plan"] = plan
+        flags = dict.fromkeys(self.flags, False)
+
+        def call():
+            return self.obj.assemble(plan, outer, "out", **flags)["expand"]
+
+        with self.assertRaises(ValueError):
+            call()
+        with patch.object(route, "_BOUND_SINGLE_SOURCE_SHA256", digest(plan)):
+            for index in (1, 0):
+                outer["990021"]["inputs"]["index"] = index
+                self.assertEqual(call()["990021"].inputs["index"], index)
+            for key, value in (("voice", "None"), ("other", "second"), ("232", "demo skip"),
+                               ("232", "demo" * 4001), ("132", 0), ("132", 121)):
+                with patch.dict(outer[key]["inputs"], {fields[key]: value}):
+                    self.assertEqual(list(call()), ["base"])
+            for flag in flags:
+                with patch.dict(flags, {flag: True}):
+                    self.assertEqual(list(call()), ["base"])
+            with patch.dict(outer["990021"]["inputs"], {"index": 2}):
+                with self.assertRaises(ValueError):
+                    call()
+
     def test_untrusted_plan_refused(self):
         with self.assertRaises(ValueError):
             self.obj.assemble(self.plan, self.outer, "x", **self.flags)

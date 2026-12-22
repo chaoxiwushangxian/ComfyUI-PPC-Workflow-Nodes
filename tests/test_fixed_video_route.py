@@ -80,6 +80,11 @@ class RouteTest(unittest.TestCase):
         self.assertNotEqual(route._BOUND_PROTECTED_SOURCE_SHA256, route._BOUND_SINGLE_SOURCE_SHA256)
         self._check_bound_source_menu("_BOUND_PROTECTED_SOURCE_SHA256")
 
+    def test_bound_scoped_shots_menu_only_for_eligible_form(self):
+        self.assertRegex(route._BOUND_SCOPED_SHOTS_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotIn(route._BOUND_SCOPED_SHOTS_SHA256, (route._BOUND_SINGLE_SOURCE_SHA256, route._BOUND_PROTECTED_SOURCE_SHA256))
+        self._check_bound_source_menu("_BOUND_SCOPED_SHOTS_SHA256")
+
     def _check_bound_source_menu(self, pin):
         fields = {"232": "value", "132": "value", "990021": "index", "voice": "audio", "other": "audio"}
         inputs = {

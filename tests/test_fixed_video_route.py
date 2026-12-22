@@ -90,6 +90,11 @@ class RouteTest(unittest.TestCase):
         self.assertNotIn(route._BOUND_BOTH_GUARDS_SHA256, (route._BOUND_SINGLE_SOURCE_SHA256, route._BOUND_SCOPED_SHOTS_SHA256))
         self._check_bound_source_menu("_BOUND_BOTH_GUARDS_SHA256")
 
+    def test_bound_hold_delta_only_on_exact_selection(self):
+        self.assertRegex(route._BOUND_HOLD_DELTA_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._BOUND_HOLD_DELTA_SHA256, route._BOUND_BOTH_GUARDS_SHA256)
+        self._check_bound_source_menu("_BOUND_HOLD_DELTA_SHA256")
+
     def _check_bound_source_menu(self, pin):
         fields = {"232": "value", "132": "value", "990021": "index", "voice": "audio", "other": "audio"}
         inputs = {
@@ -112,6 +117,9 @@ class RouteTest(unittest.TestCase):
             "fast": {"990021": ["Switch", {"index": None, "value0": "a", "value1": "b"}]},
             "fast_end": ["990021", 0],
         }
+        if pin == "_BOUND_HOLD_DELTA_SHA256":
+            spec["hold_delta"] = {"extra": ["TestHold", {"input": ["990021", 0]}]}
+            spec["hold_end"] = ["extra", 0]
         plan = json.dumps(spec)
         outer["out"]["inputs"]["plan"] = plan
         flags = dict.fromkeys(self.flags, False)
@@ -129,6 +137,16 @@ class RouteTest(unittest.TestCase):
                                ("232", "demo" * 4001), ("132", 0), ("132", 121)):
                 with patch.dict(outer[key]["inputs"], {fields[key]: value}):
                     self.assertEqual(list(call()), ["base"])
+            if pin == "_BOUND_HOLD_DELTA_SHA256":
+                for mask in range(64):
+                    with patch.dict(flags, {f"flag{i}": bool(mask & (1 << i)) for i in range(6)}):
+                        expected = ["990021", "extra"] if mask == 3 else (["990021"] if mask == 0 else ["base"])
+                        self.assertEqual(list(call()), expected)
+                        if mask == 3:
+                            with patch.dict(outer["232"]["inputs"], {"value": "demo skip"}):
+                                self.assertEqual(list(call()), ["base"])
+                            with patch.dict(outer["132"]["inputs"], {"value": 121}):
+                                self.assertEqual(list(call()), ["base"])
             for flag in flags:
                 with patch.dict(flags, {flag: True}):
                     self.assertEqual(list(call()), ["base"])

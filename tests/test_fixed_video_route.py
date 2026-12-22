@@ -73,6 +73,14 @@ class RouteTest(unittest.TestCase):
             return self.obj.assemble(self.plan, self.outer, "x", **self.flags)
 
     def test_bound_single_source_menu_is_copied_only_for_eligible_form(self):
+        self._check_bound_source_menu("_BOUND_SINGLE_SOURCE_SHA256")
+
+    def test_bound_protected_menu_is_copied_only_for_eligible_form(self):
+        self.assertRegex(route._BOUND_PROTECTED_SOURCE_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._BOUND_PROTECTED_SOURCE_SHA256, route._BOUND_SINGLE_SOURCE_SHA256)
+        self._check_bound_source_menu("_BOUND_PROTECTED_SOURCE_SHA256")
+
+    def _check_bound_source_menu(self, pin):
         fields = {"232": "value", "132": "value", "990021": "index", "voice": "audio", "other": "audio"}
         inputs = {
             "232": ("PrimitiveStringMultiline", {"value": "demo"}),
@@ -103,7 +111,7 @@ class RouteTest(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             call()
-        with patch.object(route, "_BOUND_SINGLE_SOURCE_SHA256", digest(plan)):
+        with patch.object(route, pin, digest(plan)):
             for index in (1, 0):
                 outer["990021"]["inputs"]["index"] = index
                 self.assertEqual(call()["990021"].inputs["index"], index)

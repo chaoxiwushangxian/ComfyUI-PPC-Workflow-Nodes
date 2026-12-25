@@ -1663,3 +1663,32 @@ class RouteTest(unittest.TestCase):
                 args["dynprompt"].get_node("local.next")["inputs"]["reference_text"] = ["b", 0]
                 with self.assertRaises(ValueError):
                     op.resume("time", "context", **args, reference_text="one")
+
+    def test_reentry_plan_is_scoped_to_matching_digest_and_preserves_both_flags(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        spec["partition"]["selected_reference"] = {"000001": "t"}
+        spec["base"]["c"][1].update(verify_vocal_reentry=True, verify_local_picture_slots=True)
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        self.assertRegex(route._VOICE_REENTRY_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._VOICE_REENTRY_SHA256, route._ROUTE_PRUNED_SHA256)
+        with self.assertRaises(ValueError):
+            self.stage(prompt, plan, False)
+        with patch.object(route, "_VOICE_REENTRY_SHA256", digest(plan)):
+            for mode in (True, False, None):
+                args = self.stage(prompt, plan, mode)
+                self.assertEqual(args["section"], "routes")
+                op = route.PPCFixedVideoContinuation()
+                for text, current in (("one", "local"), ("two", "next"), ("one", "local")):
+                    out = op.resume("clock", current, **args, reference_text=text)
+                    self.assertEqual(out["expand"]["c"].inputs, {
+                        "x": "clock", "y": current, "z": text,
+                        "verify_vocal_reentry": True, "verify_local_picture_slots": True})
+                with self.assertRaises(ValueError):
+                    op.resume("clock", "context", **args, reference_text=None)
+            spec["base"]["c"][1]["verify_vocal_reentry"] = False
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

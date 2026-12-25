@@ -1147,6 +1147,18 @@ def _vip_visual_role(seg, authored, prod, media):
 
 
 
+def _window_caption_rule(caption_mode, base):
+    """Honor an explicit caption cue only in an opted-in prompt-controlled window."""
+    import re
+    has_caption_cue = (caption_mode == "authored_v1" and len(base) <= 24000 and
+                       re.match('(?is)\\A(?!.*(?:original audio|audio passthrough|原声直通|montage|flashback|闪回|蒙太奇|展示证书|字幕卡))((?=\\s*subject_definitions:)(?:(?!<d\\b|\\[Shot\\s+|detailed_description:).){1,24000}\\r?\\ndetailed_description:[ \\t]*\\r?\\n)([ \\t]*)(?:(?:all (?:assigned )?(?:spoken (?:language|lines)|dialogue) (?:appears?|is displayed|is shown) as (?:sequential |synchronized )?(?:white |yellow )?(?:subtitles|captions)(?: with black outlines)?(?:, synchronized phrase by phrase with the dialogue)?(?:; keywords may receive a slight yellow highlight)?\\.)|(?:全部|所有)(?:口播|台词|对白)(?:均|都)?(?:同步显示|显示为|配上)(?:白字黑边|白色|黄色)?字幕。)(?=[ \\t]*(?:\\r?\\n|Retain only the specified package label text|保留包装原有文字))', base))
+    if caption_mode == "audio_only_v1":
+        return ("Record clean camera footage. Spoken words belong exclusively to the audio track. Keep the lower frame clear of overlays and preserve existing packaging and signs.")
+    elif not has_caption_cue:
+        return ("No subtitles, captions, lower-thirds, title cards or burned-in text at any time.")
+    return None
+
+
 def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
     cache = {}
     import builtins, json, re, traceback
@@ -1326,7 +1338,10 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
             lines.append("The product is exactly the supplied product reference in every window: same shape, color, buttons and printed details.")
         if not role:
             lines.append("Speak only this window's tagged dialogue lines, verbatim, once, in order; do not add, repeat or invent lines.")
-        lines.append("No subtitles, captions, lower-thirds, title cards or burned-in text at any time.")
+        caption_mode = plan.get("caption_contract") if not visual and not seg.get("raw_passthrough") else None
+        caption_rule = _window_caption_rule(caption_mode, base)
+        if caption_rule:
+            lines.append(caption_rule)
         if primary_label is not None:
             lines.append("The room is only the supplied environment reference; do not invent new furniture, walls, windows or a different room.")
         else:

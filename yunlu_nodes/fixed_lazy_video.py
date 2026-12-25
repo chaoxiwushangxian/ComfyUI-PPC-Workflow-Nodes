@@ -1,6 +1,40 @@
 """Expand a digest-pinned video fallback only when the merged path is inactive."""
-import hashlib, json
+import copy, hashlib, json
 PIN = '6274ce93827a169ed79051489ea8099b935271f424d583b7d3c5c735a6bb3056'
+
+def _scope_spoken_guide(z):
+    if z['933900003']['inputs']['values.b'] != ['933900001', 0]:
+        raise RuntimeError('UNEXPECTED_GUIDE_GATE')
+    if z['933900005']['inputs'] != dict(boolean=['933900003', 2], on_false=['97020064', 0], on_true=['933900006', 0]):
+        raise RuntimeError('UNEXPECTED_GUIDE_SWITCH')
+
+    def add(i, tmp, **kw):
+        k = str(943142000 + i)
+        if k in z:
+            raise RuntimeError('GUIDE_KEY_COLLISION')
+        v = z[k] = copy.deepcopy(z[tmp])
+        v['inputs'].update(kw)
+        return [k, 2 if tmp == '933900003' else 0]
+    old = z['933900001']['inputs']['regex_pattern']
+    relaxed = old.replace('voice[- ]over|off[- ]screen|', '').replace('|画外音|旁白', '')
+    deny = '(?!.*(?:<Audio (?!1>)|<Subject (?!1>)|<Scene |original recording playback|passthrough|original sound|原声直通|对唱|合唱|画中画|分屏|montage|flashback|split[- ]screen|multiple speakers|<d>[^<>]*<d>))'
+    mixed = relaxed + '(?=.{1,24000}\\Z)' + deny + '(?=.*(?:off[- ]screen|voice[- ]over|画外音|旁白))(?=.*\\[Shot\\s+2\\])'
+    mixed = mixed.replace('(?=.*\\[Shot\\s+2\\])', '(?=.*\\[Shot\\s+1\\])(?=.*\\[Shot\\s+2\\])(?!.*<d>[^<>]*(?:off[- ]screen|voice[- ]over|画外音|旁白)[^<>]*</d>)')
+    match = add(1, '933900001', regex_pattern=mixed)
+    eligible = add(2, '933900003', **{'values.b': match})
+    prompt = add(3, '999210044', key='prompt')
+    local = '(?is)\\A(?=.{1,24000}\\Z)(?!.*(?:off[- ]?screen|voice[- ]?over|旁白|画外音|narrat|only hands|hands?[- ]only|no person|no face|out of frame|back to camera|face hidden|no talking|without speech|no speech|no dialogue|mouth closed|closed mouth|silently|without talking|only the product|back view|rear view|turned away|product detail shot|closed lips|do not speak|不张嘴|闭口|只拍商品|不露脸|无人|静默|只露手|不说话|背对|<Subject (?!1>)|<d>.*<d>))(?=.*(?:\\b(?:host|presenter|speaker|man|woman|person|he|she)\\b|主持人|主播|人物)[^<>\\r\\n]{0,150}(?:stands|is inside|looks|returns|faces|facing|camera|站在|看向|面对))(?=.*<Subject 1>[ \\t]*(?:\\(S1\\)[ \\t]*)?(?:speaks?|says?|说|口播)[^<>\\r\\n]{0,100}[:：][ \\t]*<d>[^<>\\r\\n]+</d>)'
+    direct = add(4, '933900001', string=prompt, regex_pattern=local)
+    no = ['97020064', 0]
+
+    def gate(i, cond, yes):
+        return add(i, '933900005', boolean=cond, on_true=yes, on_false=no)
+    guarded = gate(5, direct, ['933900004', 2])
+    mapped = gate(6, ['999210029', 2], guarded)
+    single = gate(7, eligible, mapped)
+    z['933900005']['inputs']['on_false'] = add(8, '933900005', boolean=['933900001', 0], on_true=no, on_false=single)
+    return z
+
 
 class PPCFixedLazyVideo8:
     _plan_digest = PIN
@@ -10,7 +44,10 @@ class PPCFixedLazyVideo8:
 
     @classmethod
     def INPUT_TYPES(cls):
-        return {'optional': {'protect_shot_scene': ('BOOLEAN', {'default': False})}, 'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
+        optional = {'protect_shot_scene': ('BOOLEAN', {'default': False}),
+                    'scope_spoken_guide': ('BOOLEAN', {'default': False}),
+                    'respect_caption_mode': ('BOOLEAN', {'default': False})}
+        return {'optional': optional, 'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
 
     @classmethod
     def IS_CHANGED(cls, **kwargs):
@@ -29,6 +66,17 @@ class PPCFixedLazyVideo8:
                 if src[k]['class_type'] != 'StringFormat' or not u['f_string'].startswith('{{"count":'):
                     raise RuntimeError('UNEXPECTED_SCENE_FORMAT')
                 u['f_string'] = '{{"scene_contract":"local_framing_v1",' + u['f_string'][2:]
+        if flags.get('scope_spoken_guide') is True and self._plan_digest == PIN:
+            _scope_spoken_guide(src)
+        if (flags.get('respect_caption_mode') is True and self._plan_digest == PIN
+                and type(opts.get(('999310113', 0))) is bool):
+            mode = 'audio_only_v1' if opts[('999310113', 0)] else 'authored_v1'
+            for key in ('982083099', '887900161'):
+                node = src[key]
+                fmt = node['inputs']['f_string']
+                if node['class_type'] != 'StringFormat' or not fmt.startswith(('{{"count":', '{{"scene_contract":')):
+                    raise RuntimeError('UNEXPECTED_CAPTION_FORMAT')
+                node['inputs']['f_string'] = '{{"caption_contract":"' + mode + '",' + fmt[2:]
         pending = [spec['root']]
         selected = {}
         while pending:

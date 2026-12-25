@@ -807,6 +807,54 @@ class RouteTest(unittest.TestCase):
         return dict(section=child["section"], selector=child["selector"],
                     dynprompt=dyn, unique_id="local.next")
 
+
+    def test_staged_route_uses_current_context_without_ordinary_override(self):
+        prompt, old_plan = self.partition_fixture()
+        spec = json.loads(old_plan)
+        del spec["ordinary"]
+        spec["routes"]["000001"]["extra"] = {"b": ["CurrentContext", {"timing": ["a", 0]}]}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        self.assertRegex(route._STAGED_JOIN_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._STAGED_JOIN_SHA256, route._JOIN_TRIAL_SHA256)
+        with self.assertRaises(ValueError):
+            self.stage(prompt, plan, None)
+        with patch.object(route, "_STAGED_JOIN_SHA256", digest(plan)):
+            node = route.PPCFixedVideoContinuation()
+            for flag in (False, True, None, 0, "false"):
+                args = self.stage(prompt, plan, flag)
+                self.assertEqual(args["section"], "routes")
+                value = str(flag) + " local timing"
+                result = node.resume(value, "current context", **args)
+                self.assertEqual(result["expand"]["c"].inputs,
+                                 {"x": value, "y": "current context", "z": ["t", 0]})
+                with self.assertRaises(ValueError):
+                    node.resume(value, "context", **dict(args, section="ordinary"))
+            other = self.obj.assemble(plan, prompt, "x", **{f"flag{i}": False for i in range(6)})
+            self.assertEqual(set(other["expand"]), {"a", "b", "c"})
+            self.assertEqual(other["expand"]["b"].kind, "B")
+            self.assertEqual(other["expand"]["c"].inputs["x"], ["local.a", 0])
+
+    def test_staged_route_selected_anchor_is_task_local(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        spec["partition"].update(timing="absent", selected_timing={"000001": "a"})
+        del spec["ordinary"]
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_STAGED_JOIN_SHA256", digest(plan)):
+            a = self.stage(prompt, plan, False)
+            b = self.stage(json.loads(json.dumps(prompt)), plan, None)
+            obj = route.PPCFixedVideoContinuation()
+            for i, args in enumerate((b, a, b)):
+                pair = (f"time-{i}", f"context-{i}")
+                result = obj.resume(*pair, **args)
+                self.assertEqual(result["expand"]["c"].inputs,
+                                 {"x": pair[0], "y": pair[1], "z": ["t", 0]})
+            a["dynprompt"].get_node("local.next")["inputs"]["context"] = ["local.a", 0]
+            with self.assertRaises(ValueError):
+                obj.resume("wrong", "context", **a)
+
     def test_interleaved_continuations(self):
         prompt, plan = self.partition_fixture()
         first = self.stage(prompt, plan, False)

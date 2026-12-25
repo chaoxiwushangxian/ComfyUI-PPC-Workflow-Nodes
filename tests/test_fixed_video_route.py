@@ -1601,3 +1601,34 @@ class RouteTest(unittest.TestCase):
             args = self.stage(prompt, plan, False)
             with self.assertRaisesRegex(ValueError, "Unexpected reference text"):
                 route.PPCFixedVideoContinuation().resume("time", "context", **args, reference_text="text")
+
+    def test_bound_source_only_on_selected_branches(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        for selected in (True, False):
+            spec["partition"]["selected_reference"] = {"000001" if selected else "000011": "t"}
+            spec["partition"].update(timing="absent", selected_timing={"000001": "a"})
+            plan = json.dumps(spec)
+            prompt["x"]["inputs"]["plan"] = plan
+            with patch.object(route, "_BOUND_SOURCE_SHA256", digest(plan)):
+                args = self.stage(prompt, plan, False)
+                op = route.PPCFixedVideoContinuation()
+                edge = args["dynprompt"].get_node("local.next")["inputs"]
+                self.assertEqual("reference_text" in edge, selected)
+                for val in ("one", "two", "one"):
+                    kwargs = dict(reference_text=val) if selected else {}
+                    result = op.resume("time", "context", **args, **kwargs)
+                    self.assertEqual(result["expand"]["c"].inputs, {
+                        "x": "time", "y": "context", "z": val if selected else ["t", 0]})
+                self.assertNotIn("reference_text", spec["partition"])
+                with self.assertRaises(ValueError):
+                    op.resume("time", "context", **args, reference_text=None if selected else "extra")
+                if selected:
+                    for invalid in (True, 0, ["t", 0]):
+                        with self.assertRaises(ValueError):
+                            op.resume("time", "context", **args, reference_text=invalid)
+                    for bad in (["a", 0], ["t", 1]):
+                        edge["reference_text"] = bad
+                        with self.assertRaises(ValueError):
+                            op.resume("time", "context", **args, reference_text="one")

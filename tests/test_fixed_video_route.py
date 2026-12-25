@@ -240,6 +240,41 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **self.flags)
 
+    def test_grouped_window_fields_are_scoped_to_the_selected_route(self):
+        key = "_GROUPED_INPUT_SHA256"
+        self.assertRegex(getattr(route, key), r"^[a-f0-9]{64}$")
+        self.assertNotEqual(getattr(route, key), route._BOUND_MULTISHOT_INPUT_SHA256)
+        spec = json.loads(self.plan)
+        for index in (1, 3):
+            spec["routes"][f"{index:06b}"] = {
+                "order": ["a", "b", "c"],
+                "extra": {"b": ["Fields", {"data": ["a", 0]}]},
+                "links": {"c": {"image": ["b", index]}},
+                "end": ["c", 0],
+            }
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaises(ValueError):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, key, digest(plan)):
+            for index in range(64):
+                flags = {f"flag{n}": bool(index & (32 >> n)) for n in range(6)}
+                out = self.obj.assemble(plan, self.outer, "x", **flags)
+                items = out["expand"]
+                self.assertEqual(out["result"], (["local.c", 0],))
+                hit = index in (1, 3)
+                self.assertEqual(items["b"].kind, "Fields" if hit else "Other")
+                self.assertEqual(items["b"].inputs, {"data": ["local.a", 0]} if hit else {})
+                self.assertEqual(items["c"].inputs["image"], ["local.b", index if hit else 0])
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+            for bad in (0, 1, None, "false"):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag5=bad))
+            self.outer["x"]["inputs"]["unexpected"] = True
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **self.flags)
+
     def test_untrusted_plan_refused(self):
         with self.assertRaises(ValueError):
             self.obj.assemble(self.plan, self.outer, "x", **self.flags)

@@ -259,8 +259,129 @@ def _restore_intervals(x, sr, plan, idx, text):
     return z, (start, len(z), pos, pos + size)
 
 
+def _header_projection(source, compiled):
+    def statements(text):
+        return [norm(s) for s in re.split(r"\n+|(?<=[.!?])\s+", text) if s.strip()]
+
+    def safe(statement):
+        # Known metadata describes other shots or timbre, not a request for speech.
+        if re.fullmatch(
+            r"(?:her|his|their) fixed speaking source is \(s\d+\), with voice identity "
+            r"referenced by <audio [1-9]>[.]|"
+            r"the recording supplies voice timbre only, never source dialogue[.]|"
+            r"the spoken voice in the dialogue shots is held as one consistent timbre "
+            r"and natural speaking pace, used for the spoken lines only[.]|"
+            r"all assigned spoken language is heard only, never rendered as new readable "
+            r"graphic text in the image[.]", statement
+        ):
+            return True
+        statement = statement.replace("the spoken shots are direct-address pieces", "")
+        return not re.search(
+            r"<(?:audio|video|d)\b|\(s\d+\)|[\u3400-\u9fff]|[\"“”]|"
+            r"\b(?:says?|said|voices?|speaks?|speaking|spoke|spoken|talk\w*|dialog\w*|"
+            r"repl(?:y|ies)|narrat\w*|line[s]?|read[s]? aloud|audio|sounds?|record\w*|"
+            r"hear\w*|listen\w*|shout\w*|call\w*|exclaim\w*|utter\w*|breath\w*|vocal\w*|"
+            r"hum\w*|noise\w*|laugh\w*|sing(?:s|ing)?|music|whisper\w*|chant\w*|asks?|"
+            r"greet\w*|announc\w*|except|unless|instead|override\w*)\b", statement
+        )
+
+    raw, kept = statements(source), statements(compiled)
+    if not all(safe(statement) for statement in raw + kept):
+        return False
+    if bool(raw) != bool(kept):
+        return False
+    remaining = iter(raw)
+    return all(statement in remaining for statement in kept)
+
+
+def _mapped_scope(source, plan, live, idx):
+    """Reconcile only declared picture numbers in a final, otherwise identical shot."""
+    m = plan["segments"][idx]
+    if idx < 0 or idx != len(plan["segments"]) - 1 or idx != m["shot"]:
+        return False
+    slots = m["original_slots"]
+    if (type(slots) is not list or not 1 <= len(slots) <= 9
+            or any(type(k) is not int or not 1 <= k <= 9 for k in slots)
+            or len(set(slots)) != len(slots)):
+        return False
+    order = slots + [0] * (9 - len(slots))
+    for row in (m, live):
+        if (row["original_slots"] != slots or type(row["original_slots"]) is not list
+                or any(type(k) is not int for k in row["original_slots"])
+                or row["slot_indices"] != order
+                or any(type(k) is not int for k in row["slot_indices"])
+                or type(row["bindings"]) is not list or len(row["bindings"]) != len(slots)
+                or row["bindings"] != m["bindings"]):
+            return False
+        for j, slot in enumerate(order, 1):
+            actual = row[f"slot_{j}"]
+            if type(actual) is not int or actual != slot:
+                return False
+        for j, binding in enumerate(row["bindings"], 1):
+            if (type(binding["local_picture"]) is not int or binding["local_picture"] != j
+                    or type(binding["original_slot"]) is not int
+                    or binding["original_slot"] != slots[j - 1]
+                    or binding["role"] != "declared_reference"
+                    or binding["roles"] != ["declared_reference"]):
+                return False
+    # Preserve the original header, previous shots and soundscape byte for byte.
+    parts = re.split(r"(?im)(^\[shot \d+\]\s*$)", source)
+    if len(parts) != 2 * (idx + 1) + 1:
+        return False
+    body, tail = parts[-1].split("overall_soundscape:")
+    label = r"<Picture ([1-9])>"
+    if (not re.search(label, body)
+            or re.search(r"<(?:picture|audio|video|d)\b", re.sub(label, "", body), re.I)
+            or re.search(r"\b(?:preserve|soundtrack|voiceover|except|instead|but|unless|"
+                         r"keep (?:the |all )?(?:original|initial|ambient|natural) |"
+                         r"unmodified|unchanged audio|unmuted|do not remove)\b", body, re.I)):
+        return False
+    mapped = re.sub(label, lambda q: f"<Picture {slots.index(int(q[1])) + 1}>", body)
+    if mapped == body or re.sub(label, lambda q: f"<Picture {slots[int(q[1]) - 1]}>", mapped) != body:
+        return False
+    shot = re.split(r"(?im)^\[shot \d+\]\s*$", m["prompt"])
+    if len(shot) != 2 or not norm(mapped):
+        return False
+    description, sound = shot[1].split("overall_soundscape:")
+    timing = (
+        "Perform each described action with its adjacent exact spoken line, preserving authored "
+        "silent holds and emotional pauses. The complete natural dialogue determines timing; "
+        "numeric speaking deadlines are advisory."
+    )
+    ambient = (
+        "This authored visual interval has no dialogue. "
+        "Preserve requested ambience without inventing speech."
+    )
+    if norm(description) not in (norm(mapped), norm(mapped + " " + timing)):
+        return False
+    if norm(sound) not in (norm(tail), norm(ambient + " " + tail)):
+        return False
+
+    # Compare complete declarations after restoring the original picture numbers.
+    # Never delete words within an instruction or join neighbouring declarations.
+    identity = (
+        "Do not insert reference stills or detail cards as shots. The first frame already "
+        "shows the current described location and physical state. Preserve the same person, "
+        "facial proportions, age, hair, clothing and accessories. Compare all references "
+        "assigned to each identity together. Scene references supply scenery only. "
+        "Maintain continuous motion within each authored take."
+    )
+    repeated = "One continuous shot, already established from the first frame. " + mapped
+    header = shot[0]
+    for known in (repeated, identity):
+        literal = r"\s+".join(map(re.escape, known.split()))
+        header = re.sub(r"(?m)(?<!\S)" + literal + r"(?!\S)", "\n", header, count=1)
+    if re.search(r"<picture\b", re.sub(label, "", header), re.I):
+        return False
+    header = re.sub(label, lambda q: f"<Picture {slots[int(q[1]) - 1]}>", header)
+    if not _header_projection(parts[0], header):
+        return False
+    return scope("".join(parts[:-1]) + mapped + "overall_soundscape:" + tail, plan, idx)
+
+
 def qualified(
-    audio, source, plan, live, enabled=False, previously_selected=True, mixed=True, **_
+    audio, source, plan, live, enabled=False, previously_selected=True, mixed=True,
+    verify_local_picture_slots=False, **_
 ):
     if enabled is not True or previously_selected is not False or mixed is not False:
         return
@@ -268,7 +389,11 @@ def qualified(
         p = json.loads(plan)
         q = json.loads(live)
         i = q["segment_index"]
-        if type(i) != int or i != len(p["segments"]) - 1 or not scope(source, p, i):
+        if type(i) != int or i != len(p["segments"]) - 1:
+            return
+        if not scope(source, p, i) and not (
+            verify_local_picture_slots is True and _mapped_scope(source, p, q, i)
+        ):
             return
         if (
             q.get("carry_image") is not False
@@ -329,7 +454,8 @@ class PPCSilentExpressionTail:
                 "previously_selected": ("BOOLEAN", {"forceInput": True}),
                 "mixed": ("BOOLEAN", {"forceInput": True}),
                 "intervals": ("STRING", {"lazy": True, "forceInput": True}),
-            }
+            },
+            "optional": {"verify_local_picture_slots": ("BOOLEAN", {"default": False})},
         }
 
     RETURN_TYPES = ("AUDIO", "BOOLEAN")

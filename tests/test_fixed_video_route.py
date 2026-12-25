@@ -1632,3 +1632,34 @@ class RouteTest(unittest.TestCase):
                         edge["reference_text"] = bad
                         with self.assertRaises(ValueError):
                             op.resume("time", "context", **args, reference_text="one")
+
+    def test_pruned_route_preserves_condition_and_live_edge(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        spec["partition"]["selected_reference"] = {"000001": "t"}
+        spec["routes"]["000001"]["extra"] = {
+            "c": ["Switch", {"flag": ["b", 0], "yes": ["unused", 0], "no": ["t", 0]}]
+        }
+        spec["routes"]["000001"]["links"]["c"] = {"yes": ["t", 0]}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        self.assertRegex(route._ROUTE_PRUNED_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._ROUTE_PRUNED_SHA256, route._BOUND_SOURCE_SHA256)
+        with self.assertRaises(ValueError):
+            self.stage(prompt, plan, False)
+        with patch.object(route, "_ROUTE_PRUNED_SHA256", digest(plan)):
+            for mode in (True, False, None):
+                args = self.stage(prompt, plan, mode)
+                op = route.PPCFixedVideoContinuation()
+                self.assertEqual(args["section"], "routes")
+                for timing, current in (("one", "first"), ("two", "next"), ("one", "first")):
+                    out = op.resume(timing, current, **args, reference_text=timing)
+                    self.assertEqual(set(out["expand"]), {"c"})
+                    self.assertEqual(out["expand"]["c"].inputs, {
+                        "flag": current, "yes": timing, "no": timing})
+                with self.assertRaises(ValueError):
+                    op.resume("time", "context", **args, reference_text=None)
+                args["dynprompt"].get_node("local.next")["inputs"]["reference_text"] = ["b", 0]
+                with self.assertRaises(ValueError):
+                    op.resume("time", "context", **args, reference_text="one")

@@ -421,9 +421,18 @@ class PPCDurationPlan(_RunnerNode):
     def INPUT_TYPES(cls):
         spec = super().INPUT_TYPES()
         spec["optional"] = {"exact_visual_holds": ("BOOLEAN", {"default": False})}
+        spec["optional"]["reserve_return_gesture"] = ("BOOLEAN", {"default": False})
         return spec
 
-    def run(self, input_text, input_json, exact_visual_holds=False):
+    def run(self, input_text, input_json, exact_visual_holds=False, reserve_return_gesture=False):
+        if reserve_return_gesture is True and exact_visual_holds is False:
+            from .final_gesture import reserve_final_gesture
+
+            def protected(a, b):
+                plan = build_duration_plan(a, b)
+                return reserve_final_gesture(json.loads(a), json.loads(b), plan, True)
+
+            return _run_pair(protected)(input_text, input_json)
         if exact_visual_holds is not True:
             return run_duration_plan(input_text, input_json)
         return _run_pair(lambda a, b: build_duration_plan(a, b, True))(input_text, input_json)

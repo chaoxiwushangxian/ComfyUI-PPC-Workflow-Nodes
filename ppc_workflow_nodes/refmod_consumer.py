@@ -977,7 +977,9 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on, visual_role
         v["generation_prompt"] = _shot_contract(v["generation_prompt"], globals().get("authored_prompt"), globals().get("vip_shot_contract"), scene_slot)
     if person_on and not visual_role and not values.get("vip_authored_wardrobe_only") and not any(v["video_"+str(i)] for i in range(1,4)):
         original = v["generation_prompt"]
-        revised = _product_scene(original,globals().get("authored_prompt"),globals().get("vip_shot_contract"),scene_slot)
+        native_voice = all(v.get("audio_"+str(i)) in (None, "") for i in range(1, 4))
+        revised = _product_scene(original, globals().get("authored_prompt"),
+                                 globals().get("vip_shot_contract"), scene_slot, native_voice=native_voice)
         if revised != original:
             v.update(generation_prompt=revised,use_character=False,character_file="",character_transport="base64",character_base64="",character_sha256="",character_bytes=0)
             v = _without_voice(v, globals().get("authored_prompt"), globals().get("vip_shot_contract"))

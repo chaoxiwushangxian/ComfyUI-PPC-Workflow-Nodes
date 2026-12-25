@@ -82,6 +82,37 @@ def _hands_header(text):
     return header[:start] + prefix + marker + detail
 
 
+def _shot_setting(body, header, seg):
+    """Locate a positive setting in visual directions only. Never import a line of speech."""
+    visible = re.sub(r'(?is)<d>.*?</d>', '', body)
+    if any(seg.get(k) for k in ('last_frame_enabled', 'transition', 'boundary_image_inherit',
+                                'reference_video', 'source_video', 'authored_insert_windows')):
+        return None
+    if re.search(r'(?i)(?:(?:same|retain|original|reference) (?:background|backdrop)|use (?:the )?(?:source|reference) (?:photo|image)|on[- ]screen (?:photo|portrait)|<Video\b|<Motion\b)|keep the background|original backdrop|'
+                 r'first.frame|last.frame|dissolve|cutaway|split.screen|one continuous take|'
+                 r'保留背景|沿用背景|原图背景|参考图背景|首帧|尾帧|叠化|分屏|一镜到底|切换到|转场|闪切|切到|切回|切入',
+                 visible + '\n' + re.sub(r'(?is)<d>.*?</d>', '', header)):
+        return None
+    # Match a camera location, never a destination, quoted label or ambient sound.
+    loc = (r'(?i)\b(?:in|inside|at|against|on)\s+(?:(?:a|an|the|same|warm|bright|small|'
+           r'cozy|sunlit|modern|home|factory|quiet|white|wooden|indoor|outdoor)\s+){0,6}'
+           r'(?:kitchen|workshop|factory floor|bedroom|living room|office|shop|store|showroom|'
+           r'bedside(?:/vanity)?|vanity|balcony|street|garden|studio|warehouse|countertop)\b'
+           r'|(?:镜头位于|场景(?:为|在|是)|背景(?:为|是)|位于|身处|站在|坐在|在)(?:同一间|同一|温暖的|明亮的|家中|工厂|室内的)?'
+           r'(?:厨房|客厅|卧室|车间|厂房|门店|展厅|仓库|办公室|床边|梳妆台前|街道|阳台|庭院)')
+    visible = re.sub(r'(?i)<Subject 1>', '', visible)
+    found = []
+    for part in re.split(r'[.。!?！？;\n；]',visible):
+        if re.search(r'(?i)[“”"‘’「」]|<[^>]+>|not\b|without\b|\bno\b|never\b|instead|'
+                     r'\b(?:label|sign|poster|photo|screen|music|sound|tone|speaks|says|voice|'
+                     r'walks? into|moves? to|then|later|next)\b|不|别|避免|牌子|包装|字样|屏幕|声音|接着|之后',part):
+            continue
+        found.extend(m.group() for m in re.finditer(loc,part))
+    if len(set(found)) > 1:
+        return None
+    return found[0] if found else ''
+
+
 def _shot_contract(rendered, script, seg, scene_slot):
     if not isinstance(script, str) or type(seg) != dict or any((seg.get(k) for k in ('visual_only', 'raw_passthrough', 'continuation', 'authored_shot_windows', 'first_frame_enabled', 'internal_split_origin'))):
         return rendered
@@ -108,9 +139,31 @@ def _shot_contract(rendered, script, seg, scene_slot):
     brief = re.search('(?im)^summary:\\s*([^\\r\\n<>]{10,340}?[。.!！])(?:\\s|$)', sections[0])
     location = brief.group(1) if brief and re.search('(?i)setting|interior|outdoor|indoor|room|workshop|kitchen|scene|卧室|场景|室内|室外|车间', brief.group(1)) else ''
     env = 'No environment reference is supplied: keep the environment consistent with the character reference; do not invent a different room or add furniture, walls or windows that are not shown.'
-    if scene_slot is None and (not location or env not in rendered):
+    local = _shot_setting(body, sections[0], seg) if scene_slot is None else ''
+    if scene_slot is None and (not (location or local) or env not in rendered):
         return rendered
     new = rendered.replace(env, 'The local shot location takes precedence. Use this setting where the shot leaves it unspecified: ' + location if location else env)
+    if scene_slot is None and (local or location):
+        setting = local or location
+        if local:
+            new = rendered.replace(env, 'From the first frame, the camera is already at the specified location: ' + local + '.')
+        if (local is not None and new.count('\nsummary:') == 1 and not seg.get('last_frame_enabled')
+                and not seg.get('transition') and not seg.get('boundary_image_inherit')
+                and not re.search(r'(?i)reference background|original backdrop|dissolve|keep the background|沿用背景|原图背景|转场|首帧|尾帧|一镜到底', body + sections[0])
+                and not re.search(r'(?i)subject|presenter|speaks?|voice|camera moves|changes? to|then|人像|人物|说话|转场|["“”{}<>]', setting)):
+            early = ('Start directly in the described shot. Setting: ' + setting.rstrip('.。') +
+                     '. Use the character asset for ' + ('the hands and sleeves' if role == 'hands' else 'identity and clothing') +
+                     ' only, never as the opening composition or backdrop.')
+            new = new.replace('\nsummary:', '\nsummary:\n' + early, 1)
+    # The asset specifies appearance. Explicit local blocking overrides the default grip.
+    direction = re.sub(r'(?is)<d>.*?</d>', '', body).split('overall_soundscape:')[0]
+    placement = r'(?i)\b(?:rests? (?:one |a |the |her |his )?hand (?:beside|next to)|(?:stays?|remains?|lies?|lying|sits?|rests?) (?:flat|stationary|on|still)|flat on|puts? down|sets? down|picks? up|both hands|two hands|hands? (?:beside|next to)|on the (?:table|counter|shelf|desk))\b|平放|放下|放在桌|静置|保持不动|拿起|双手托|双手握|手放在.{0,14}旁'
+    if not seg.get('last_frame_enabled') and re.search(placement, direction):
+        old = '{{product_ref}} is the product held and shown by <Subject 1>. Its shape, color, buttons, materials and printed details come only from {{product_ref}} and stay unchanged; it is the only handheld object, held naturally in one hand.'
+        neutral = '{{product_ref}} is the specified product. Its shape, color, buttons, materials and printed details come only from {{product_ref}} and stay unchanged. Follow the shot directions for its starting position, handling and movement from the first frame.'
+        prefix, sep, rest = new.partition('\nsummary:')
+        if sep and prefix.splitlines()[2:3] == [old] and prefix.splitlines().count(old) == 1:
+            new = prefix.replace(old, neutral, 1) + sep + rest
     if not re.search('(?im)^MULTI-WINDOW SYSTEM CONSTRAINTS ', rendered):
         return rendered
     lines = new.splitlines(keepends=True)
@@ -156,7 +209,25 @@ def _silent_insert(block, rendered, script, scene_slot):
     return normal(local).removeprefix('silent ').startswith(normal(block))
 
 
-def _product_scene(rendered, script, seg, scene_slot):
+def _native_narrator(script, header, seg, rendered, units):
+    if (units[0].get('voice') is not None or seg.get('last_frame_enabled')
+            or re.search(r'(?i)<(?:Audio|Sound)\b|original audio|audio passthrough|原声直通|参考音频', script + '\n' + rendered)):
+        return ''
+    # Preserve the speaker's own timbre sentence without importing portrait cues.
+    head = header.partition('summary:')[0]
+    defs = re.findall(r'(?im)^<Subject 1>[ \t]*(?:\(S1\))?[ \t]*[:,：][ \t]*([^\r\n<>]{1,500})$', head)
+    if len(defs) != 1 or defs[0] not in rendered:
+        return ''
+    tones = [part.strip() for part in re.split(r'[.。！？!?\n]', defs[0])
+             if re.search(r'(?i)\b(?:voice|timbre|pitch)\b|声线|音色|嗓音', part)]
+    if len(tones) != 1 or len(tones[0]) > 120 or re.search(
+            r'(?i)\b(?:wears?|suit|hair|face|mouth|eyes?|camera|shirt|visible|holding|jacket|dress|looks?|standing|clothing|scene)\b|穿|发型|眼|镜头|衣|脸|出镜|画面|[{}]', tones[0]):
+        return ''
+    return ('<Subject 1> (S1) is heard only as the off-camera narrator. '
+                + tones[0] + '. Keep the same voice. Speak the assigned words once, exactly as written.\n')
+
+
+def _product_scene(rendered, script, seg, scene_slot, *, native_voice=False):
     if not isinstance(script, str) or not isinstance(seg, dict) or any((seg.get(q) for q in ('continuation', 'guide_enabled', 'raw_passthrough', 'authored_shot_windows', 'first_frame_enabled', 'internal_split_origin'))):
         return rendered
     if any((re.search(p, script, re.I) for p in ['<(?:Video|Motion|Picture)\\b', '<Subject\\s+(?!1>)', 'flashback|montage|locked first frame|freeze[- ]frame|one continuous shot|same background as|一镜到底|闪回|展示证书|定格|首帧锁定'])):
@@ -192,9 +263,15 @@ def _product_scene(rendered, script, seg, scene_slot):
     subject = 'subject_definitions:\n{{product_ref}} is the only product. Preserve the exact shape, colour, packaging and label throughout.\n'
     if not silent:
         tags_audio = re.findall('<Audio \\d+>', rendered)
-        if set(tags_audio) != {'<Audio 1>'}:
+        if set(tags_audio) == {'<Audio 1>'}:
+            subject += '<Subject 1> (S1) is heard only as the off-camera narrator. Voice identity from <Audio 1> only. Speak the assigned words once, exactly as written.\n'
+        elif native_voice is True and not tags_audio:
+            narration = _native_narrator(script, sections[0], seg, rendered, units)
+            if not narration:
+                return rendered
+            subject += narration
+        else:
             return rendered
-        subject += '<Subject 1> (S1) is heard only as the off-camera narrator. Voice identity from <Audio 1> only. Speak the assigned words once, exactly as written.\n'
     if scene_slot is not None:
         subject += '<Picture %d> supplies only the setting and lighting. Exclude people in the reference.\n' % scene_slot
     if set(re.findall('<Picture \\d+>', subject)) != set(re.findall('<Picture \\d+>', rendered)):
@@ -247,8 +324,24 @@ def _isolated_photo(values, script, seg, scene_slot):
         return values
     tag = '<Picture ' + slot + '>'
     rendered = values['generation_prompt']
-    if defs[0].strip() not in rendered or set(re.findall('<Picture (\\d+)>', rendered)) != {slot}:
+    if defs[0].strip() not in rendered:
         return values
+    mentioned = set(re.findall(r'<Picture (\d+)>', rendered))
+    if mentioned != {slot}:
+        # A native narration plan can carry other shots' declarations in its header.
+        # Accept only an explicitly self-contained product environment and exact local binding.
+        if (seg.get('visual_only') is not False or scene_slot is not None
+                or any(values.get('audio_' + str(i)) for i in range(1, 4))
+                or re.search(r'(?i)<Audio|<Scene|<Video|<Motion', script + rendered)
+                or not re.search(r'(?i)\bonly\b[^.\n<>]{0,140}' + re.escape(tag)
+                                 + r'[^.\n<>]{0,100}\b(?:display environment|background|setting)\b'
+                                 + r'|仅用' + re.escape(tag) + r'(?:作为|的)(?:展示环境|背景|场景)', vision)):
+            return values
+        local = rendered.partition('[Shot 1]')[2]
+        if (not local or local.count('[Shot ') or set(re.findall(r'<Picture (\d+)>',local)) != {slot}
+                or set(map(str, slots)) != mentioned or len(slots) != len(mentioned)
+                or any(len(re.findall(r'(?im)^[ \t]*<Picture ' + n + r'>:', head)) != 1 for n in mentioned)):
+            return values
     if body.splitlines()[0].strip() not in rendered:
         return values
     audio_tags = set(re.findall('<Audio \\d+>', rendered))
@@ -275,9 +368,17 @@ def _isolated_photo(values, script, seg, scene_slot):
             return values
         if not isinstance(units, list) or len(units) != 1 or (not isinstance(units[0], dict)) or (units[0].get('subject') != '1'):
             return values
-        if audio_tags != {'<Audio 1>'} or 'audio_1' not in b:
+        if audio_tags == {'<Audio 1>'} and 'audio_1' in b:
+            identity = '<Subject 1> (S1) is an off-camera narrator. Use <Audio 1> for vocal identity only. Speak the exact line once, without adding any words.\n'
+        elif (not audio_tags and not any(k.startswith('audio_') for k in b)
+              and not any(values.get('audio_' + str(i)) for i in range(1, 4))
+              and not any(seg.get(k) for k in ('boundary_image_inherit', 'transition',
+                                               'reference_video', 'source_video', 'authored_insert_windows'))):
+            identity = _native_narrator(script, blocks[0], seg, rendered, units)
+            if not identity:
+                return values
+        else:
             return values
-        identity = '<Subject 1> (S1) is an off-camera narrator. Use <Audio 1> for vocal identity only. Speak the exact line once, without adding any words.\n'
     if re.search('(?s)<d>.*?<Picture ', body):
         return values
     sound = rendered.partition('\noverall_soundscape:')[2]

@@ -210,6 +210,36 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(self.plan, changed, "x", **self.flags)
 
+    def test_multi_input_partition_preserves_legacy_fallback(self):
+        key = "_BOUND_MULTISHOT_INPUT_SHA256"
+        self.assertRegex(getattr(route, key), r"^[a-f0-9]{64}$")
+        self.assertNotEqual(getattr(route, key), route._BOUND_SINGLE_STILL_SHA256)
+        spec = json.loads(self.plan)
+        spec["routes"]["000011"] = {
+            "order": ["a", "b", "c"], "links": {"c": {"image": ["a", 0]}},
+            "end": ["c", 0],
+        }
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaises(ValueError):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, key, digest(plan)):
+            for index in range(64):
+                flags = {f"flag{n}": bool(index & (32 >> n)) for n in range(6)}
+                result = self.obj.assemble(plan, self.outer, "x", **flags)
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertEqual(list(result["expand"]), ["a", "c"] if index == 1 else ["a", "b", "c"])
+                self.assertEqual(result["expand"]["c"].inputs["image"],
+                                 {1: ["local.a", 1], 3: ["local.a", 0]}.get(index, ["local.b", 0]))
+            for bad in [0, 1, None, "false", "true"]:
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag5=bad))
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+            self.outer["x"]["inputs"]["unknown"] = True
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **self.flags)
+
     def test_untrusted_plan_refused(self):
         with self.assertRaises(ValueError):
             self.obj.assemble(self.plan, self.outer, "x", **self.flags)

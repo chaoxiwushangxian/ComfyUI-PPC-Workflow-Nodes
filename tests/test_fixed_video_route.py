@@ -1774,3 +1774,69 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, edited, False)
+
+    def test_multi_sequence_checks_real_shots_and_contiguous_frame_ranges(self):
+        check = route._multiple_shots
+        a = dict(shot=0, segment_index=0, output_start=0, keep_count=3, model_frames=4)
+        b = dict(shot=1, segment_index=1, output_start=3, keep_count=4, model_frames=4)
+        def plan(first=a, last=b, **kw):
+            data = dict(schema="rh-native-plan-v1", mode="with_voice", count=2,
+                        output_frames=7, segments=[first, last])
+            return json.dumps(dict(data, **kw))
+
+        self.assertTrue(check(plan()))
+        self.assertTrue(check(plan(mode="without_voice")))
+        self.assertFalse(check(plan(count=1, segments=[a], output_frames=3)))
+        for change in ({"shot": 0}, {"shot": 2}, {"shot": True}, {"output_start": 4},
+                       {"output_start": 2}, {"keep_count": 0}, {"segment_index": True},
+                       {"segment_index": 0}, {"model_frames": 3}):
+            self.assertFalse(check(plan(last=dict(b, **change))))
+        for bad in (None, "", "[]", plan(count=True), plan(output_frames=7.0),
+                    plan(count=3), plan(output_frames=8), plan(mode="other"), plan(schema=None),
+                    plan().replace('"count": 2', '"count": 1, "count": 2')):
+            self.assertFalse(check(bad))
+        self.assertTrue(check(plan(last=dict(b, keep_count=2877, model_frames=2877), output_frames=2880)))
+        self.assertFalse(check(plan(last=dict(b, keep_count=2878, model_frames=2878), output_frames=2881)))
+
+    def test_multi_sequence_routes_only_after_reading_the_current_schedule(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        key = "000001"
+        spec["partition"]["selected_reference"] = {key: "t"}
+        for table in ("spoken", "multiple", "spoken_multiple"):
+            spec[table] = json.loads(json.dumps(spec["routes"]))
+            spec[table][key]["links"]["c"] = {"tag": table}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        self.assertRegex(route._MULTI_SEQUENCE_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._MULTI_SEQUENCE_SHA256, route._SPOKEN_CLOCK_SHA256)
+        with self.assertRaises(ValueError):
+            self.stage(prompt, plan, False)
+        part = dict(shot=0, segment_index=0, output_start=0, keep_count=3, model_frames=4,
+                    text="hello", visual_only=False, native_audio=True, source_blocks=[0],
+                    speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        last = dict(part, shot=1, segment_index=1, output_start=3)
+        def clock(*parts):
+            return json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice",
+                                   count=len(parts), output_frames=len(parts)*3, segments=parts))
+
+        cases = [(clock(part, last), "spoken_multiple"), (clock(part), None),
+                 (clock(part, dict(last, shot=0)), "spoken"), ("bad", None),
+                 (clock(part, dict(last, visual_only=True)), "multiple")]
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_MULTI_SEQUENCE_SHA256", digest(plan)):
+            for mode in (False, True, None):
+                args = self.stage(prompt, plan, mode)
+                for i, (timing, tag) in enumerate(cases):
+                    result = op.resume(timing, "context", **args, reference_text=str(i))
+                    values = result["expand"]["c"].inputs
+                    self.assertEqual(values.get("tag"), tag)
+                    self.assertEqual(values["z"], str(i))
+                for name in ("multiple", "spoken_multiple", "spoken", "ordinary"):
+                    with self.assertRaises(ValueError):
+                        op.resume(timing, "context", **dict(args, section=name), reference_text="ref")
+            spec["multiple"][key]["links"]["c"]["tag"] = "edited"
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

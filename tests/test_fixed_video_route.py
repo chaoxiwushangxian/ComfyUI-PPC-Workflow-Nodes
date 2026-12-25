@@ -275,6 +275,44 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **self.flags)
 
+    def test_speech_guard_route_keeps_checks_across_alternating_selections(self):
+        pin = "_SPEECH_GUARD_SHA256"
+        self.assertRegex(getattr(route, pin), r"^[a-f0-9]{64}$")
+        self.assertNotEqual(getattr(route, pin), route._GROUPED_INPUT_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["check"] = ["Check", {"signal": ["a", 1]}]
+        spec["base"]["c"][1]["image"] = ["check", 0]
+        spec["routes"]["000001"] = {
+            "order": ["a", "b", "check", "c"],
+            "extra": {"b": ["Fields", {"data": ["a", 0]}]},
+            "links": {"check": {"signal": ["b", 2]}},
+            "end": ["c", 0],
+        }
+        spec["routes"]["000010"] = {
+            "order": ["a", "c"], "links": {"c": {"image": ["a", 0]}}, "end": ["c", 0],
+        }
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaises(ValueError):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, pin, digest(plan)):
+            for index in [1, 2, 1, 0, 1, *range(64)]:
+                flags = {f"flag{n}": bool(index & (32 >> n)) for n in range(6)}
+                out = self.obj.assemble(plan, self.outer, "x", **flags)
+                nodes = out["expand"]
+                self.assertEqual(out["result"], (["local.c", 0],))
+                if index == 2:
+                    self.assertEqual(set(nodes), {"a", "c"})
+                    self.assertEqual(nodes["c"].inputs["image"], ["local.a", 0])
+                    continue
+                self.assertEqual(nodes["c"].inputs["image"], ["local.check", 0])
+                self.assertEqual(nodes["check"].inputs["signal"], ["local.b", 2] if index == 1 else ["local.a", 1])
+                self.assertEqual(nodes["b"].kind, "Fields" if index == 1 else "Other")
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=0))
+
     def test_untrusted_plan_refused(self):
         with self.assertRaises(ValueError):
             self.obj.assemble(self.plan, self.outer, "x", **self.flags)

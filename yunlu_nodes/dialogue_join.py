@@ -4,6 +4,7 @@ The probe is opt-in. It returns unchanged audio for unsupported formats, missing
 provenance or a protected route. Only the verifier exposes an accepted repair.
 """
 
+import hashlib
 import json
 import re
 import unicodedata
@@ -350,6 +351,209 @@ def read_json(s):
     return json.loads(s)
 
 
+
+
+
+# Only fixed compiler clauses, never per-job scripts. Numeric asset slots are
+# normalized for these comparisons only. Authored lines must remain in order.
+_FIXED_CLAUSES = {
+    "cfe18a51a3b683334742518d227b5ce7adb6fe74ccf2208e0ba811705ee4ac5d",  # preserve authored timing
+    "87f6e99999f30fec9314d4a882acc59bf41ea3ce90c70746a509c620db75cd55",  # caption exclusion
+    "a5495789d0fddb3941da84aa7f6008057fc424138e66df36207eca341d004f12",  # visible lettering
+    "976d60d1324f78ff174e3c66f67662ed2aeeaa36a61e49d97c3ce5e30ff44632",  # rendering style
+    "81711b9d99406b9e12785923704a98ba9ce45259c421e05b756ad687410cdaea",  # audio-only transcription
+    "3afb222a009023ef3dc5fd7b68a5fea9adde93b83e4f874785fea0e248364e42",  # voice schedule
+    "264ea27979a548d0f8f9935c12d61caab3cf637085db85b2c2a6344cd9b59279",  # identity assignment
+    "09b2182530884d8a364aea6984ff940358a3f6e302c355656f40d8c0d972a384",  # setting assignment
+    "eac20db1132dbb1167f7bda6c203fe3fb521ee627bc2bff5264c9a54df417076",  # original voice schedule
+    "f6388e9c5ea7084f6ab767eeb79da5c3c5c0dfd38089a9c4260ae369b4f744b8",  # motion continuity
+    "9be2ca1edf45f44d1015c2c009ed4f8d747dd5435a4c158e30673b78b9a13f3b",  # visual text policy
+}
+
+
+def _fixed_clause(line):
+    normalized = re.sub(r"<(Picture|Subject) \d+>", r"<\1 #>", line.strip())
+    return hashlib.sha256(normalized.encode()).hexdigest() in _FIXED_CLAUSES
+
+
+def _same_script(plan, delivered, dialogue):
+    def content(text):
+        prepared = []
+        for raw in text.splitlines():
+            line = raw.strip()
+            if not line or _fixed_clause(line):
+                continue
+            if dialogue[-5].isalnum():
+                line = line.replace(dialogue[:-4] + ".</d>", dialogue)
+            prepared.append(line)
+        # The plan can repeat an identical speaker attribution in its summary.
+        spoken = [v for v in prepared if v.endswith(dialogue)]
+        if len(spoken) != 1:
+            return None
+        label = spoken[0][:-len(dialogue)].strip()
+        if (re.fullmatch(r"<Subject \d+> \(S\d+\) speaks [^:<>]+:", label)
+                and prepared.count(label) == 1
+                and prepared.index(label) < prepared.index(spoken[0])):
+            prepared.remove(label)
+        return prepared
+
+    expected = content(plan)
+    return bool(expected) and content(delivered) == expected
+
+
+def _only_scripted_line(left, right, live, delivered):
+    """Fail closed on a second spoken instruction outside the exact dialogue tag."""
+    if not isinstance(delivered, str) or not delivered.strip():
+        return False
+    if live.get("prompt") != right.get("prompt"):
+        return False
+    for row in (left, right):
+        act, = row["action_provenance"]
+        sources = [act["original_action"], row["source_metadata"]["header"],
+                   row["source_metadata"]["tail"]]
+        if "reference_mapped_action" in act:
+            sources.append(act["reference_mapped_action"])
+        prompts = [row["prompt"]]
+        if row is right:
+            if not _same_script(row["prompt"], delivered, act["raw_dialogue"]):
+                return False
+            prompts.append(delivered)
+        line = act["raw_dialogue"]
+        for prompt in prompts:
+            if not isinstance(prompt, str):
+                return False
+            # Reject an extra preamble or trailing instruction even if its
+            # words are unknown to the sound guard.
+            clean = prompt.strip()
+            if clean.startswith("subject_definitions:"):
+                header = row["source_metadata"]["header"].strip().splitlines()
+                if (len(header) < 2 or clean.splitlines()[:2] != header[:2]
+                        or not re.search(r"(?i)non_diegetic_music:\s*(?:none|N/A)\.?\s*\Z", clean)):
+                    return False
+            elif not (re.match(r"\[Shot 1\]\s+<Subject \d+>", clean)
+                      and clean.endswith("</d>")):
+                return False
+            if prompt.count("<d>") != 1 or prompt.count("</d>") != 1:
+                return False
+            if line not in prompt:
+                # The compiler may add a terminal period to an unpunctuated line.
+                if not row["text"][-1].isalnum():
+                    return False
+                line_with_stop = line[:-4] + ".</d>"
+                if line_with_stop not in prompt:
+                    return False
+                line_here = line_with_stop
+            else:
+                line_here = line
+            sources.append(prompt.replace(line_here, "", 1))
+        for source in sources:
+            if not isinstance(source, str):
+                return False
+            raw = "\n".join(x for x in source.splitlines() if not _fixed_clause(x))
+            body = unicodedata.normalize("NFKC", raw).replace("—", "-")
+            body = re.sub(r"(?i)\bas (?:she|he) speaks(?=[.,])", "", body)
+            body = re.sub(r"<Picture \d+> is retained for ", "", body)
+            # Any unclassified preservation request is a veto. Do not
+            # infer that the user wants an opening sound removed.
+            if re.search(
+                r"(?i)\b(?:keep|preserv\w*|retain\w*|maintain\w*|protect\w*|"
+                r"leav\w*|hold on to|spare|save|do not|don.t|must|should|"
+                r"ensure|remov\w*|discard\w*|delet\w*|omit\w*|intact|"
+                r"untouched|preservation|without changing|unmodified|do not cut|"
+                r"initial sound|opening (?:word|voice|audio)|original audio)\b",
+                body,
+            ):
+                return False
+            if RISK.search(body):
+                return False
+            # A camera effect has no audible component.
+            body = re.sub(r"(?i)\b(?:lens|handheld|camera) breathing\b", "", body)
+            if re.search(
+                r"(?i)\b(?:breath\w*|pause\w*|hesitat\w*|sigh\w*|laugh\w*|"
+                r"stutter\w*|hum(?:s|ming|med)?|pant\w*|whistl\w*|clears? voice|throat|"
+                r"(?:preserve|retain|keep|include|add|only)\s+(?:(?:the|a|an|original|soft)\s+)*"
+                r"(?:sound|noise|audio|effect)\w*|tick\w*|clap\w*|applause|chime\w*|"
+                r"open(?:s|ing)?\s+with|shout\w*|cough\w*|chant\w*|grunt\w*|"
+                r"pre[- ]?(?:roll|line|speech)|before (?:the |her |his )?(?:line|words|speech)|"
+                r"begin(?:s|ning)?\s+(?:by|with)|lead(?:s|ing)?\s+(?:in|off|with)|"
+                r"interrupt\w*|repeat\w*|sfx|foley|voiceover|narrat\w*|off[- ]screen)\b"
+                r"|气口|换气|喘|停顿|犹豫|哼|笑声|结巴|清嗓|原声|音效|拟音|旁白|画外|保留声音|保留原音|原始声音|咯咯|轻咳|时钟声",
+                body,
+            ):
+                return False
+            # Only the speaker attribution and the verbatim-read instruction
+            # are expected. Treat additional utterances as authored material.
+            attribution = r"(?i)<Subject [0-9]+>\s*\(S[0-9]+\)\s+speaks\b"
+            cues = re.findall(attribution + r"[^\n:]*:", body)
+            if len(cues) > 1 and len(set(cues)) != 1:
+                return False
+            body = re.sub(attribution, "", body, count=max(1, len(cues)))
+            body = re.sub(r"(?i)^The subject speaks\.\s*$", "", body)
+            if re.search(
+                r"""(?ix)[^\x00-\x7f]|["\x60]|(?<![a-z])'|'(?![a-z])|</?d\b|
+                \b(?:say\w*|said|speak|speaks|utter\w*|prefac\w*|prepend\w*|
+                greet\w*|interject\w*|murmur\w*|whisper\w*|mutter\w*|
+                hum(?:s|med|ming)?|vocaliz\w*|chuckle\w*|hesitat\w*|exclaim\w*|
+                start(?:s|ing)?\s+(?:by|with)|(?:first|opening|extra|another)\s+(?:sound|syllable|word)|
+                (?:ok(?:ay)?|yeah|hello|hey|hmm+|aha|uh|um|oh))\b""",
+                body,
+            ):
+                return False
+    return True
+
+
+class _PrefixReview:
+    """Isolated extra speech, never authorized by transcript agreement alone."""
+
+    def __init__(self, review):
+        self.review = review
+
+    def matches(self, key, value):
+        target = norm(self.review[0])
+        if not isinstance(value, str):
+            return False
+        raw = unicodedata.normalize("NFKC", value).strip()
+        if not re.fullmatch(r"[\u3400-\u9fff，,。.!！?？、\s]+", raw):
+            return False
+        said = norm(raw)
+        if key != "full":
+            return said == target
+        prefix = said[:-len(target)]
+        return (said.endswith(target) and len(prefix) in (1, 2)
+                and not target.startswith(prefix) and prefix[-1] != target[0]
+                and not re.search(r"[嗯哎啊嘿哈哦唉呃呀咦喂哼唔]", prefix))
+
+
+def _clean_prefix(x, span, left, right, live):
+    """Require a finished short event, usable room tone and a separate phrase."""
+    if not eligible(left) or not eligible(right) or x.shape[1] != 2:
+        return None
+    if any(live.get(k) != right.get(k) for k in ("prompt", "continuation")):
+        return None
+    if not re.fullmatch(r"[\u3400-\u9fff]{5,}[。！？]?", right["text"]):
+        return None
+    lo, on, end, hi = span
+    if not (480 <= on <= 960 and 3040 <= end-on <= 4320 and hi == 5760):
+        return None
+    e = np.mean(x[:16000].astype(float).reshape(-1, 160, 2)**2, axis=1)
+    # End must be real, with no ramp into the start of the next word.
+    if e[end//160:hi//160].max() >= 10**-4.2:
+        return None
+    onset = next((i*160 for i in range(hi//160, len(e)-2)
+                  if e[i:i+3].min() > 10**-3.8), None)
+    donor = x[hi+320:hi+320+hi-lo]
+    if (onset is None or hi+320+len(donor) > onset-480
+            or np.abs(donor).max() > .013
+            or (donor.astype(float)**2).mean(axis=0).min() < 1e-10):
+        return None
+    w = np.ones(hi-lo)
+    w[:on-lo] = np.linspace(0, 1, on-lo)
+    w[end-lo:] = np.linspace(1, 0, hi-end)
+    y = x.copy()
+    y[lo:hi] = x[lo:hi]*(1-w[:, None]) + donor*w[:, None]
+    return y
+
+
 def propose_audio(
     current,
     previous,
@@ -363,6 +567,8 @@ def propose_audio(
     special,
     enabled=False,
     protect_long_onset=False,
+    review_isolated_prefix=False,
+    delivered_text=None,
 ):
     if enabled is not True:
         return None
@@ -432,22 +638,31 @@ def propose_audio(
         )
         if not span or not np.isfinite(x).all():
             return None
+        if review_isolated_prefix is True and protect_long_onset is True:
+            if not _only_scripted_line(p["segments"][i-1], r, s, delivered_text):
+                return None
         lo, on, end, hi = span
-        # Leave ambiguous onsets intact when the recovery ramp would hit
-        # the edge of the analysis window. Skip all transcript requests.
-        if protect_long_onset is True and hi >= round(sr * 0.180):
-            return None
-        y = x.copy()
-        floor = 0.012 if end <= round(sr * 0.09) else 0.035
-        y[lo:on] *= np.linspace(1, floor, on - lo)[:, None]
-        y[on:end] *= floor
-        y[end:hi] *= np.linspace(floor, 1, hi - end)[:, None]
+        capped = protect_long_onset is True and hi >= round(sr * 0.180)
+        if capped:
+            if review_isolated_prefix is not True:
+                return None
+            y = _clean_prefix(x, span, p["segments"][i-1], r, s)
+            if y is None:
+                return None
+        else:
+            y = x.copy()
+            floor = 0.012 if end <= round(sr * 0.09) else 0.035
+            y[lo:on] *= np.linspace(1, floor, on - lo)[:, None]
+            y[on:end] *= floor
+            y[end:hi] *= np.linspace(floor, 1, hi - end)[:, None]
         candidate = dict(current, waveform=a.new_tensor(y.T[None]))
         probes = (
             [current]
             + [dict(current, waveform=a[..., v * 32 :].clone()) for v in (190, 250)]
             + [candidate]
         )
+        if capped:
+            return _PrefixReview((r["text"], current, candidate)), probes
         return r["text"], probes
     except (
         ValueError,
@@ -564,6 +779,8 @@ class PPCDialogueJoinProbe:
             "optional": {
                 "protect_long_onset": ("BOOLEAN", {"default": False}),
                 "local_text_review": ("BOOLEAN", {"default": False}),
+                "review_isolated_prefix": ("BOOLEAN", {"default": False}),
+                "delivered_text": ("STRING", {"forceInput": True}),
             },
         }
 
@@ -579,6 +796,8 @@ class PPCDialogueJoinProbe:
         if not probe:
             return (("", x, x), x, x, x, x)
         text, clips = probe
+        if isinstance(text, _PrefixReview):
+            return (text, *clips)
         review = (text, x, clips[-1])
         if local is True and kwargs.get("protect_long_onset") is True:
             try:
@@ -611,6 +830,13 @@ class PPCDialogueJoinReview:
     def check_lazy_status(self, review, **values):
         if isinstance(review, _TextReview):
             return []
+        if isinstance(review, _PrefixReview):
+            for k in self.keys:
+                if values.get(k) is None:
+                    return [k]
+                if not review.matches(k, values[k]):
+                    return []
+            return []
         expected = norm(review[0])
         if not expected:
             return []
@@ -625,6 +851,11 @@ class PPCDialogueJoinReview:
         if isinstance(review, _TextReview):
             values = dict(zip(self.keys, review.texts))
             review = review.review
+        if isinstance(review, _PrefixReview):
+            _, original, candidate = review.review
+            if all(review.matches(k, values.get(k)) for k in self.keys):
+                return candidate, True
+            return original, False
         expected, original, candidate = review
         text = norm(expected)
         if text and all(norm(values.get(k)) == text for k in self.keys):

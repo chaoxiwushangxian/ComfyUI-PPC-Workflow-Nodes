@@ -428,3 +428,195 @@ class LocalReviewTests(unittest.TestCase):
             rv,*_ = self.probe.inspect_join(**self.args)
         self.assertEqual(self.review.check_lazy_status(rv),["full"])
         self.assertIs(self.review.choose(rv)[1],False)
+
+class IsolatedPrefixTests(unittest.TestCase):
+    def setUp(self):
+        self.base = JoinTests()
+        self.base.setUp()
+        self.base.wave[..., 3840:11520] = .001
+        self.base.wave[..., 11520:12800] = .001
+        self.args = self.base.args() | dict(
+            protect_long_onset=True, review_isolated_prefix=True,
+            delivered_text=self.base.b["prompt"])
+        self.probe = self.base.probe
+        self.check = self.base.review
+        self.line = self.base.b["text"]
+        self.readings = dict.fromkeys(self.check.keys, self.line)
+        self.readings["full"] = "很" + self.line
+
+    def reject(self, **updates):
+        args = self.args | updates
+        review, *clips = self.probe.inspect_join(**args)
+        self.assertFalse(self.check.check_lazy_status(review))
+        audio, ok = self.check.choose(review, **self.readings)
+        self.assertFalse(ok)
+        self.assertIs(audio, args["current"])
+        self.assertTrue(all(c is audio for c in clips))
+
+    def test_prefix_is_opt_in(self):
+        port = self.probe.INPUT_TYPES()["optional"]["review_isolated_prefix"]
+        self.assertEqual(port, ("BOOLEAN", {"default": False}))
+        for v in (False, 1, None, "true"):
+            self.reject(review_isolated_prefix=v)
+        for k in ("special", "visual", "narration", "mixed"):
+            self.reject(**{k: True})
+        self.reject(enabled=False)
+        for value in (None, False, 1):
+            args = self.args | dict(protect_long_onset=value)
+            ref = args | dict(review_isolated_prefix=False)
+            result = self.probe.inspect_join(**args)
+            before = self.probe.inspect_join(**ref)
+            self.assertEqual(result[0][0], before[0][0])
+            for a, b in zip(result[1:], before[1:]):
+                self.assertTrue(torch.equal(a["waveform"], b["waveform"]))
+
+    def test_prefix_evidence_order(self):
+        original = self.base.wave.clone()
+        rv, full, s1, s2, preview = self.probe.inspect_join(**self.args)
+        data = {}
+        for k in self.check.keys:
+            self.assertEqual(self.check.check_lazy_status(rv, **data), [k])
+            self.assertFalse(self.check.choose(rv, **data)[1])
+            data[k] = self.readings[k]
+        self.assertEqual(self.check.check_lazy_status(rv, **data), [])
+        out, ok = self.check.choose(rv, **data)
+        self.assertTrue(ok)
+        self.assertIs(out, preview)
+        self.assertTrue(torch.equal(original, full["waveform"]))
+        self.assertTrue(torch.equal(original[..., 6080:], s1["waveform"]))
+        self.assertTrue(torch.equal(original[..., 8000:], s2["waveform"]))
+        z = out["waveform"]
+        self.assertEqual(z.shape, original.shape)
+        self.assertTrue(torch.equal(z[..., :480], original[..., :480]))
+        self.assertTrue(torch.equal(z[..., 5760:], original[..., 5760:]))
+        self.assertLess(float(z[..., 640:3840].abs().max()), .002)
+
+    def test_uncertain_transcript_preserves_input(self):
+        rv, full, *_ = self.probe.inspect_join(**self.args)
+        for key in self.check.keys:
+            for v in (None, "", 4, self.line[1:], self.line + "错", "多出三个字" + self.line):
+                out, ok = self.check.choose(rv, **(self.readings | {key: v}))
+                self.assertFalse(ok)
+                self.assertIs(out, full)
+        for prefix in ("", "前" + self.line[0], self.line[0], self.line[:2], "嗯", "唉", "a"):
+            data = dict(self.readings, full=prefix + self.line)
+            self.assertFalse(self.check.choose(rv, **data)[1])
+            self.assertFalse(self.check.check_lazy_status(rv, full=data["full"]))
+
+    def test_requested_effect_or_pause(self):
+        for item in ("Take a breath.", "She hesitates.", "Pause.", "He laughs.",
+                     "保留换气", "停顿", "气口", "拟音", "旁白"):
+            for idx in (0, 1):
+                plan = json.loads(self.args["plan"])
+                plan["segments"][idx]["action_provenance"][0]["original_action"] += " " + item
+                self.reject(plan=json.dumps(plan), live=json.dumps(plan["segments"][1]))
+
+    def test_no_clean_interval(self):
+        for value in (0., .014, float("nan")):
+            a = self.base.wave.clone()
+            a[..., 6400:8000] = value
+            if not value:
+                a[..., 3840:11520] = 0
+            self.reject(current={"sample_rate": 32000, "waveform": a})
+        a = self.base.wave.clone()
+        a[..., 9600:] = .1
+        self.reject(current={"sample_rate": 32000, "waveform": a})
+
+    def test_extra_sound_and_mapped_instruction(self):
+        for k, value in (("header", "Keep the original audio."),
+                         ("tail", "Only a ticking clock."), ("reference_mapped_action", "保留换气。")):
+            plan = json.loads(self.args["plan"])
+            row = plan["segments"][1]
+            if k == "reference_mapped_action":
+                row["action_provenance"][0][k] = value
+            else:
+                row["source_metadata"][k] = value + " " + row["source_metadata"][k]
+            self.reject(plan=json.dumps(plan), live=json.dumps(row))
+
+    def test_alternate_phrase_and_speed(self):
+        wave = self.base.wave.clone()
+        wave[..., 3840:4480] = self.base.signal[3840:4480]
+        new = segment(1, "今天去公园散步！")
+        plan = self.base.plan | dict(segments=[self.base.a, new])
+        args = self.args | dict(plan=json.dumps(plan), live=json.dumps(new), delivered_text=new["prompt"],
+                                current={"waveform": wave, "sample_rate": 32000})
+        rv, *_ = self.probe.inspect_join(**args)
+        values = dict.fromkeys(self.check.keys, new["text"])
+        values["full"] = "就在" + new["text"]
+        self.assertTrue(self.check.choose(rv, **values)[1])
+        wave[..., 4480:5280] = self.base.signal[4480:5280]
+        rv, *_ = self.probe.inspect_join(**args)
+        self.assertFalse(self.check.choose(rv, **values)[1])
+
+    def test_protect_authored_lead_in_at_every_stage(self):
+        for instruction in ("先说一个好字，再开始正文。", "先轻声说好，再说台词。", "先说一声好的。",
+                            "Say OK first.", "She starts with hello.", "Whisper yes.",
+                            "Begin with a quick interjection.", "开头要留一声嗯。"):
+            for place in ("original_action", "reference_mapped_action", "prompt",
+                          "header", "tail", "delivered_text"):
+                plan = json.loads(self.args["plan"])
+                row = plan["segments"][1]
+                sent = self.args["delivered_text"]
+                if place == "delivered_text":
+                    sent = instruction + " " + sent
+                elif place == "prompt":
+                    row["prompt"] = instruction + " " + row["prompt"]
+                elif place in ("header", "tail"):
+                    row["source_metadata"][place] += " " + instruction
+                else:
+                    act = row["action_provenance"][0]
+                    act[place] = act["original_action"] + " " + instruction
+                self.reject(plan=json.dumps(plan), live=json.dumps(row), delivered_text=sent)
+
+    def test_protect_changed_or_missing_final_prompt(self):
+        for text in (None, False, "", "No prompt.", self.args["delivered_text"] * 2,
+                     self.args["delivered_text"].replace(self.line, "好的" + self.line)):
+            self.reject(delivered_text=text)
+
+    def test_requested_lead_in_also_protected_for_short_event(self):
+        self.base.wave[..., 1600:3840] = .001
+        self.reject(delivered_text="先说好。" + self.args["delivered_text"])
+
+    def test_protect_all_instruction_sources(self):
+        for command in ("Take a breath.", "She laughs before the line.", "Pause.",
+                        "Keep the original audio.", "She opens with hao before the line.",
+                        "She coughs once before the line.", "She begins with hao.",
+                        "Clap.", "She makes a grunt."):
+            for k in ("prompt", "delivered_text", "original_action", "header",
+                      "tail", "reference_mapped_action"):
+                plan = json.loads(self.args["plan"])
+                r = plan["segments"][1]
+                extra = {}
+                if k == "delivered_text":
+                    extra[k] = command + " " + r["prompt"]
+                elif k == "prompt":
+                    r[k] = command + " " + r[k]
+                elif k in ("header", "tail"):
+                    r["source_metadata"][k] = command + " " + r["source_metadata"][k]
+                else:
+                    a = r["action_provenance"][0]
+                    a[k] = command + " " + a["original_action"]
+                self.reject(plan=json.dumps(plan), live=json.dumps(r), **extra)
+            mid = self.base.b["prompt"].replace("<d>", command + " <d>")
+            self.reject(delivered_text=mid)
+        for command in ("Unrecognized directive.", "Keep this.", "First hao."):
+            self.reject(delivered_text=command + " " + self.base.b["prompt"])
+            self.reject(delivered_text=self.base.b["prompt"] + " " + command)
+
+    def test_plan_matches_delivered_instruction_order(self):
+        for item in ("Do not remove the initial sound.", "Preserve all original audio.",
+                     "Keep all original audio.", "Leave the original audio unchanged.",
+                     "Keep the initial hao intact.", "Keep the opening hao.",
+                     "Never discard the greeting."):
+            plan = json.loads(self.args["plan"])
+            r = plan["segments"][1]
+            sent = r["prompt"].replace("<d>", item + " <d>")
+            self.reject(delivered_text=sent)
+            r["prompt"] = sent
+            self.reject(plan=json.dumps(plan), live=json.dumps(r), delivered_text=sent)
+        for unknown in ("Orange instruction.", "Custom text.", "ZZZ."):
+            sent = self.args["delivered_text"].replace("<d>", unknown + " <d>")
+            self.reject(delivered_text=sent)
+        self.assertTrue(join._same_script(self.args["delivered_text"],
+                                         self.args["delivered_text"],
+                                         self.base.b["action_provenance"][0]["raw_dialogue"]))

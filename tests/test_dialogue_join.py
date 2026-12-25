@@ -620,3 +620,74 @@ class IsolatedPrefixTests(unittest.TestCase):
         self.assertTrue(join._same_script(self.args["delivered_text"],
                                          self.args["delivered_text"],
                                          self.base.b["action_provenance"][0]["raw_dialogue"]))
+
+
+class PrefixLocalReviewTests(unittest.TestCase):
+    def setUp(self):
+        case = IsolatedPrefixTests()
+        case.setUp()
+        self.args = case.args | dict(local_text_review=True)
+        self.probe, self.review = case.probe, case.check
+        self.line, self.readings = case.line, case.readings
+
+    @staticmethod
+    def result(text):
+        return dict(text=text, segments=[dict(text=text, temperature=0,
+                    avg_logprob=-0.15, compression_ratio=1.0, no_speech_prob=0.02)])
+
+    def test_one_load_preserves_four_checks_and_wired_result(self):
+        original = self.args["current"]["waveform"].clone()
+        for prefix in ("很", "这样"):
+            readings = self.readings | dict(full=prefix + self.line)
+            wired, *_ = self.probe.inspect_join(**dict(self.args, local_text_review=False))
+            baseline, ok = self.review.choose(wired, **readings)
+            self.assertIs(ok, True)
+            rv, clips, model = LocalReviewTests.run_mock(
+                self, [self.result(readings[k]) for k in self.review.keys])
+            self.assertEqual(4, model.transcribe.call_count)
+            self.assertEqual(self.review.check_lazy_status(rv), [])
+            audio, applied = self.review.choose(rv)
+            self.assertIs(applied, True)
+            self.assertIs(audio, clips[-1])
+            self.assertTrue(audio["waveform"].equal(baseline["waveform"]))
+            self.assertTrue(original.equal(self.args["current"]["waveform"]))
+
+    def test_fail_back_to_wired_on_any_uncertainty(self):
+        for i, key in enumerate(self.review.keys):
+            good = self.result(self.readings[key])
+            alternate = self.line if i == 0 else "很" + self.line
+            bad_values = [self.result(alternate), self.result("额外内容"),
+                          dict(good, segments=[]), dict(good, segments=good["segments"] * 2),
+                          self.result(None), {},
+                          dict(good, segments=[dict(good["segments"][0], temperature=1)]),
+                          dict(good, segments=[dict(good["segments"][0], avg_logprob=-5)]),
+                          RuntimeError("unavailable")]
+            if not i:
+                bad_values.append(dict(good, text="这样" + self.line))
+            for bad in bad_values:
+                replies = [self.result(self.readings[k]) for k in self.review.keys]
+                replies[i] = bad
+                rv, clips, model = LocalReviewTests.run_mock(self, replies)
+                self.assertEqual(i + 1, model.transcribe.call_count)
+                self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+                self.assertIs(self.review.choose(rv)[0], self.args["current"])
+                self.assertIs(self.review.choose(rv, **self.readings)[0], clips[-1])
+
+    def test_only_load_for_authorized_prefix(self):
+        with patch.object(join, "_local_medium") as load:
+            for key in ("review_isolated_prefix", "local_text_review", "protect_long_onset"):
+                for value in (False, None, 1, "true"):
+                    self.probe.inspect_join(**(self.args | {key: value}))
+            for cue in ("保留换气。", "Keep the initial sound.", "Pause."):
+                rv, *_ = self.probe.inspect_join(**dict(
+                    self.args, delivered_text=cue + " " + self.args["delivered_text"]))
+                self.assertIs(self.review.choose(rv, **self.readings)[0], self.args["current"])
+            load.assert_not_called()
+
+    def test_checkpoint_missing(self):
+        with patch.dict(sys.modules, {"folder_paths": types.SimpleNamespace()}), \
+                patch.object(join, "_local_medium", return_value=None) as loader:
+            rv, *_ = self.probe.inspect_join(**self.args)
+            loader.assert_called_once()
+        self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+        self.assertIs(self.review.choose(rv)[1], False)

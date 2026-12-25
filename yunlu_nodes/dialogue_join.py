@@ -721,7 +721,8 @@ def _confirm_text(review, clips):
     from pathlib import Path
     import folder_paths
 
-    target = norm(review[0])
+    prefix = isinstance(review, _PrefixReview)
+    target = norm(review.review[0] if prefix else review[0])
     if not target or len(clips) != 4:
         return None
     for item in clips:
@@ -735,7 +736,7 @@ def _confirm_text(review, clips):
     texts = []
     with tempfile.TemporaryDirectory(dir=folder_paths.get_temp_directory()) as folder:
         path = Path(folder) / "review.wav"
-        for item in clips:
+        for key, item in zip(PPCDialogueJoinReview.keys, clips):
             pcm = item["waveform"][0].detach().cpu().numpy().T
             if not np.isfinite(pcm).all():
                 return None
@@ -744,10 +745,19 @@ def _confirm_text(review, clips):
                 str(path), language="zh", initial_prompt="普通话，简体中文。",
                 word_timestamps=False, temperature=0, fp16=False, verbose=None)
             segments = result["segments"]
-            if len(segments) != 1 or norm(result["text"]) != target:
+            if len(segments) != 1:
                 return None
             seg = segments[0]
-            if (norm(seg["text"]) != target or seg["temperature"] != 0
+            if prefix:
+                # Require the same extra prefix in the aggregate and segment
+                # transcript. Delegate every ambiguity to the wired review.
+                if (not review.matches(key, result["text"])
+                        or not review.matches(key, seg["text"])
+                        or norm(seg["text"]) != norm(result["text"])):
+                    return None
+            elif norm(result["text"]) != target or norm(seg["text"]) != target:
+                return None
+            if (seg["temperature"] != 0
                     or not all(math.isfinite(seg[k]) for k in
                                ("no_speech_prob", "avg_logprob", "compression_ratio"))
                     or seg["no_speech_prob"] >= 0.5 or seg["avg_logprob"] < -0.6
@@ -796,9 +806,7 @@ class PPCDialogueJoinProbe:
         if not probe:
             return (("", x, x), x, x, x, x)
         text, clips = probe
-        if isinstance(text, _PrefixReview):
-            return (text, *clips)
-        review = (text, x, clips[-1])
+        review = text if isinstance(text, _PrefixReview) else (text, x, clips[-1])
         if local is True and kwargs.get("protect_long_onset") is True:
             try:
                 checked = _confirm_text(review, clips)

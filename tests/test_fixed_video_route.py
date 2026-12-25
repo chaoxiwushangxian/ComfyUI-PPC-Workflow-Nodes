@@ -1692,3 +1692,85 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, edited, False)
+
+    def test_all_spoken_clock_declines_uncertain_or_visual_entries(self):
+        check = route._all_spoken_segments
+        part = {"text": "hello", "visual_only": False, "native_audio": True, "source_blocks": [0],
+                "speaker_units": [{"voice": 1, "subject": "1", "source_block": 0}]}
+        def clock(*parts):
+            return json.dumps({"schema": "rh-native-plan-v1", "mode": "with_voice", "count": len(parts), "segments": list(parts)})
+
+        self.assertTrue(check(clock(part, part)))
+        self.assertTrue(check(clock(*([part] * 120))))
+        for item in (None, False, "bad", "[]", "{}", clock(part), clock(*([part] * 121)),
+                     clock(part, part).replace('"count": 2', '"count": true'),
+                     clock(part, part).replace('"count": 2', '"count": 3'),
+                     clock(part, part).replace('"count": 2', '"count": 2, "count": 2'),
+                     clock(part, part).replace('"count": 2', '"x": NaN, "count": 2'),
+                     clock(part, part).replace('"visual_only": false', '"visual_only": true, "visual_only": false')):
+            self.assertFalse(check(item))
+        for change in ({"visual_only": True}, {"visual_only": 0}, {"visual_only": "false"},
+                       {"Visual_Only": False}, {"nested": [{"visual_only": True}]},
+                       {"text": ""}, {"text": " "}, {"text": None}, {"speaker_units": []},
+                       {"speaker_units": ["bad"]}, {"speaker_units": [{}]}, {"raw_passthrough": True}):
+            for idx in range(3):
+                parts = [part] * 3
+                parts[idx] = dict(part, **change)
+                self.assertFalse(check(clock(*parts)))
+        unit = part["speaker_units"][0]
+        for item in (None, False, True, -1, 0, 3, 1.0, [], {}, "1"):
+            self.assertFalse(check(clock(part, dict(part, speaker_units=[dict(unit, voice=item)]))))
+        for item in ({"x": 1}, dict(unit, source_block=2), dict(unit, subject=""),
+                     dict(unit, source_block=False), dict(unit, extra=1)):
+            self.assertFalse(check(clock(part, dict(part, speaker_units=[item]))))
+        for text in ("...", "\u200b", "\ufeff", "  !  ", "\u2014", "\u2026"):
+            self.assertFalse(check(clock(part, dict(part, text=text))))
+        self.assertTrue(check(clock(part, dict(part, text="\u4f60", speaker_units=[dict(unit, voice=2)]))))
+        for name in ("with_voice", "rh-native-plan-v1"):
+            self.assertFalse(check(clock(part, part).replace(name, "unknown")))
+        other = dict(part, source_blocks=[1], speaker_units=[dict(unit, source_block=1)])
+        self.assertTrue(check(clock(other, part)))
+        for blocks in (None, [], [False], [1.0], [0, 1], [0], "1", [True]):
+            self.assertFalse(check(clock(part, dict(other, source_blocks=blocks))))
+        self.assertFalse(check(clock(part, dict(part, source_blocks=[1]))))
+        for value in (None, False, 1.0, 0):
+            self.assertFalse(check(clock(part, dict(other, action_provenance=[{"source_block": value}]))))
+        self.assertTrue(check(clock(part, dict(other, action_provenance=[{"source_block": 1}]))))
+        for field in part:
+            self.assertFalse(check(clock(part, {k: v for k, v in part.items() if k != field})))
+
+    def test_spoken_path_binds_to_current_clock_only(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        spec["partition"]["selected_reference"] = {"000001": "t"}
+        spec["spoken"] = json.loads(json.dumps(spec["routes"]))
+        spec["spoken"]["000001"]["links"]["c"] = {"flag": True}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        self.assertRegex(route._SPOKEN_CLOCK_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._SPOKEN_CLOCK_SHA256, route._VOICE_REENTRY_SHA256)
+        with self.assertRaises(ValueError):
+            self.stage(prompt, plan, False)
+        part = {"text": "hello", "visual_only": False, "native_audio": True, "source_blocks": [0],
+                "speaker_units": [{"voice": 1, "subject": "1", "source_block": 0}]}
+        valid = json.dumps({"schema": "rh-native-plan-v1", "mode": "with_voice", "count": 2, "segments": [part, part]})
+        mixed = json.dumps({"schema": "rh-native-plan-v1", "mode": "with_voice", "count": 2, "segments": [part, dict(part, visual_only=True)]})
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_SPOKEN_CLOCK_SHA256", digest(plan)):
+            for mode in (False, True, None):
+                args = self.stage(prompt, plan, mode)
+                for clock in (valid, mixed, "", valid):
+                    out = op.resume(clock, "now", **args, reference_text="ref")
+                    expected = {"x": clock, "y": "now", "z": "ref"}
+                    if clock == valid:
+                        expected["flag"] = True
+                    self.assertEqual(out["expand"]["c"].inputs, expected)
+                with self.assertRaises(ValueError):
+                    op.resume(valid, "now", **dict(args, section="spoken"), reference_text="ref")
+                with self.assertRaises(ValueError):
+                    op.resume(valid, "now", **args, reference_text=None)
+            spec["spoken"]["000001"]["links"]["c"]["flag"] = False
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

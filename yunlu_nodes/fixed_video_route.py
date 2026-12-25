@@ -6,6 +6,7 @@ import math
 import re
 
 
+_SPOKEN_CLOCK_SHA256 = "f70c96a2444b44edf32bf37a192c0ce54810cc1401f298d8533f211b0a5f36c1"
 _VOICE_REENTRY_SHA256 = "977f9d84c99504965a1e2296e4987f71bab7f404d3de1ddb2eaa12a77e742ce6"
 _ROUTE_PRUNED_SHA256 = "e6b5429872f08cb05999cd9e95037c278df7613669f41e3de26fb950f9ecce48"
 _BOUND_SOURCE_SHA256 = "61bf704506c623083d83278114d0fe65841704c28ea99b49eed3624e610587ba"
@@ -164,7 +165,7 @@ class PPCFixedVideoRoute:
 
     def assemble(self, plan, prompt, unique_id, inventory=None, continuous_dialogue=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest != _VOICE_REENTRY_SHA256 and digest != _ROUTE_PRUNED_SHA256 and digest != _BOUND_SOURCE_SHA256 and digest != _STAGED_JOIN_SHA256 and digest != _JOIN_TRIAL_SHA256 and digest != _SPEECH_GUARD_SHA256 and digest != _GROUPED_INPUT_SHA256 and digest != _BOUND_MULTISHOT_INPUT_SHA256 and digest != _BOUND_SINGLE_STILL_SHA256 and digest != _BOUND_STATIC_PATHS_SHA256 and digest != _BOUND_PRUNED_HOLD_SHA256 and digest not in (_BOUND_HOLD_DELTA_SHA256, _BOUND_BOTH_GUARDS_SHA256, _BOUND_SCOPED_SHOTS_SHA256, _BOUND_PROTECTED_SOURCE_SHA256, _BOUND_SINGLE_SOURCE_SHA256, _PLAN_SHA256, _COMPACT_SHA256, _FIRST2479_SHA256, _FIRST2470_SHA256, _FIRST2464_SHA256, _FIRST2453_SHA256, _FIRST2438_SHA256, _FIRST2434_SHA256, _FIRST2430_SHA256, _FIRST2426_SHA256, _FIRST2424_SHA256, _FIRST2414_SHA256, _FIRST2116_SHA256, _EARLY2121_SHA256, _LAYERS2123_SHA256, _BOTH2125_SHA256, _REUSE2130_SHA256, _VOICE2133_SHA256, _VOICE_TYPED_SLOTS_SHA256, _PAIR_EDGE2141_SHA256, _TAIL_TEXTURE2146_SHA256, _FIELDS2148_SHA256, _PASS2152_SHA256, _RELEASE2153_SHA256, _BOUND2154_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest != _SPOKEN_CLOCK_SHA256 and digest != _VOICE_REENTRY_SHA256 and digest != _ROUTE_PRUNED_SHA256 and digest != _BOUND_SOURCE_SHA256 and digest != _STAGED_JOIN_SHA256 and digest != _JOIN_TRIAL_SHA256 and digest != _SPEECH_GUARD_SHA256 and digest != _GROUPED_INPUT_SHA256 and digest != _BOUND_MULTISHOT_INPUT_SHA256 and digest != _BOUND_SINGLE_STILL_SHA256 and digest != _BOUND_STATIC_PATHS_SHA256 and digest != _BOUND_PRUNED_HOLD_SHA256 and digest not in (_BOUND_HOLD_DELTA_SHA256, _BOUND_BOTH_GUARDS_SHA256, _BOUND_SCOPED_SHOTS_SHA256, _BOUND_PROTECTED_SOURCE_SHA256, _BOUND_SINGLE_SOURCE_SHA256, _PLAN_SHA256, _COMPACT_SHA256, _FIRST2479_SHA256, _FIRST2470_SHA256, _FIRST2464_SHA256, _FIRST2453_SHA256, _FIRST2438_SHA256, _FIRST2434_SHA256, _FIRST2430_SHA256, _FIRST2426_SHA256, _FIRST2424_SHA256, _FIRST2414_SHA256, _FIRST2116_SHA256, _EARLY2121_SHA256, _LAYERS2123_SHA256, _BOTH2125_SHA256, _REUSE2130_SHA256, _VOICE2133_SHA256, _VOICE_TYPED_SLOTS_SHA256, _PAIR_EDGE2141_SHA256, _TAIL_TEXTURE2146_SHA256, _FIELDS2148_SHA256, _PASS2152_SHA256, _RELEASE2153_SHA256, _BOUND2154_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -189,7 +190,7 @@ class PPCFixedVideoRoute:
             return _expand_part(spec, section, selector, prompt)
         # This plan has one route table and no ordinary or packed override.
         # Resolve both immutable strings from the selected branch before the loop.
-        if digest in (_VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256) and route:
+        if digest in (_SPOKEN_CLOCK_SHA256, _VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256) and route:
             return _expand_part(spec, "routes", selector, prompt)
         records = spec["base"]
         if digest in (_GROUPED_INPUT_SHA256, _SPEECH_GUARD_SHA256, _JOIN_TRIAL_SHA256) and route:
@@ -315,6 +316,61 @@ def _expand_part(spec, section, selector, prompt, captured=None):
 
 
 
+def _all_spoken_segments(timing):
+    """Use the smaller graph only when every segment rules out visual-only audio."""
+    def spoken(part, count):
+        if (type(part) is not dict or part.get("visual_only") is not False
+                or part.get("native_audio") is not True or part.get("raw_passthrough", False) is not False):
+            return False
+        text = part.get("text")
+        if type(text) is not str or not any(char.isalnum() for char in text):
+            return False
+        units = part.get("speaker_units")
+        if type(units) is not list or len(units) != 1 or type(units[0]) is not dict:
+            return False
+        unit = units[0]
+        blocks = part.get("source_blocks")
+        if type(blocks) is not list or len(blocks) != 1 or type(blocks[0]) is not int:
+            return False
+        if "action_provenance" in part:
+            actions = part["action_provenance"]
+            if (type(actions) is not list or len(actions) != 1 or type(actions[0]) is not dict
+                    or type(actions[0].get("source_block")) is not int
+                    or actions[0]["source_block"] != blocks[0]):
+                return False
+        return (unit.keys() == {"source_block", "subject", "voice"}
+                and type(unit["source_block"]) is int and 0 <= unit["source_block"] == blocks[0] < count
+                and unit["subject"] in ("1", "2")
+                and type(unit["voice"]) is int and unit["voice"] in (1, 2))
+
+    def invalid_number(value):
+        raise ValueError(value)
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result or (key != "visual_only" and re.fullmatch("visual_only", key, re.I)):
+                raise ValueError("Ambiguous field")
+            if key == "visual_only" and value is not False:
+                raise ValueError("Visual or ambiguous section")
+            result[key] = value
+        return result
+
+    try:
+        if type(timing) is not str or len(timing) > 4_000_000:
+            return False
+        plan = json.loads(timing, object_pairs_hook=unique, parse_constant=invalid_number)
+        if type(plan) is not dict or type(plan.get("count")) is not int:
+            return False
+        if plan.get("schema") != "rh-native-plan-v1" or plan.get("mode") != "with_voice":
+            return False
+        parts = plan.get("segments")
+        return (type(parts) is list and 2 <= len(parts) == plan["count"] <= 120
+                and all(spoken(part, len(parts)) for part in parts))
+    except (ValueError, RecursionError):
+        return False
+
+
 def _long_plan(text, short_windows=False):
     if type(text) is not str or len(text) > 4_000_000:
         return False
@@ -361,11 +417,11 @@ class PPCFixedVideoContinuation:
         if parent not in prompt or prompt[parent]["class_type"] != "PPCFixedVideoRoute":
             raise ValueError("Requires a fixed parent route")
         plan = prompt[parent]["inputs"]["plan"]
-        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() not in (_VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256):
+        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() not in (_SPOKEN_CLOCK_SHA256, _VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256):
             raise ValueError("Unrecognized continuation")
         spec = json.loads(plan)
         _check_outer(prompt, parent, plan, spec)
-        if (section != "routes" and hashlib.sha256(plan.encode()).hexdigest() in (_VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256)):
+        if (section != "routes" and hashlib.sha256(plan.encode()).hexdigest() in (_SPOKEN_CLOCK_SHA256, _VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256)):
             raise ValueError("Invalid continuation section")
         boundary = _selected_boundary(spec, selector)
         if section not in ("routes", "ordinary") or selector not in boundary["selectors"]:
@@ -394,6 +450,10 @@ class PPCFixedVideoContinuation:
             raise ValueError("Unexpected continuation wiring")
         if section == "ordinary" and selector in spec.get("packed", {}) and _long_plan(timing, spec.get("short_windows")):
             section = "packed"
+        if (section == "routes" and selector in spec.get("spoken", {})
+                and hashlib.sha256(plan.encode()).hexdigest() == _SPOKEN_CLOCK_SHA256
+                and _all_spoken_segments(timing)):
+            section = "spoken"
         return _expand_part(spec, section, selector, prompt, (prefix, values))
 
 

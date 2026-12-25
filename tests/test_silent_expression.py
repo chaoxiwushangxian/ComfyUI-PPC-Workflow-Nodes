@@ -258,3 +258,140 @@ class RemappedTailTests(unittest.TestCase):
         self.reject(with_header(raw, "<Picture 1> is the setting."))
         self.assertEqual(self.node.check_lazy_status(**with_header(
             raw, "<Picture 2> is the setting.")), ["intervals"])
+
+class VocalReentryTests(unittest.TestCase):
+    def setUp(self):
+        self.t = TailTests()
+        self.t.setUp()
+        self.node = self.t.node
+
+    def sample(self, first=True, second=True, harmonic=True, sweep=True):
+        x = torch.randn((1, 2, 128000), generator=torch.Generator().manual_seed(89)) * 0.004
+        for enabled, start, hz in [(first, 2.3, 175), (second, 3.4, 250)]:
+            if not enabled:
+                continue
+            t = torch.arange(6400) / 32000
+            phase = 2 * torch.pi * hz * (t + (t * t if sweep else 0))
+            signal = torch.sin(phase)
+            if harmonic:
+                signal += 0.7 * torch.sin(2 * phase)
+            i = round(start * 32000)
+            x[..., i:i + len(t)] += 0.06 * signal
+        self.t.wave = x
+        return self.t.args()
+
+    def expect_original(self, d, text="2-3.25", flag=True):
+        out, used = self.node.apply(**d, intervals=text, verify_vocal_reentry=flag)
+        self.assertFalse(used)
+        self.assertIs(out, d["audio"])
+
+    def test_opt_in_only(self):
+        d = self.sample()
+        self.assertEqual(self.node.INPUT_TYPES()["optional"]["verify_vocal_reentry"],
+                         ("BOOLEAN", {"default": False}))
+        self.assertFalse(self.node.apply(**d, intervals="2-3.25")[1])
+        for flag in (False, None, "true", 1, 0):
+            self.expect_original(d, flag=flag)
+        for text in ("2-3.25", "2-3.95"):
+            before = self.t.wave.clone()
+            out, used = self.node.apply(**d, intervals=text, verify_vocal_reentry=True)
+            self.assertTrue(used)
+            self.assertTrue(torch.equal(before, self.t.wave))
+            w = out["waveform"]
+            self.assertEqual(before.shape, w.shape)
+            self.assertTrue(torch.equal(before[..., :58880], w[..., :58880]))
+            self.assertLess(w[..., 70000:].std().item(), 0.007)
+            self.assertGreater(w[..., 70000:].std().item(), 0.002)
+
+    def test_no_unsubstantiated_extension(self):
+        for key in ("first", "second", "sweep", "harmonic"):
+            self.expect_original(self.sample(**{key: False}))
+        self.expect_original(self.t.args() | {"audio": dict(
+            waveform=torch.zeros_like(self.t.wave), sample_rate=32000)})
+        d = self.sample()
+        d["audio"]["waveform"][:, 1, 64000:] = 0
+        self.expect_original(d)
+        d = self.sample()
+        for text in ("", "1.6-3.95", "2-3", "2-3,3.2-3.25", "2-4.1", "a-b", "3-2"):
+            self.expect_original(d, text=text)
+
+    def test_protected_ambience_and_scope(self):
+        d = self.sample()
+        for key, v in (("enabled", False), ("mixed", True), ("previously_selected", True),
+                       ("source", ""), ("plan", "{}"), ("live", "{}")):
+            self.expect_original(d | {key: v})
+        body = self.t.body
+        for cue in ["Keep the original audio.", "A bird chirps.", "Phone rings.",
+                    "Footsteps.", "Play a piano.", "He speaks.", "Preserve a cough.",
+                    "Singing.", "Leave the music.", "There is a whistle.", "Music.", "A saxophone plays.", "The cat meows."]:
+            self.t.body = body + " " + cue
+            self.expect_original(self.sample())
+
+    def test_unmapped_source_and_non_ambient_tail(self):
+        original = self.t.tail
+        for cue in ("A bird chirps.", "Phone rings.", "A saxophone plays.",
+                    "The cat meows.", "A siren rises twice.", "A cello plays twice.",
+                    "A trumpet plays twice.", "A clarinet plays twice.", "Unknown event."):
+            self.t.tail = original
+            d = self.sample()
+            self.expect_original(d | {"source": cue + "\n" + d["source"]})
+            self.t.tail = original.replace("Quiet room tone.", "Quiet room tone. " + cue)
+            self.expect_original(self.sample())
+
+    def test_transients_and_unrelated_lead_in(self):
+        for at in (2.28, 2.9, 3.84, 3.995):
+            d = self.sample()
+            i = round(at * 32000)
+            d["audio"]["waveform"][..., i:i + 160] = 0.65
+            self.expect_original(d)
+        d = self.sample()
+        d["audio"]["waveform"][..., 64000:64160] = 0.65
+        out, used = self.node.apply(**d, intervals="2-3.25", verify_vocal_reentry=True)
+        self.assertTrue(used)
+        self.assertTrue(torch.equal(out["waveform"][..., :64160], self.t.wave[..., :64160]))
+
+    def test_local_stereo_foreground(self):
+        for channel in (0, 1):
+            for at in (2.90, 3.84):
+                for count in (160, 640, 960, 3200):
+                    d = self.sample()
+                    i = round(at * 32000)
+                    w = d["audio"]["waveform"]
+                    w[0, channel, i:i + count] += (
+                        0.12 * torch.sin(2 * torch.pi * 880 * torch.arange(count) / 32000)
+                        * torch.hann_window(count))
+                    self.expect_original(d)
+
+    def test_unknown_stage_directions(self):
+        body = self.t.body
+        for cue in ("An oboe swells twice.", "A harp is plucked twice.",
+                    "A duck quacks twice.", "A distant lute.", "Unspecified event."):
+            self.t.body = body + " " + cue
+            self.expect_original(self.sample())
+
+    def test_reference_labels_are_not_a_free_pass(self):
+        for cue in ("<Subject 1> plucks a harp twice.", "<Subject 1> strums a banjo.",
+                    "<Picture 1> shows a duck that quacks twice.",
+                    "<Subject 1> is the presenter."):
+            d = self.sample()
+            d["source"] = cue + "\n" + d["source"]
+            plan = json.loads(d["plan"])
+            row = plan["segments"][-1]
+            row["prompt"] = cue + "\n" + row["prompt"]
+            row["source_metadata"]["header"] = cue
+            d.update(plan=json.dumps(plan), live=json.dumps(row))
+            if cue.endswith("presenter."):
+                self.assertTrue(self.node.apply(
+                    **d, intervals="2-3.25", verify_vocal_reentry=True)[1])
+            else:
+                self.expect_original(d)
+
+    def test_shared_tonal_inserts(self):
+        for at in (2.90, 3.84):
+            for hz in (180, 220, 330, 440, 880, 1200):
+                d = self.sample()
+                i = round(at * 32000)
+                d["audio"]["waveform"][..., i:i + 3200] += (
+                    0.12 * torch.sin(2 * torch.pi * hz * torch.arange(3200) / 32000)
+                    * torch.hann_window(3200))
+                self.expect_original(d)

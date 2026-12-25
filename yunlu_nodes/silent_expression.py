@@ -183,7 +183,273 @@ def windows(text, seconds):
     return t, u
 
 
-def _restore_intervals(x, sr, plan, idx, text):
+
+def _plain_bed(source, m):
+    if not isinstance(source, str):
+        return False
+    raw = re.split(r"(?im)^\[shot \d+\]\s*$", source)[0]
+    header = m["source_metadata"]["header"]
+    # Only discard exact non-audio compiler metadata, never unknown instructions.
+    raw = re.sub(
+        r"(?im)^detailed_description:\s*"
+        r"All assigned spoken language is heard only, never rendered as new readable "
+        r"graphic text in the image\. Retain only user-specified physical signs, package "
+        r"labels, garment prints, or store text in their original physical locations\.\s*\Z",
+        "", raw,
+    )
+    header = re.sub(
+        r"(?im)^Declared uploaded references, with their original user roles: "
+        r"<Picture [1-9]>(?:, <Picture [1-9]>)*\.\s*$", "", header,
+    )
+    if norm(raw) != norm(header):
+        return False
+    tail = norm(m["source_metadata"]["tail"])
+    # Extra edits only support simple visual stage directions. Unknown nouns or
+    # verbs can describe sound cues even when no word like "sound" occurs.
+    visual = set((
+        "a an the this that in on at and to from with as for out of into which while then by "
+        "through under over without no has have is it does not one both only side end first "
+        "next now finally last second seconds s hold held stays remain remains shot picture "
+        "cut camera angle perspective view framing frame slow slowly push pull fixed slight "
+        "slightly close closeup up wide extreme full medium mid front frontal back above "
+        "below overhead angled profile reverse three quarter position handheld zoom pan tilt "
+        "track tracking moves still stable steady follows keeps focus depth lens final soft "
+        "softly warm cool bright natural lights light sunlight daylight lighting even evenly "
+        "shadow shadows scene setting backdrop interior exterior background foreground "
+        "blurred blur moderately softened black white red blue green brown gray grey dark "
+        "pale clear golden emerald color tones skin tone subject person man woman presenter "
+        "actor actress model she he her him his their they face body relaxed looks look eyes "
+        "eye direct hair hands hand right left arms arm shoulder shoulders head lips lip "
+        "mouth cheek cheeks chin posture hanging down sits seated stands standing beside near "
+        "against behind along beyond holds table desk book notebook glass cup product object "
+        "railing window wall floor door deck observation sweeping landscape space room "
+        "mountain forest field canyon water sea river lake bay park sky trees city street "
+        "garden shore horizon path open opens closed closes part parts happy sweet broad grin "
+        "grins smile smiles smiling laugh laughs laughing expression holding gently lightly "
+        "naturally sideways forward backward toward towards turns leans tilts tilted nods "
+        "rests raises lowers turning never goes quiet silent silently dialogue spoken words "
+        "vocal sound laughter added audio breathing quality ambient ambience air breeze wind "
+        "faint distant indoor outdoor site continues continue same calm straight "
+    ).split())
+    sep = r"(?im)^\[shot \d+\]\s*$"
+    split = re.split(sep, m["prompt"])
+    if len(split) != 2:
+        return False
+    timing = (
+        "perform each described action with its adjacent exact spoken line, preserving "
+        "authored silent holds and emotional pauses. the complete natural dialogue "
+        "determines timing; numeric speaking deadlines are advisory."
+    )
+    for region in (re.split(sep, source)[-1], split[1]):
+        desc = norm(region.split("overall_soundscape:")[0]).removesuffix(timing).strip()
+        if not re.fullmatch(r"[a-z0-9.,:; <>-]+", desc):
+            return False
+        if set(re.findall(r"[a-z]+", desc)) - visual:
+            return False
+    # Validate every word of header declarations, including text following a
+    # reference label. A well-formed label alone conveys no audio intent.
+    metadata = visual | set((
+        "definitions description detailed summary analysis retention defined role very paving "
+        "sheet off top do scenery shows references reference multi pictures character "
+        "identity appearance accessories wear wearing clothing dressed dress outfit bag "
+        "crossbody jacket trousers skirt sweater shirt sleeves sleeve shoes glasses scarf "
+        "pants hat hats polka dot striped plain yellow orange purple pink navy beige upper "
+        "lower narrow leg age young adult long short height neck facial flat sole round "
+        "proportions figure figures placement composition ground walkway posts rope metal net "
+        "stone slab wood faux layered cliffs cliff layering mountains surface inside screen "
+        "current places location locations weather season autumn summer spring winter day "
+        "morning evening crisp footage vertical horizontal video text real phone travel vlog "
+        "ratio address pieces mostly faintly ins already established closing before "
+        "continuous together supply supplies anchor original user signs labels garment "
+        "physical readable graphic image specified rendered described language speaking "
+        "recording heard timbre consistent pace listed people several every used use shots "
+        "treated stills motion take state compare authored line lines source assigned detail "
+        "cards split throughout across fixes maintain appears new own each carry stay are or "
+        "retained referenced those within all previously voice store preserve prints package "
+        "retain insert worn opening positions comparison shown shirts faces single stated "
+    ).split())
+    for section in (raw, header, split[0]):
+        if re.search(r"[^\x00-\x7f—–’“”]", section):
+            return False
+        if set(re.findall(r"[a-z]+", norm(section))) - metadata:
+            return False
+    for section in (raw, split[0]):
+        for fragment in re.split(r"\n+|(?<=[.!?])\s+", section):
+            clause = norm(fragment)
+            if not clause or clause in ("subject_definitions:", "summary:", "retention_analysis:",
+                                        "detailed_description:"):
+                continue
+            if not re.search(
+                r"^(?:<(?:subject|picture) \d+>|(?:his|her) fixed speaking source |"
+                r"the recording supplies voice timbre only|[0-9]+:[0-9]+ |vertical |"
+                r"one (?:continuous shot|woman|man|presenter)|framing |the (?:single|first frame) |"
+                r"only the (?:woman|man|presenter)|the spoken voice in the dialogue shots |"
+                r"do not insert reference stills |all assigned spoken language is heard only|"
+                r"preserve the same person, |compare all references |scene references supply |"
+                r"maintain continuous motion |retain only user-specified physical )", clause,
+            ) and clause not in norm(split[1].split("overall_soundscape:")[0]):
+                return False
+    parts = re.fullmatch(r"(.+?)\s+non_diegetic_music:\s*(?:n/a|none)\.?", tail)
+    if not parts:
+        return False
+    # Closed vocabulary for a continuous bed and relative dialogue level.
+    allowed = set((
+        "a the and soft gentle faint low natural quiet subtle steady constant calm distant "
+        "room tone ambience ambient background environment indoor outdoor inside outside "
+        "open air space nonverbal location field forest valley canyon mountain lake coast "
+        "light breeze wind hush runs throughout continuous continues remains only "
+        "beneath behind below kept under every spoken line dialogue stays clearly in front "
+        "fully intelligible with at any point all times"
+    ).split())
+    bed = re.sub(r"\bno (?:crowd chatter|vendor calls|speech-like background voices)\b",
+                 "", parts[1])
+    if not re.fullmatch(r"[a-z.,: -]+", bed):
+        return False
+    return (bool(re.search(r"\b(?:room tone|ambience)\b", bed))
+            and set(re.findall(r"[a-z]+", bed)) <= allowed)
+
+
+def _transient(x, sr, cut):
+    # Inspect all replaced samples, including the lead-in and trailing gap.
+    y = x[cut:].astype(np.float64)
+    if np.max(np.abs(y)) > 0.45 or np.max(np.abs(np.diff(y, axis=0))) > 0.27:
+        return True
+    if y.shape[1] == 2:
+        # A local foreground in one channel can disappear in whole-shot RMS.
+        width = sr // 50
+        views = np.lib.stride_tricks.sliding_window_view(y, width, axis=0)
+        frames = np.concatenate((views[::width // 4], views[-1:]))
+        rms = np.sqrt(np.mean(frames ** 2, axis=2))
+        if np.any(rms.max(axis=1) > np.maximum(0.012, 1.5 * rms.min(axis=1))):
+            return True
+    # Check common-mode notes too. A pitched tone between the two groups
+    # need not be a transient or differ across channels.
+    for width in (sr // 50, sr // 25):
+        views = np.lib.stride_tricks.sliding_window_view(y, width, axis=0)
+        frames = np.concatenate((views[::sr // 200], views[-1:]))
+        frames -= frames.mean(axis=-1, keepdims=True)
+        frames = frames[np.mean(frames ** 2, axis=-1) > 0.012 ** 2]
+        if len(frames):
+            spectrum = np.abs(np.fft.rfft(frames * np.hanning(width), axis=-1)) ** 2
+            total = spectrum.sum(axis=-1)
+            peaks = spectrum.argmax(axis=-1)
+            hz = peaks * sr / width
+            bins = peaks[:, None] + np.arange(5)
+            spectrum = np.pad(spectrum, ((0, 0), (2, 2)))
+            band = np.take_along_axis(spectrum, bins, axis=-1).sum(axis=-1)
+            outside = hz > 350
+            if np.any(band > np.where(outside, 0.90, 0.995) * total):
+                return True
+    size = sr // 200
+    # Compare both channels with their local envelopes, including partial edges.
+    for shift in (0, size // 2):
+        z = np.pad(y, ((shift, (-(len(y) + shift)) % size), (0, 0)), mode="edge")
+        power = np.mean(z.reshape(-1, size, z.shape[1]) ** 2, axis=1)
+        pad = np.pad(power, ((3, 3), (0, 0)), mode="reflect")
+        floor = np.median(np.lib.stride_tricks.sliding_window_view(pad, 7, axis=0), axis=-1)
+        if np.any(power > np.maximum(0.0004, floor * 16)):
+            return True
+    return False
+
+
+def _voiced_return(x, sr, start, stop, level):
+    """Confirm separate voiced bursts. Require two damped groups and a quiet gap."""
+    hop = sr // 50
+    width = hop * 2
+    left = round(start * sr)
+    right = round(stop * sr)
+    # If detection ended early, the second burst must be OUTSIDE that mask.
+    after = max(len(x) - round(0.75 * sr), right if stop < len(x) / sr - 0.46 else 0)
+    if x.shape[1] == 2:
+        # Reject unrelated channels or a competing foreground on just one side.
+        tail = x[left:].astype(np.float64)
+        if np.mean((tail[:, 0] - tail[:, 1]) ** 2) > 0.5 * np.mean(tail ** 2):
+            return False
+    mono = np.mean(x[left:], axis=1, dtype=np.float64)
+    lags = np.arange(sr // 420, sr // 95)
+    first, quiet, pitches = False, False, []
+    for offset in range(0, len(mono) - width + 1, hop):
+        y = mono[offset : offset + width]
+        y = y - y.mean()
+        rms = np.sqrt(np.mean(y * y))
+        if first and rms < 2 * level:
+            quiet = True
+        pos = left + offset
+        if rms < max(0.012, 3 * level):
+            pitches.clear()
+            continue
+        corr = np.correlate(y, y, "full")[width - 1 :]
+        power = np.r_[0.0, np.cumsum(y * y)]
+        norm = np.sqrt(power[width - lags] * (power[-1] - power[lags]))
+        score = corr[lags] / np.maximum(1e-16, norm)
+        i = int(score.argmax())
+        if score[i] < 0.75:
+            pitches.clear()
+            continue
+        # Reject pure sine sweeps, even if their pitch is changing.
+        spectrum = np.abs(np.fft.rfft(y * np.hanning(width))) ** 2
+        peak = int(spectrum.argmax())
+        concentration = spectrum[max(peak - 2, 0) : peak + 3].sum() / spectrum.sum()
+        pitches.append((sr / lags[i], concentration))
+        if not quiet:
+            if (len(pitches) >= 3 and pos + width <= right
+                    and max(v[1] for v in pitches[-3:]) < 0.95):
+                if not first:
+                    first = pos - 2 * hop
+            continue
+        if pos < after:
+            pitches.clear()
+            continue
+        # A sustained tone, static hum, or pitch octave errors are insufficient.
+        last = pitches[-4:]
+        if len(last) == 4:
+            hz, ratios = zip(*last)
+            if min(ratios) < 0.90 and 1.06 <= max(hz) / min(hz) <= 1.6:
+                # Preserve the lead-in up to a quiet window before actual voicing.
+                if first - left > round(0.36 * sr):
+                    return False
+                cut = first - round(0.14 * sr)
+                lead = x[cut:cut + round(0.06 * sr)].astype(np.float64)
+                if np.sqrt(np.mean(lead ** 2)) > 2 * level or _transient(x, sr, cut):
+                    return False
+                return cut
+    return False
+
+
+def _return_pair(text, seconds, m):
+    if not isinstance(text, str) or len(text) > 64:
+        return
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*-\s*([0-9]+(?:\.[0-9]+)?)\s*", text)
+    if not match:
+        return
+    t, u = map(float, match.groups())
+    if not (0 < t < u <= seconds + 0.01 and seconds - t <= 2.2
+            and seconds - u <= 0.85 and 0.55 <= min(u, seconds) - t <= 2.1):
+        return
+    # The caller already checked original/compiled scope. Limit the extra path
+    # to unadorned background beds without additional sound cues.
+    body = norm(m["prompt"] + " " + m["source_metadata"]["header"])
+    body = re.sub(r"\b(?:skin tones?|room tone|no crowd chatter|real-phone|recording supplies voice timbre only|"
+                  r"do not insert reference stills|spoken language is heard only|retain only user-specified physical)\b", " ", body)
+    tail = norm(m["source_metadata"]["tail"]).split("non_diegetic_music:")[0]
+    if not re.search(r"\b(?:room tone|ambience)\b", tail):
+        return
+    if re.search(
+        r"\b(?:birds?|animals?|notes?|piano|tone[s]?|melod\w*|horn\w*|engine\w*|"
+        r"whine\w*|alarm\w*|ring\w*|siren\w*|crowd\w*|radio|phone\w*|"
+        r"chord\w*|record\w*|instrument\w*|percussion|bass|drum\w*|"
+        r"hear\w*|murmur\w*|chant\w*|shutter\w*|buzz\w*|echo\w*|"
+        r"ping\w*|whistle\w*|clatter\w*|gun\w*|retain|sustain|dog\w*|mouth noise|"
+        r"chirp\w*|bark\w*|cat|meow\w*|traffic|squeak\w*|crash\w*|"
+        r"trumpet\w*|cello\w*|clarinet\w*|plays?|chirrup\w*|violin\w*|guitar\w*|sax\w*|flute\w*|orchestr\w*|tick\w*|"
+        r"add|insert|play|include|mute|muted|silence)\b",
+        body,
+    ):
+        return
+    return t, min(u, seconds)
+
+
+def _restore_intervals(x, sr, plan, idx, text, verify_vocal_reentry=False):
     if (
         sr != 32000
         or x.ndim != 2
@@ -195,6 +461,9 @@ def _restore_intervals(x, sr, plan, idx, text):
     if abs(len(x) - m["keep_count"] * sr / 24) > sr / 24 or not 2.7 <= len(x) / sr <= 8:
         return x, None
     pair = windows(text, len(x) / sr)
+    extra = pair is None and verify_vocal_reentry is True
+    if extra:
+        pair = _return_pair(text, len(x) / sr, m)
     if pair is None:
         return x, None
     t, u = pair
@@ -241,6 +510,12 @@ def _restore_intervals(x, sr, plan, idx, text):
         return x, None
     _, pos, size = min(choices)
     bed = x[pos : pos + size]
+    if extra:
+        level = np.sqrt((power[pos + size] - power[pos]) / size)
+        cut = _voiced_return(x, sr, t, u, level)
+        if not cut:
+            return x, None
+        start = cut
     fade = round(0.055 * sr)
     g = np.linspace(0, np.pi / 2, fade)[:, None]
 
@@ -455,7 +730,10 @@ class PPCSilentExpressionTail:
                 "mixed": ("BOOLEAN", {"forceInput": True}),
                 "intervals": ("STRING", {"lazy": True, "forceInput": True}),
             },
-            "optional": {"verify_local_picture_slots": ("BOOLEAN", {"default": False})},
+            "optional": {
+                "verify_local_picture_slots": ("BOOLEAN", {"default": False}),
+                "verify_vocal_reentry": ("BOOLEAN", {"default": False}),
+            },
         }
 
     RETURN_TYPES = ("AUDIO", "BOOLEAN")
@@ -471,7 +749,9 @@ class PPCSilentExpressionTail:
         p, i = status
         w = audio["waveform"]
         z, edit = _restore_intervals(
-            w[0].detach().cpu().float().numpy().T, 32000, p, i, intervals
+            w[0].detach().cpu().float().numpy().T, 32000, p, i, intervals,
+            verify_vocal_reentry=(kw.get("verify_vocal_reentry") is True
+                                  and _plain_bed(kw.get("source"), p["segments"][i])),
         )
         if not edit:
             return audio, False

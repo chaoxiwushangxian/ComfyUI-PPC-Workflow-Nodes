@@ -185,6 +185,31 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(self.plan, changed, "x", **self.flags)
 
+    def test_single_still_route_requires_exact_plan_and_typed_flags(self):
+        self.plan = self.plan.replace('"000001"', '"000010"')
+        self.outer["x"]["inputs"]["plan"] = self.plan
+        self.flags.update(flag4=True, flag5=False)
+        self.assertRegex(route._BOUND_SINGLE_STILL_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._BOUND_SINGLE_STILL_SHA256, route._BOUND_STATIC_PATHS_SHA256)
+        with self.assertRaises(ValueError):
+            self.obj.assemble(self.plan, self.outer, "x", **self.flags)
+        with patch.object(route, "_BOUND_SINGLE_STILL_SHA256", digest(self.plan)):
+            for i in range(64):
+                inputs = {f"flag{n}": bool(i & (32 >> n)) for n in range(6)}
+                result = self.obj.assemble(self.plan, self.outer, "x", **inputs)
+                chosen = i == 2
+                self.assertEqual(list(result["expand"]), ["a", "c"] if chosen else ["a", "b", "c"])
+                self.assertEqual(result["expand"]["c"].inputs["image"],
+                                 ["local.a", 1] if chosen else ["local.b", 0])
+            for bad in (0, None, "false", 1):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(self.plan, self.outer, "x", **dict(self.flags, flag0=bad))
+            with self.assertRaises(ValueError):
+                self.obj.assemble(self.plan + " ", self.outer, "x", **self.flags)
+            changed = {"x": {"class_type": "Unrelated", "inputs": {"plan": self.plan}}}
+            with self.assertRaises(ValueError):
+                self.obj.assemble(self.plan, changed, "x", **self.flags)
+
     def test_untrusted_plan_refused(self):
         with self.assertRaises(ValueError):
             self.obj.assemble(self.plan, self.outer, "x", **self.flags)

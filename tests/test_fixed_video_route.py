@@ -313,6 +313,35 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=0))
 
+    def test_join_trial_scopes_review_and_preserves_unselected_branch(self):
+        pin = "_JOIN_TRIAL_SHA256"
+        self.assertRegex(getattr(route, pin), r"^[a-f0-9]{64}$")
+        self.assertNotEqual(getattr(route, pin), route._SPEECH_GUARD_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["review"] = ["Review", {"current": ["a", 0]}]
+        spec["routes"]["000001"] = {
+            "order": ["a", "b", "review", "c"], "end": ["c", 0],
+            "links": {"review": {"current": ["b", 1]}, "c": {"image": ["review", 0]}},
+        }
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaises(ValueError):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, pin, digest(plan)):
+            for index in [1, 2, 1, 0, *range(64)]:
+                flags = {f"flag{n}": bool(index & (32 >> n)) for n in range(6)}
+                nodes = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                if index == 1:
+                    self.assertEqual(nodes["review"].inputs["current"], ["local.b", 1])
+                    self.assertEqual(nodes["c"].inputs["image"], ["local.review", 0])
+                else:
+                    self.assertEqual(nodes["review"].inputs["current"], ["local.a", 0])
+                    self.assertNotEqual(nodes["c"].inputs["image"], ["local.review", 0])
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=0))
+
     def test_untrusted_plan_refused(self):
         with self.assertRaises(ValueError):
             self.obj.assemble(self.plan, self.outer, "x", **self.flags)

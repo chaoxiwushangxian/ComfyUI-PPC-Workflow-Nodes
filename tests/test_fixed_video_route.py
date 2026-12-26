@@ -2174,3 +2174,49 @@ class RouteTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prompt["x"]["inputs"]["plan"] = plan
             self.stage(prompt, plan, False)
+
+    def test_strict_join_device_needs_exact_plan_and_preserves_review_controls(self):
+        key = "_STRICT_JOIN_DEVICE_SHA256"
+        self.assertRegex(getattr(route, key), r"^[0-9a-f]{64}$")
+        self.assertNotEqual(getattr(route, key), route._JOIN_CONTEXT_RELEASE_SHA256)
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        options = {"verify_onset_context": True, "shape_join_release": True, "prefer_cuda_review": True,
+                   "local_text_review": True, "protect_long_onset": True}
+        spec["base"]["c"][1].update(options)
+        for tag in ("spoken", "multiple", "spoken_multiple"):
+            spec[tag] = json.loads(json.dumps(spec["routes"]))
+            spec[tag]["000001"]["links"]["c"] = {"tag": tag}
+        prompt["x"]["inputs"]["plan"] = plan = json.dumps(spec)
+        first = dict(shot=0, segment_index=0, output_start=0, keep_count=4, model_frames=4,
+                     text="Hello", visual_only=False, native_audio=True, source_blocks=[0],
+                     speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        second = dict(first, shot=1, segment_index=1, output_start=4)
+        quiet = dict(second, speaker_units=[], visual_only=True)
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, key, digest(plan)):
+            args = self.stage(prompt, plan, False)
+            for i, (part, tag) in enumerate(((quiet, "multiple"), (second, "spoken_multiple"),
+                                              (dict(second, shot=0), "spoken"), (quiet, "multiple"))):
+                clock = json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice", count=2,
+                                        output_frames=8, segments=[first, part]))
+                graph = op.resume(clock, str(i), **args)["expand"]
+                chosen = graph["c"].inputs
+                self.assertEqual(chosen["tag"], tag)
+                for field in options:
+                    self.assertIs(chosen[field], True)
+            missing = json.loads(plan)
+            del missing["base"]["c"][1]["prefer_cuda_review"]
+            prompt["x"]["inputs"]["plan"] = stripped = json.dumps(missing)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, stripped, False)
+            for field in options:
+                edited_spec = json.loads(plan)
+                edited_spec["base"]["c"][1][field] = False
+                prompt["x"]["inputs"]["plan"] = edited = json.dumps(edited_spec)
+                with self.assertRaises(ValueError):
+                    self.stage(prompt, edited, False)
+        with self.assertRaises(ValueError):
+            prompt["x"]["inputs"]["plan"] = plan
+            self.stage(prompt, plan, False)

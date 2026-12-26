@@ -2032,3 +2032,51 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, edited, False)
+
+    def test_secondary_reference_batch_keeps_first_branch_and_slot_order(self):
+        self.assertRegex(route._SECONDARY_REFERENCE_BATCH_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._SECONDARY_REFERENCE_BATCH_SHA256, route._MIX_PREDICATE_PLAN_SHA256)
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        for name in ("spoken", "multiple", "spoken_multiple"):
+            spec[name] = json.loads(json.dumps(spec["routes"]))
+            row = spec[name]["000001"]
+            row["links"]["c"] = {"mode": name, "primary": ["b", 0]}
+            if "multiple" in name:
+                row["extra"] = {"bundle": ["Bundle", {"clock": ["a", 0], "scope": ["b", 0]}]}
+                row["order"].insert(2, "bundle")
+                for i in range(1, 9):
+                    row["links"]["c"]["image" + str(i)] = ["bundle", i]
+        prompt["x"]["inputs"]["plan"] = plan = json.dumps(spec)
+        first = dict(shot=0, segment_index=0, output_start=0, keep_count=4, model_frames=4,
+                     text="Hello", visual_only=False, native_audio=True, source_blocks=[0],
+                     speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        following = dict(first, shot=1, segment_index=1, output_start=4)
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_SECONDARY_REFERENCE_BATCH_SHA256", digest(plan)):
+            args = self.stage(prompt, plan, False)
+            for context, second, mode in (
+                    ("first", following, "spoken_multiple"), ("split", dict(following, shot=0), "spoken"),
+                    ("silent", dict(following, speaker_units=[]), "multiple"),
+                    ("overlap", dict(following, output_start=2), "spoken"),
+                    ("again", following, "spoken_multiple")):
+                stamp = json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice", count=2,
+                                        output_frames=8, segments=[first, second]))
+                graph = op.resume(stamp, context, **args)["expand"]
+                chosen = graph["c"].inputs
+                self.assertEqual(chosen["mode"], mode)
+                self.assertEqual(chosen["primary"], context)
+                if "multiple" in mode:
+                    self.assertEqual(graph["bundle"].inputs, {"clock": stamp, "scope": context})
+                    self.assertEqual([chosen["image" + str(i)] for i in range(1, 9)],
+                                     [["local.bundle", i] for i in range(1, 9)])
+                else:
+                    self.assertNotIn("bundle", graph)
+                    self.assertNotIn("image1", chosen)
+            with self.assertRaises(ValueError):
+                op.resume(stamp, "forced", **dict(args, section="multiple"))
+            spec["multiple"]["000001"]["links"]["c"]["image8"][1] = 7
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

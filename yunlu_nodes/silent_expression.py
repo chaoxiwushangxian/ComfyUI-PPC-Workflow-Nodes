@@ -516,6 +516,10 @@ def _restore_intervals(x, sr, plan, idx, text, verify_vocal_reentry=False):
         if not cut:
             return x, None
         start = cut
+    elif verify_vocal_reentry is True and _transient(x, sr, start):
+        # A near-end detection also replaces the lead-in, gaps and final release.
+        # Protect those samples even if the detector groups both bursts together.
+        return x, None
     fade = round(0.055 * sr)
     g = np.linspace(0, np.pi / 2, fade)[:, None]
 
@@ -656,7 +660,7 @@ def _mapped_scope(source, plan, live, idx):
 
 def qualified(
     audio, source, plan, live, enabled=False, previously_selected=True, mixed=True,
-    verify_local_picture_slots=False, **_
+    verify_local_picture_slots=False, verify_vocal_reentry=False, **_
 ):
     if enabled is not True or previously_selected is not False or mixed is not False:
         return
@@ -693,6 +697,9 @@ def qualified(
         ]:
             if p["segments"][i][k] != q[k]:
                 return
+        # Scope must not depend on where the detector ends its last interval.
+        if verify_vocal_reentry is True and not _plain_bed(source, p["segments"][i]):
+            return
         w = audio["waveform"]
         sr = audio["sample_rate"]
         if (
@@ -750,8 +757,7 @@ class PPCSilentExpressionTail:
         w = audio["waveform"]
         z, edit = _restore_intervals(
             w[0].detach().cpu().float().numpy().T, 32000, p, i, intervals,
-            verify_vocal_reentry=(kw.get("verify_vocal_reentry") is True
-                                  and _plain_bed(kw.get("source"), p["segments"][i])),
+            verify_vocal_reentry=kw.get("verify_vocal_reentry") is True,
         )
         if not edit:
             return audio, False

@@ -395,3 +395,45 @@ class VocalReentryTests(unittest.TestCase):
                     0.12 * torch.sin(2 * torch.pi * hz * torch.arange(3200) / 32000)
                     * torch.hann_window(3200))
                 self.expect_original(d)
+
+    def test_near_end_detection_preserves_authored_cues(self):
+        body = self.t.body
+        for cue in ("A harp is plucked.", "A siren rises.", "A duck quacks twice.",
+                    "A child plays the piano.", "An oboe swells.", "Unspecified event."):
+            self.t.body = body + " " + cue
+            d = self.sample()
+            self.assertEqual(self.node.check_lazy_status(**d, verify_vocal_reentry=True), [])
+            for text in ("2.18-3.25", "2.18-3.95", "2.18-2.60,2.72-3.95"):
+                self.expect_original(d, text=text)
+
+    def test_near_end_detection_protects_whole_edit_range(self):
+        for at in (2.14, 2.65, 2.92, 3.835):
+            for kind in ("impulse", "left", "right", "shared"):
+                d = self.sample()
+                i = round(at * 32000)
+                w = d["audio"]["waveform"]
+                if kind == "impulse":
+                    w[..., i:i + 100] += 0.65
+                else:
+                    if kind != "shared":
+                        w = w[:, int(kind == "right")]
+                    w[..., i:i + 3200] += (
+                        0.12 * torch.sin(2 * torch.pi * 880 * torch.arange(3200) / 32000)
+                        * torch.hann_window(3200))
+                for text in ("2.18-3.95", "2.18-2.60,2.72-3.95"):
+                    self.expect_original(d, text=text)
+
+    def test_near_end_normal_bed_and_legacy_selection(self):
+        d = self.sample()
+        for text in ("2.18-3.95", "2.18-2.60,2.72-3.95"):
+            original, used = self.node.apply(**d, intervals=text)
+            self.assertTrue(used)
+            for flag in (True, False, None, 1, "true"):
+                actual, applied = self.node.apply(**d, intervals=text, verify_vocal_reentry=flag)
+                self.assertTrue(applied)
+                self.assertTrue(torch.equal(original["waveform"], actual["waveform"]))
+        d["audio"]["waveform"][..., 92000:92160] += 0.65
+        self.expect_original(d, text="2.18-3.95")
+        for flag in (False, None, 1, "true"):
+            self.assertTrue(self.node.apply(
+                **d, intervals="2.18-3.95", verify_vocal_reentry=flag)[1])

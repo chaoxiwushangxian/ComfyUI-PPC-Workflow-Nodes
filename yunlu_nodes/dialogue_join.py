@@ -713,10 +713,48 @@ def _local_medium():
     return whisper.load_model(str(path), device="cpu")
 
 
-def _confirm_text(review, clips):
-    """Single local model lifetime. Every uncertainty requests the wired verifier."""
+def _read_join(model, path, pcm):
     import math
     import soundfile as sf
+
+    sf.write(str(path), pcm, 32000, subtype="PCM_16")
+    result = model.transcribe(
+        str(path), language="zh", initial_prompt="普通话，简体中文。",
+        word_timestamps=False, temperature=0, fp16=False, verbose=None)
+    segments = result["segments"]
+    if len(segments) != 1:
+        return None
+    seg = segments[0]
+    if (seg["temperature"] != 0
+            or not all(math.isfinite(seg[k]) for k in
+                       ("no_speech_prob", "avg_logprob", "compression_ratio"))
+            or seg["no_speech_prob"] >= 0.5 or seg["avg_logprob"] < -0.6
+            or seg["compression_ratio"] > 2.0):
+        return None
+    return result["text"], seg["text"]
+
+
+def _onset_views(model, path, pcm, previous, review, key):
+    """Check both sides with real quiet context and a separate silent lead-in."""
+    lead = previous["waveform"][0, :, -1280:].detach().cpu().numpy().T
+    if (lead.shape != (1280, 2) or not np.isfinite(lead).all()
+            or np.max(np.abs(lead)) > .013):
+        return None
+    agreed = None
+    for context in (lead, np.zeros((16000, 2), dtype=pcm.dtype)):
+        pair = _read_join(model, path, np.concatenate((context, pcm)))
+        if pair is None or not all(review.matches(key, value) for value in pair):
+            return None
+        if norm(pair[0]) != norm(pair[1]):
+            return None
+        if agreed is not None and norm(pair[0]) != norm(agreed):
+            return None
+        agreed = pair[0]
+    return agreed
+
+
+def _confirm_text(review, clips, previous=None):
+    """Single local model lifetime. Every uncertainty requests the wired verifier."""
     import tempfile
     from pathlib import Path
     import folder_paths
@@ -734,36 +772,37 @@ def _confirm_text(review, clips):
     if model is None:
         return None
     texts = []
+    recovered = False
     with tempfile.TemporaryDirectory(dir=folder_paths.get_temp_directory()) as folder:
         path = Path(folder) / "review.wav"
         for key, item in zip(PPCDialogueJoinReview.keys, clips):
             pcm = item["waveform"][0].detach().cpu().numpy().T
             if not np.isfinite(pcm).all():
                 return None
-            sf.write(str(path), pcm, 32000, subtype="PCM_16")
-            result = model.transcribe(
-                str(path), language="zh", initial_prompt="普通话，简体中文。",
-                word_timestamps=False, temperature=0, fp16=False, verbose=None)
-            segments = result["segments"]
-            if len(segments) != 1:
+            pair = _read_join(model, path, pcm)
+            if pair is None:
                 return None
-            seg = segments[0]
-            if prefix:
-                # Require the same extra prefix in the aggregate and segment
-                # transcript. Delegate every ambiguity to the wired review.
-                if (not review.matches(key, result["text"])
-                        or not review.matches(key, seg["text"])
-                        or norm(seg["text"]) != norm(result["text"])):
+            if (prefix and previous is not None and key == "full"
+                    and all(review.matches("after", value) for value in pair)):
+                # Only an exact clean reading can mask the initial event here.
+                # Confirm the same extra syllable in both contexts, and keep
+                # both original short probes and the unshifted preview checks.
+                extra = _onset_views(model, path, pcm, previous, review, key)
+                if extra is None:
                     return None
-            elif norm(result["text"]) != target or norm(seg["text"]) != target:
+                texts.append(extra)
+                recovered = True
+                continue
+            if prefix:
+                if (not all(review.matches(key, value) for value in pair)
+                        or norm(pair[0]) != norm(pair[1])):
+                    return None
+            elif any(norm(value) != target for value in pair):
                 return None
-            if (seg["temperature"] != 0
-                    or not all(math.isfinite(seg[k]) for k in
-                               ("no_speech_prob", "avg_logprob", "compression_ratio"))
-                    or seg["no_speech_prob"] >= 0.5 or seg["avg_logprob"] < -0.6
-                    or seg["compression_ratio"] > 2.0):
-                return None
-            texts.append(result["text"])
+            if recovered and key == "after":
+                if _onset_views(model, path, pcm, previous, review, key) is None:
+                    return None
+            texts.append(pair[0])
     return _TextReview(review, tuple(texts))
 
 
@@ -791,6 +830,7 @@ class PPCDialogueJoinProbe:
                 "local_text_review": ("BOOLEAN", {"default": False}),
                 "review_isolated_prefix": ("BOOLEAN", {"default": False}),
                 "delivered_text": ("STRING", {"forceInput": True}),
+                "verify_onset_context": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -801,6 +841,7 @@ class PPCDialogueJoinProbe:
 
     def inspect_join(self, **kwargs):
         local = kwargs.pop("local_text_review", False)
+        context = kwargs.pop("verify_onset_context", False)
         probe = propose_audio(**kwargs)
         x = kwargs["current"]
         if not probe:
@@ -809,7 +850,10 @@ class PPCDialogueJoinProbe:
         review = text if isinstance(text, _PrefixReview) else (text, x, clips[-1])
         if local is True and kwargs.get("protect_long_onset") is True:
             try:
-                checked = _confirm_text(review, clips)
+                if context is True and isinstance(review, _PrefixReview):
+                    checked = _confirm_text(review, clips, previous=kwargs["previous"])
+                else:
+                    checked = _confirm_text(review, clips)
             except (ImportError, AttributeError, KeyError, TypeError, IndexError,
                     OSError, ValueError, RuntimeError, StopIteration):
                 checked = None

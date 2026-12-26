@@ -691,3 +691,125 @@ class PrefixLocalReviewTests(unittest.TestCase):
             loader.assert_called_once()
         self.assertEqual(self.review.check_lazy_status(rv), ["full"])
         self.assertIs(self.review.choose(rv)[1], False)
+
+
+class OnsetWindowTests(unittest.TestCase):
+    def setUp(self):
+        case = PrefixLocalReviewTests()
+        case.setUp()
+        self.probe, self.review = case.probe, case.review
+        self.line = case.line
+        self.args = case.args | dict(verify_onset_context=True)
+        self.reply = case.result
+        self.clean = self.reply(self.line)
+        self.more = self.reply("很" + self.line)
+        self.sequence = [self.clean, self.more, self.more] + [self.clean] * 5
+
+    def run_reads(self, replies):
+        return LocalReviewTests.run_mock(self, replies)
+
+    def check_unchanged(self, replies):
+        rv, clips, model = self.run_reads(replies)
+        self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+        audio, applied = self.review.choose(rv, full=self.line)
+        self.assertIs(applied, False)
+        self.assertIs(audio, self.args["current"])
+        return model.transcribe.call_count
+
+    def test_offsets_are_verification_only(self):
+        original = self.args["current"]["waveform"].clone()
+        rv, clips, model = self.run_reads(self.sequence)
+        audio, applied = self.review.choose(rv)
+        self.assertTrue(applied)
+        self.assertEqual(model.transcribe.call_count, 8)
+        self.assertEqual(self.review.check_lazy_status(rv), [])
+        self.assertIs(audio, clips[-1])
+        self.assertTrue(torch.equal(self.args["current"]["waveform"], original))
+        w = audio["waveform"]
+        self.assertEqual(w.shape, original.shape)
+        self.assertTrue(torch.equal(w[..., 5760:], original[..., 5760:]))
+        self.assertLess(w[..., 640:3840].abs().max().item(), .002)
+
+    def test_opt_in_and_unambiguous_old_path(self):
+        optional = self.probe.INPUT_TYPES()["optional"]
+        self.assertEqual(list(optional)[-1], "verify_onset_context")
+        self.assertEqual(optional["verify_onset_context"], ("BOOLEAN", {"default": False}))
+        rv, _, model = self.run_reads([self.more] + [self.clean] * 3)
+        self.assertEqual(model.transcribe.call_count, 4)
+        self.assertTrue(self.review.choose(rv)[1])
+        for flag in (False, 1, None, "true"):
+            self.args["verify_onset_context"] = flag
+            self.assertEqual(self.check_unchanged([self.clean]), 1)
+
+    def test_independent_windows_and_corrected_audio_must_agree(self):
+        for j in range(8):
+            for bad in (self.reply("走" + self.line), self.reply("啊" + self.line),
+                        self.reply(self.line[:1] + self.line), self.reply("不确定"),
+                        dict(self.clean, segments=[]), dict(self.clean, text=None),
+                        dict(self.clean, segments=[dict(self.clean["segments"][0],
+                             no_speech_prob=float("nan"))]), RuntimeError("failed")):
+                if j == 0 and bad == self.reply("走" + self.line):
+                    continue
+                reads = self.sequence.copy()
+                reads[j] = bad
+                self.check_unchanged(reads)
+        for j in (1, 2):
+            reads = self.sequence.copy()
+            reads[j] = self.clean
+            self.assertEqual(self.check_unchanged(reads), j + 1)
+        for j in (3, 4, 5, 6, 7):
+            reads = self.sequence.copy()
+            reads[j] = self.more
+            self.assertEqual(self.check_unchanged(reads), j + 1)
+
+    def test_no_processing_protected_lines(self):
+        with patch.object(join, "_local_medium") as load:
+            for k in ("mixed", "narration", "visual", "special"):
+                rv, *_ = self.probe.inspect_join(**(self.args | {k: True}))
+                self.assertIs(self.review.choose(rv)[0], self.args["current"])
+            for cue in ("Keep the opening sound.", "停顿，换气。", "Pause.", "She coughs."):
+                args = self.args | dict(delivered_text=cue + " " + self.args["delivered_text"])
+                rv, *_ = self.probe.inspect_join(**args)
+                self.assertIs(self.review.choose(rv)[0], self.args["current"])
+            load.assert_not_called()
+
+    def test_contexts_use_only_quiet_tail_and_silence_for_review(self):
+        model = Mock()
+        model.transcribe.side_effect = self.sequence
+        sf = types.SimpleNamespace(write=Mock())
+        deps = {"folder_paths": types.SimpleNamespace(get_temp_directory=lambda: "."),
+                "soundfile": sf}
+        prev = self.args["previous"]["waveform"]
+        prev[..., -1280:] = .001
+        with patch.dict(sys.modules, deps), patch.object(join, "_local_medium", return_value=model):
+            rv, *clips = self.probe.inspect_join(**self.args)
+        self.assertTrue(self.review.choose(rv)[1])
+        writes = [c.args[1] for c in sf.write.call_args_list]
+        for n, offset in ((0, 1), (5, 6)):
+            self.assertTrue((writes[offset][:1280] == .001).all())
+            self.assertFalse(writes[offset+1][:16000].any())
+            self.assertTrue((writes[offset][1280:] == writes[n]).all())
+            self.assertTrue((writes[offset+1][16000:] == writes[n]).all())
+        self.assertTrue(torch.all(prev[..., -1280:] == .001))
+
+    def test_tail_transient_or_inconsistent_local_readings(self):
+        p = self.args["previous"]["waveform"]
+        p[..., -20] = .02
+        self.assertEqual(self.check_unchanged([self.clean]), 1)
+        p.zero_()
+        for j in range(8):
+            for k, v in (("no_speech_prob", .5), ("avg_logprob", -.61),
+                         ("compression_ratio", 2.1), ("temperature", .1),
+                         ("text", "意外" + self.line)):
+                replies = self.sequence.copy()
+                value = replies[j]
+                replies[j] = dict(value, segments=[dict(value["segments"][0], **{k: v})])
+                self.assertEqual(self.check_unchanged(replies), j + 1)
+
+    def test_no_extra_passes_on_regular_short_transient(self):
+        case = LocalReviewTests()
+        case.setUp()
+        case.args["verify_onset_context"] = True
+        rv, clips, model = case.run_mock([case.good] * 4)
+        self.assertEqual(model.transcribe.call_count, 4)
+        self.assertTrue(case.review.choose(rv)[1])

@@ -732,7 +732,7 @@ class OnsetWindowTests(unittest.TestCase):
 
     def test_opt_in_and_unambiguous_old_path(self):
         optional = self.probe.INPUT_TYPES()["optional"]
-        self.assertEqual(list(optional)[-3:], ["verify_onset_context", "prefer_cuda_review", "shape_join_release"])
+        self.assertEqual(list(optional)[-4:], ["verify_onset_context", "prefer_cuda_review", "shape_join_release", "verify_scoped_framing"])
         self.assertEqual(optional["verify_onset_context"], ("BOOLEAN", {"default": False}))
         rv, _, model = self.run_reads([self.more] + [self.clean] * 3)
         self.assertEqual(model.transcribe.call_count, 4)
@@ -1075,3 +1075,256 @@ class ShortReleaseTests(unittest.TestCase):
             a, b = self.pair()
         self.assertIsInstance(b[0], join._PrefixReview)
         self.assertTrue(torch.equal(a[-1]["waveform"], b[-1]["waveform"]))
+
+class FramingProjectionTests(unittest.TestCase):
+    def setUp(self):
+        self.base = JoinTests()
+        self.base.setUp()
+        self.base.wave[..., 2240:3840] = 0
+        self.kept = "A portrait study. The speaking shots stay frontal."
+        self.suffix = ", while the final scenes show a wide view and a still portrait"
+        self.title = "subject_definitions:\n<Subject 1> is the presenter. Voice timbre only."
+        self.text = self.base.b["action_provenance"][0]["raw_dialogue"]
+
+    def sample(self, *, extra="", on=True, kept=None, removed=None):
+        kept = kept or self.kept
+        full = kept[:-1] + (removed or self.suffix) + "."
+        body = ("\nretention_analysis:\nOnly the product.\ndetailed_description:\n"
+                "[Shot 1]\n<Subject 1> (S1) speaks softly: " + self.text +
+                "\nnon_diegetic_music:\nNone.")
+        start = self.title + "\nsummary:\n"
+        self.base.b["source_metadata"]["header"] = start + full
+        self.base.b["prompt"] = start + full + body
+        return self.base.args() | dict(
+            review_isolated_prefix=True, protect_long_onset=True,
+            verify_scoped_framing=on, delivered_text=start + kept + extra + body)
+
+    def unchanged(self, args):
+        review, *clips = self.base.probe.inspect_join(**args)
+        self.assertFalse(self.base.review.check_lazy_status(review))
+        self.assertTrue(all(x is args["current"] for x in clips))
+
+    def test_opt_in(self):
+        ports = self.base.probe.INPUT_TYPES()["optional"]
+        self.assertEqual(ports["verify_scoped_framing"], ("BOOLEAN", {"default": False}))
+        args = self.sample()
+        args.pop("verify_scoped_framing")
+        self.unchanged(args)
+        for flag in (False, None, 0, 1, "true", []):
+            self.unchanged(self.sample(on=flag))
+
+    def test_only_reaches_review(self):
+        for suffix in (self.suffix, "; the ending views include a side view",
+                       ", and the closing shots move to a garden angle before a brief close-up"):
+            args = self.sample(removed=suffix)
+            r, *_ = self.base.probe.inspect_join(**args)
+            self.assertTrue(self.base.review.check_lazy_status(r))
+            reads = dict.fromkeys(self.base.review.keys, self.base.b["text"])
+            self.assertTrue(self.base.review.choose(r, **reads)[1])
+            for k in reads:
+                v, ok = self.base.review.choose(r, **(reads | {k: "完全不同"}))
+                self.assertFalse(ok)
+                self.assertIs(v, args["current"])
+
+    def test_unrecognized_direction(self):
+        for cue in (" Keep the first syllable.", " Then he sighs.", " Wait.",
+                    " A bell rings.", "\n[Shot 2]", " 请保留原声。", " <Audio 2>",
+                    " and a singer", " and another line", " in silence"):
+            self.unchanged(self.sample(removed=self.suffix+cue))
+            self.unchanged(self.sample(extra=cue))
+        for head in ("He may sing.", "Do not omit a word.", "A series of wide shots."):
+            self.unchanged(self.sample(kept=head))
+
+    def test_cross_source(self):
+        for edit in ("plan", "live", "both"):
+            args = self.sample()
+            for k in ("plan", "live"):
+                if edit not in ("both", k):
+                    continue
+                data = json.loads(args[k])
+                row = data if k == "live" else data["segments"][1]
+                row["source_metadata"]["header"] = self.title
+                args[k] = json.dumps(data)
+            self.unchanged(args)
+        for before, after in (("[Shot 1]", "[Shot 2]"), ("summary:", "summary:\nsummary:"),
+                              ("speaks softly", "speaks now"), ("<Subject 1>", "<Subject 2>"),
+                              ("Only the product.", "Wait before speaking.")):
+            args = self.sample()
+            args["delivered_text"] = args["delivered_text"].replace(before, after)
+            self.unchanged(args)
+
+    def test_summary_scope_and_sound(self):
+        for cue in ("The current shot is the final shot.", "The ending views start with this shot.",
+                    "The final scenes include this speaking shot.", "Let the opening breath remain audible.",
+                    "The first sound is a short chime.", "Preserve the opening gasp.",
+                    "A flute note precedes each line.", "He sighs before every sentence.",
+                    "Start with a whispered word.", "A bell rings.", "A new instruction.",
+                    "A note.", "Keep the pause.", "先轻声说好。"):
+            self.unchanged(self.sample(kept=cue + " The speaking shots stay frontal."))
+            args = self.sample()
+            for where in ("header", "prompt"):
+                altered = args.copy()
+                for k in ("plan", "live"):
+                    data = json.loads(args[k])
+                    row = data if k == "live" else data["segments"][1]
+                    target = row["source_metadata"] if where == "header" else row
+                    target[where] = target[where].replace("summary:\n", "summary:\n"+cue+"\n")
+                    altered[k] = json.dumps(data)
+                if where == "prompt":
+                    altered["delivered_text"] = args["delivered_text"].replace(
+                        "summary:\n", "summary:\n"+cue+"\n")
+                self.unchanged(altered)
+
+    def test_general_visual_language(self):
+        for head in ("A portrait study.", "One man in a brown jacket at a desk.",
+                     "An outdoor terrace with a garden. Framing stays medium close;"):
+            a = self.sample(kept=head+" The dialogue scenes are direct-address pieces.")
+            if "Framing stays" in head:
+                # The current shot has no scale with which to check this claim.
+                self.unchanged(a)
+                continue
+            r, *_ = self.base.probe.inspect_join(**a)
+            self.assertTrue(self.base.review.check_lazy_status(r))
+
+    def test_directives_outside_the_synopsis(self):
+        for cue in ("A flute note precedes each line.", "The current shot is the final shot.",
+                    "The final scenes include this speaking shot.", "A horn sounds.",
+                    "She holds a long A-flat as the line begins.",
+                    "Her fixed speaking source is (S2), with voice identity referenced by <Audio 2>.",
+                    "This shot is a back view.", "A back view throughout.", "All shots are wide shots.",
+                    "A soft A-flat as the line begins.", "A single shot as the line begins.",
+                    "All scenes must begin with a chime.", "Unknown cue.", "钟声。"):
+            for where in ("retention", "header", "duplicate", "action", "tail"):
+                def change(text):
+                    if where == "retention":
+                        return text.replace("Only the product.", cue)
+                    if where == "header":
+                        return text.replace("summary:", cue+"\nsummary:")
+                    if where == "duplicate":
+                        frame = "Medium shot. " + cue + "\n"
+                        added = "One continuous shot, already established from the first frame. "
+                        return text.replace("summary:\n", "summary:\n"+added+frame).replace(
+                            "[Shot 1]\n", "[Shot 1]\n"+frame)
+                    return text
+
+                args = self.sample()
+                for k in ("plan", "live"):
+                    data = json.loads(args[k])
+                    row = data if k == "live" else data["segments"][1]
+                    row["prompt"] = change(row["prompt"])
+                    meta = row["source_metadata"]
+                    if where == "header":
+                        meta["header"] = change(meta["header"])
+                    if where == "action":
+                        row["action_provenance"][0]["original_action"] += " "+cue
+                    if where == "tail":
+                        meta["tail"] = cue+" "+meta["tail"]
+                    args[k] = json.dumps(data)
+                args["delivered_text"] = change(args["delivered_text"])
+                with self.subTest(cue=cue, where=where):
+                    self.unchanged(args)
+
+    def test_typed_speaker_and_block(self):
+        for key in ("voice", "source_block"):
+            for value in (True, 1.0, "1", None, False):
+                args = self.sample()
+                live = json.loads(args["live"])
+                live["speaker_units"][0][key] = value
+                args["live"] = json.dumps(live)
+                self.unchanged(args)
+
+    def test_camera_direction(self):
+        for cue in ("The camera stays behind the presenter throughout.",
+                    "Only the presenter from behind.", "Medium shot from behind the presenter.",
+                    "Medium shot from the side.", "Medium shot from the back."):
+            self.unchanged(self.sample(kept=cue + " The speaking shots stay frontal."))
+            for key in ("Only the product.", "[Shot 1]\n"):
+                args = self.sample()
+
+                def apply(text):
+                    return text.replace(key, (key if key.startswith("[") else "") + cue + "\n")
+
+                for k in ("plan", "live"):
+                    data = json.loads(args[k])
+                    row = data if k == "live" else data["segments"][1]
+                    row["prompt"] = apply(row["prompt"])
+                    args[k] = json.dumps(data)
+                args["delivered_text"] = apply(args["delivered_text"])
+                self.unchanged(args)
+
+    def test_positive_camera_clauses(self):
+        for pose in ("frontal view", "frontal", "facing the camera", "front-facing view",
+                     "no frontal view", "never frontal", "without a frontal view",
+                     "no longer frontal", "frontal at first", "not frontal", "non-frontal"):
+            for camera in ("fixed camera", "static camera", "no fixed camera",
+                           "never static camera", "no longer a fixed camera"):
+                args = self.sample()
+                cue = f"Medium shot, {pose}, {camera}."
+
+                def insert(text):
+                    return text.replace("[Shot 1]\n", "[Shot 1]\n"+cue+"\n")
+
+                for k in ("plan", "live"):
+                    data = json.loads(args[k])
+                    row = data if k == "live" else data["segments"][1]
+                    row["prompt"] = insert(row["prompt"])
+                    args[k] = json.dumps(data)
+                args["delivered_text"] = insert(args["delivered_text"])
+                if (pose in ("frontal view", "frontal", "facing the camera", "front-facing view")
+                        and camera in ("fixed camera", "static camera")):
+                    review, *_ = self.base.probe.inspect_join(**args)
+                    self.assertTrue(self.base.review.check_lazy_status(review), cue)
+                else:
+                    self.unchanged(args)
+
+    def test_global_camera_scope(self):
+        for cue in ("A wide view throughout.", "A handheld camera throughout.",
+                    "The camera stays on the product throughout.", "A fixed camera throughout.",
+                    "A woman appears throughout in a wide view.", "A close view.",
+                    "Framing stays mostly medium close with fixed camera and slow push-ins.",
+                    "A portrait study."):
+            args = self.sample(kept=cue+" The speaking shots stay frontal.")
+
+            def insert(text):
+                return text.replace("[Shot 1]\n", "[Shot 1]\nMedium shot, frontal view, fixed camera.\n")
+
+            for k in ("plan", "live"):
+                data = json.loads(args[k])
+                row = data if k == "live" else data["segments"][1]
+                row["prompt"] = insert(row["prompt"])
+                args[k] = json.dumps(data)
+            args["delivered_text"] = insert(args["delivered_text"])
+            if cue == "A portrait study.":
+                review, *_ = self.base.probe.inspect_join(**args)
+                self.assertTrue(self.base.review.check_lazy_status(review))
+            else:
+                self.unchanged(args)
+
+    def test_single_consistent_camera_across_projections(self):
+        good = "Medium shot, frontal view, fixed camera with a slow push-in."
+        other = "Close-up shot, frontal view, locked camera."
+        for preferred in (True, False):
+            for sep in (" ", "\n", "\n\n"):
+                for lines in ((good, other), (other, good), (good, good), (good,)):
+                    for source in ("", "original_action", "reference_mapped_action"):
+                        kept = "A portrait study. "
+                        if preferred:
+                            kept += "Framing stays mostly medium with fixed camera and slow push-ins. "
+                        args = self.sample(kept=kept+"The speaking shots stay frontal.")
+
+                        def insert(text):
+                            return text.replace("[Shot 1]\n", "[Shot 1]\n"+sep.join(lines)+"\n")
+
+                        for key in ("plan", "live"):
+                            data = json.loads(args[key])
+                            row = data if key == "live" else data["segments"][1]
+                            row["prompt"] = insert(row["prompt"])
+                            if source:
+                                row["action_provenance"][0][source] = other+" The subject speaks."
+                            args[key] = json.dumps(data)
+                        args["delivered_text"] = insert(args["delivered_text"])
+                        if len(lines) == 1 and not source:
+                            review, *_ = self.base.probe.inspect_join(**args)
+                            self.assertTrue(self.base.review.check_lazy_status(review))
+                        else:
+                            self.unchanged(args)

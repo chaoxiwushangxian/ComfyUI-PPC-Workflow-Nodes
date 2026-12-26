@@ -401,7 +401,411 @@ def _same_script(plan, delivered, dialogue):
     return bool(expected) and content(delivered) == expected
 
 
-def _only_scripted_line(left, right, live, delivered):
+# A direct-address shot may omit a list of visual compositions explicitly
+# reserved for the closing shots. Do not generalize this to free-form edits.
+_VIEW = (r"(?:(?:a|an|the) )?(?:(?:final|brief|quiet|slow|still|static|full[- ]body|wide|"
+         r"walking|walkway|back|rear|side|profile|outdoor|close|long|medium|distant|"
+         r"rear[- ]facing|overhead|establishing|close[- ]up|scenic|landscape|product|"
+         r"detail|reverse|tracking|empty|street|garden|room|exterior|interior|"
+         r"full[- ]length|panoramic) ){0,4}"
+         r"(?:view|shot|angle|wide|close[- ]up|portrait|frame|panorama|smile|cutaway)")
+_PRESENT = re.compile(
+    r"[.;] the (?:spoken|speaking|dialogue|talking) (?:shots|scenes|segments) "
+    r"(?:are|remain|stay) (?:all )?(?:direct[- ]address|direct[- ]to[- ]camera|"
+    r"front[- ]facing|frontal|talking[- ]head|to[- ]camera)"
+    r"(?: pieces| shots| views| portraits| segments)?\Z", re.I | re.ASCII)
+_ENDING = re.compile(
+    r"(?:, and |, while |; |\. )the (?:closing|ending|final) (?:shots|scenes|views) "
+    r"(?:open out into|open into|widen to|cut to|show|move to|switch to|are|feature|"
+    r"consist of|include) " + _VIEW +
+    r"(?:(?: and | before | then | followed by |, then |, and |, )" + _VIEW + r"){0,4}",
+    re.I | re.ASCII)
+
+
+# No open-ended prose in a summary that changes between planning and delivery.
+# A location, wardrobe, colour or camera description may stay. Any uncertain
+# token, including a sound instruction or a second time scope, vetoes the edit.
+_VISUAL_WORDS = frozenset("""
+a an the and of in on at to with under near by from against
+one sole woman man adult presenter person subject model appears throughout
+short long straight wavy curly hair eye eyes face glasses round square frame
+thin thick small large tall dark bright deep pale light red orange yellow green
+blue brown black white gray grey golden beige purple pink emerald navy silver
+off red-brown off-white black-and-white round-frame square-frame long-sleeve
+short-sleeve polka-dot wide-leg jacket coat blazer hat top sweater dress shirt
+sleeves skirt scarf neck sneakers shoes flat boots trousers pants jeans
+portrait study natural vertical horizontal phone real-phone travel travel-vlog
+footage image view scenic scenery landscape still detail product interior
+exterior outdoor indoor setting background space stone wood wooden metal
+faux-wood concrete brick wall window desk table room studio garden office street
+terrace deck observation platform path bridge posts railing rope-net paving
+stone-slab layered sky distant mountain mountains forest cliffs canyon bay
+sea lake river water snow cloud clouds sunlight autumn spring summer winter
+morning evening crisp clear soft warm cool color colours colors skin
+framing stays mostly medium wide close tight camera fixed static locked
+handheld faintly slowly very slow push-in push-ins zoom-in smooth
+""".split())
+
+
+def _visual_text(text):
+    text = re.sub(r"\bskin tones\b", "skin", text, flags=re.I | re.ASCII)
+    text = re.sub(r"\b[1-9][0-9]?:[1-9][0-9]?\b", "", text)
+    if not re.fullmatch(r"[a-zA-Z.,; \t\n\r—-]+", text):
+        return False
+    words = re.findall(r"[A-Za-z]+(?:-[A-Za-z]+)*", text.lower())
+    if set(words) & {"behind", "side", "back", "rear", "profile", "over", "beside"}:
+        return False
+    return bool(words) and all(word in _VISUAL_WORDS for word in words)
+
+
+def _scoped_summary(text, dialogue):
+    lines = text.splitlines()
+    labels = ("summary:", "retention_analysis:", "detailed_description:", "[Shot 1]")
+    if any(lines.count(tag) != 1 for tag in labels):
+        return None
+    a, b, c, d = (lines.index(tag) for tag in labels)
+    if not (a + 1 < b < c < d):
+        return None
+    body = "\n".join(lines[d+1:]).strip()
+    if dialogue not in body and not (dialogue[-5].isalnum()
+                                     and dialogue[:-4] + ".</d>" in body):
+        return None
+    # The only other permissible summary lines are a duplicated current
+    # framing and its speaker attribution. Do not ignore extra summary lines.
+    prefix = lines[a+1:b-1]
+    if prefix:
+        label = "One continuous shot, already established from the first frame. "
+        body_lines = body.splitlines()
+        if (len(prefix) > 2 or len(body_lines) < 2 or prefix[0] != label + body_lines[0]
+                or not re.match(r"(?:Medium close|Medium|Close-up|Tight medium|Chest-up|Waist-up) "
+                                r"(?:shot|view|portrait)\b", body_lines[0])):
+            return None
+        if len(prefix) == 2 and not (
+                re.fullmatch(r"<Subject 1> \(S[1-9][0-9]?\) speaks[^:<>]{0,120}:", prefix[1])
+                and body_lines[1].startswith(prefix[1] + " <d>")):
+            return None
+    return lines[b-1].strip()
+
+
+# All directions outside the one proven visual omission remain material.
+# Strip only typed references, fixed compiler clauses and complete role phrases.
+_PHYSICAL = _VISUAL_WORDS | frozenset("""
+this that it and or is are has can be for only no never with without into which their
+her his she he they its own one sole all single each every several people presenter
+reference sheet used identity appearance roles original user uploaded references
+declared supplies anchor placement fixes treated as inside listed accessories worn
+clothing same bag hats down crossbody figures carry stay split people pictures
+height surface layering composition held across ratio daylight space ground walkway
+standing position rail cliff stone slab open space retained use already established
+described frame continuous shot shots detail product cards person
+straight curly body waist chest shoulders face eyes mouth head hands hand back arms
+fingers open palms up raised out forward spread facing both naturally lifted
+left right stands sitting sits sides side front place center near
+smile smiles expression relaxed brows corners sincere emphatic calm gentle happy
+appears holds front frontal fixed angled angled view
+shadows sunlight reflection above below beyond behind slightly extremely slowly
+steady motion framed angle depth modeling contrasts gives shade fill physical
+model camera camera-facing single framing ground under still space texture
+gesture single torso across direct study hair glasses on axis him them
+dot faux keeps leg multi net polka real rope screen sleeve those vlog push
+""".split())
+_SAFE_LABEL = re.compile(
+    r"<Subject 1> \(S[1-9][0-9]?\) speaks(?: softly| in (?:a|an) "
+    r"(?:(?:gentle|sincere|calm|relaxed|friendly|wistful|confident|encouraging|bright|"
+    r"soft|warm|measured|quiet|happy|healing|tender|relieved|emphatic),? ){1,3}"
+    r"tone(?: with a smile in (?:her|his) voice)?)?:")
+_TRACK = re.compile(
+    r"(?:Her|His) fixed speaking source is \(S([1-9][0-9]?)\), with voice identity "
+    r"referenced by <Audio ([1-9][0-9]?)>\.")
+_BED = re.compile(
+    r"(?:Low |Quiet )?(?:nonverbal )?room tone\.|"
+    r"(?:Low|Soft|Quiet), nonverbal (?:outdoor|indoor|street|city|country|canyon|forest|studio|"
+    r"mountain|garden|office|room) (?:location )?ambience(?: runs throughout)?"
+    r"(?:: a (?:light|soft) (?:mountain|sea|summer|gentle|garden|forest|morning) breeze"
+    r"(?:, soft open-air space)?(?:, and a faint distant outdoor hush)?"
+    r"(?: kept beneath every spoken line)?)?\.|"
+    r"(?:Dialogue|Speech) (?:stays|remains) (?:clearly )?in front and (?:fully )?"
+    r"(?:intelligible|clear), with no (?:crowd|background) (?:chatter|talk), no (?:street|vendor) "
+    r"calls, and no (?:speech-like )?background voices(?: at any point)?\.")
+
+
+_COMPOUNDS = frozenset("""
+on-screen screen-left screen-right short-sleeve long-sleeve wide-leg short-sleeved
+long-sleeved round-frame square-frame polka-dot black-and-white red-brown off-white
+front-view observation-deck back-view rope-net faux-wood real-phone travel-vlog
+multi-angle blue-gray stone-slab push-in side-front light-and-shade close-up
+""".split())
+
+
+def _physical(description):
+    description = re.sub(r"<Picture [1-9][0-9]?>|\b[1-9][0-9]?:[1-9][0-9]?\b", " ", description)
+    description = re.sub(r"\b(woman|man)'s\b", r"\1", description)
+    description = re.sub(r"\bskin tones\b", "skin", description)
+    if not re.fullmatch(r"[a-zA-Z.,;: \t—-]+", description):
+        return False
+    words = re.findall("[a-z]+(?:-+[a-z]+)*", description.lower())
+    return bool(words) and all(w in (_COMPOUNDS if "-" in w else _PHYSICAL) for w in words)
+
+
+def _direction(sentence, section, voice):
+    # Only an identity definition may carry an audio reference. Independently
+    # validate both indices; a claim of voice identity is not a visual fact.
+    if re.search(r"(?i)\b(?:behind|beside|away|backwards|profile|turned|turns|rear|"
+                 r"reverse|silhouette|hidden|obscured|blocked|(?<!front-)facing (?!forward|the camera,)|"
+                 r"from (?:the )?(?:side|back|right|left)|side view|side shot)\b", sentence):
+        return False
+    if section == "subject_definitions":
+        if _TRACK.fullmatch(sentence):
+            return _TRACK.fullmatch(sentence).groups() == (voice, voice)
+        if sentence == "The recording supplies voice timbre only, never source dialogue.":
+            return True
+        if sentence == "Voice timbre only.":
+            return True
+        if sentence.startswith("<Subject 1>"):
+            sentence = sentence[len("<Subject 1>"):]
+        elif not sentence.startswith("<Picture "):
+            return False
+    elif section == "retention_analysis":
+        if sentence.startswith("Only the ") and not (
+                sentence == "Only the product."
+                or re.match(r"Only the (?:woman|man)'s own listed ", sentence)):
+            return False
+        if sentence == ("The spoken voice in the dialogue shots is held as one consistent "
+                         "timbre and natural speaking pace, used for the spoken lines only."):
+            return True
+        if not re.match(
+            r"(?:Only the |The single |The sole |Vertical |Horizontal |Natural |"
+            r"<Picture [1-9][0-9]?> |Declared uploaded references, |A portrait |An outdoor )",
+            sentence):
+            return False
+    elif section == "action":
+        if sentence == "The subject speaks.":
+            return True
+        if re.match(r"(?:Medium close|Medium|Close-up|Tight medium|Chest-up|Waist-up) "
+                    r"(?:shot|view|portrait)\b", sentence):
+            return bool(re.fullmatch(
+                r"(?:Medium close|Medium|Close-up|Tight medium|Chest-up|Waist-up) "
+                r"(?:shot|view|portrait)(?: framed from (?:above )?the "
+                r"(?:chest|shoulders|waist))?, "
+                r"(?:frontal(?: view| camera position)?|front-facing(?: view)?|facing the camera)"
+                r"(?: with a (?:slightly )?angled camera position)?, "
+                r"(?:static|fixed|locked) camera"
+                r"(?: with (?:a|an) (?:(?:extremely|very) )?slow push-in)?\.", sentence))
+        if re.search(r"(?i)\b(?:camera|frontal|shot|view|portrait|no|never|without)\b", sentence):
+            return False
+        if sentence.startswith("One continuous shot, already established from the first frame. "):
+            return False
+        if not re.match(
+            r"(?:(?:Medium close|Medium|Close-up|Tight medium|Chest-up|Waist-up) (?:shot|view|portrait)\b"
+            r"|(?:She|He) (?:stands|sits|faces)\b|(?:Both hands|Her hands|His hands|The hands)\b"
+            r"|(?:Calm|Sincere|Warm|Relaxed|Gentle|Happy|Soft|Bright|Emphatic)\b"
+            r"|(?:Side-front |Soft |Natural |Bright )?(?:sunlight|light|lighting)\b|A portrait study\.)", sentence):
+            return False
+        sentence = re.sub(
+            r"; the gesture is already in place as the line begins and holds through the final word\.$",
+            ".", sentence)
+        if re.search(r"\b(?:shot|shots|back|wide|away|holds|flat|all|every|throughout)\b",
+                     re.sub(r"^.{0,14}?\bshot\b", "", sentence), re.I):
+            return False
+    else:
+        return False
+    if re.search(r"(?i)\b(?:no|never|without|camera|frontal)\b", sentence):
+        if not (section in ("subject_definitions", "retention_analysis")
+                and sentence.startswith("<Picture ")
+                and re.search(r"never (?:split into several people|treated as several people)\.$", sentence)
+                and not re.search(r"(?i)\b(?:no|without|camera|frontal)\b", sentence)
+                and sentence.lower().count("never") == 1):
+            return False
+    # Only an assigned image may describe a rear composition.
+    if re.search(r"(?i)\b(?:back|rear|wide|away|profile|flat|holds|throughout)\b", sentence):
+        rest = sentence.replace("wide-leg", "").replace("flat shoes", "")
+        if rest.startswith("<Picture "):
+            rest = re.sub(r"\bback-view (?:framing|composition)\b", "", rest)
+        if re.search(r"(?i)\b(?:back|rear|wide|away|profile|flat|holds|throughout)\b", rest):
+            return False
+    return _physical(sentence)
+
+
+def _screen_directions(text, dialogue, summary, voice, kind, cameras):
+    camera = None
+    if not isinstance(text, str) or len(text) > 24000:
+        return False
+    section = {"action": "action", "tail": "overall_soundscape"}.get(kind, "")
+    header = kind == "header"
+    if header:
+        pos = text.splitlines()
+        if "summary:" not in pos:
+            return False
+        # The full metadata synopsis was already validated separately.
+        at = pos.index("summary:")
+        stop = pos.index("retention_analysis:") if "retention_analysis:" in pos else len(pos)
+        text = "\n".join(pos[:at] + pos[stop:])
+    seen = set()
+    identity = False
+    assigned = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or _fixed_clause(line):
+            continue
+        if line in ("subject_definitions:", "retention_analysis:", "detailed_description:",
+                    "overall_soundscape:", "non_diegetic_music:", "summary:"):
+            if line in seen or (line == "summary:" and kind != "prompt"):
+                return False
+            if kind == "action" or (kind == "tail" and line != "non_diegetic_music:"):
+                return False
+            if header and line not in ("subject_definitions:", "retention_analysis:"):
+                return False
+            seen.add(line)
+            section = line[:-1]
+            continue
+        if re.fullmatch(r"\[Shot [1-9][0-9]*\]", line):
+            section = "action"
+            continue
+        if section == "summary":
+            # Already compared to the exact body and bounded synopsis.
+            continue
+        if section == "non_diegetic_music":
+            if line not in ("None.", "N/A."):
+                return False
+            continue
+        if section == "overall_soundscape":
+            if any(not _BED.fullmatch(s) for s in re.split(r"(?<=\.)\s+", line)):
+                return False
+            continue
+        if section == "action" and line.startswith("<Subject "):
+            label = _SAFE_LABEL.match(line)
+            if not label or "(S" + voice + ")" not in label.group():
+                return False
+            rest = line[label.end():].strip()
+            if not (rest == dialogue or rest == dialogue[:-4] + ".</d>"
+                    or (kind == "action" and not rest)):
+                return False
+            continue
+        for sentence in re.split(r"(?<=\.)\s+", line):
+            if section == "subject_definitions":
+                if sentence.startswith("<Subject 1>"):
+                    if identity:
+                        return False
+                    identity = True
+                if _TRACK.fullmatch(sentence):
+                    if assigned or not identity:
+                        return False
+                    assigned = True
+            # One camera declaration per shot, consistent across projections.
+            if section == "action" and re.match(
+                    r"(?:Medium close|Medium|Close-up|Tight medium|Chest-up|Waist-up) "
+                    r"(?:shot|view|portrait)\b", sentence):
+                if camera is not None:
+                    return False
+                camera = sentence
+                cameras.add(camera)
+                if len(cameras) != 1:
+                    return False
+            if not _direction(sentence, section, voice):
+                return False
+    return True
+
+
+def _compatible_synopsis(description, preface, plan):
+    """Check scope before words. A motif is not a global camera instruction."""
+    parts = plan.split("[Shot 1]")
+    if len(parts) != 2:
+        return False
+    local = parts[1].strip().splitlines()[0].split(". ", 1)[0].rstrip(".") + "."
+    # A soft framing preference may qualify the current shot only if it
+    # matches both its scale and motion. Otherwise require neutral content.
+    preference = re.search(
+        r"(?:^|\. )Framing stays mostly (medium close|medium|tight medium) "
+        r"with fixed(?:, faintly handheld)? camera and (?:very )?slow push-ins\Z",
+        description, re.I | re.ASCII)
+    if preference:
+        if (not local.lower().startswith(preference.group(1).lower() + " shot")
+                or "fixed camera" not in local or not local.endswith("slow push-in.")):
+            return False
+        description = description[:preference.start()]
+    subject = re.compile(
+        r"(?:One|A|The) (?:woman|man|presenter|person|adult)"
+        r"(?: — [^.;:\n—]+ —)? appears throughout (?:at|in|on) "
+        r"(?:a|an|the) [^.;:\n—]+", re.I | re.ASCII)
+    for clause in re.split(r"[.;]\s*", description + ". " + preface):
+        if not clause:
+            continue
+        if not _visual_text(clause):
+            return False
+        if subject.fullmatch(clause):
+            clause = clause.replace("appears throughout ", "", 1)
+        if re.search(
+                r"(?i)\b(?:camera|framing|fixed|portrait(?! study)|wide(?!-leg)|"
+                r"throughout|view|handheld|close|locked|static|medium|long shot|"
+                r"push|zoom|slow|frame(?! glasses)|stays|appears|still|tight)\b",
+                clause):
+            return False
+    return bool(description.strip())
+
+
+def _scoped_framing(row, live, delivered, dialogue):
+    """Reconstruct one bounded visual omission, then rerun the existing comparison."""
+    # Python compares booleans and integers as equal; require type-preserving
+    # equivalence for every field, including nested unit and block provenance.
+    if json.dumps(row, sort_keys=True) != json.dumps(live, sort_keys=True):
+        return False
+    plan = row["prompt"]
+    meta = row["source_metadata"]
+    if (meta != live.get("source_metadata") or not isinstance(meta, dict)
+            or not isinstance(meta.get("header"), str)
+            or max(len(plan), len(delivered)) > 16000):
+        return False
+
+    full = _scoped_summary(plan, dialogue)
+    kept = _scoped_summary(delivered, dialogue)
+    if (not full or not kept or not full.endswith(".") or not kept.endswith(".")
+            or len(full) > 2600 or len(full) <= len(kept)
+            or not full.startswith(kept[:-1]) or plan.count(full) != 1
+            or meta["header"].count(full) != 1
+            or not _ENDING.fullmatch(full[len(kept)-1:-1])):
+        return False
+    header = meta["header"].splitlines()
+    if header.count("summary:") != 1:
+        return False
+    rest = header[header.index("summary:")+1:]
+    if "retention_analysis:" in rest:
+        rest = rest[:rest.index("retention_analysis:")]
+    original = "\n".join(rest).strip()
+    if not original.endswith(full):
+        return False
+    prefix = original[:-len(full)].strip()
+    cue = _PRESENT.search(kept[:-1])
+    if not cue or not _compatible_synopsis(kept[:cue.start()], prefix, plan):
+        return False
+    act, = row["action_provenance"]
+    if (not _same_script(plan.replace(full, kept, 1), delivered, dialogue)
+            or live.get("action_provenance") != row["action_provenance"]):
+        return False
+    if any(len(_TRACK.findall(t)) > 1 for t in (plan, delivered, meta["header"])):
+        return False
+    if _TRACK.findall(plan) != _TRACK.findall(meta["header"]):
+        return False
+    unit, = row["speaker_units"]
+    voice = unit["voice"]
+    block = unit.get("source_block")
+    if (type(block) is not int or block < 0 or type(act.get("source_block")) is not int
+            or act["source_block"] != block or row.get("source_blocks") != [block]
+            or type(row["source_blocks"][0]) is not int
+            or type(voice) is not int or not 1 <= voice <= 3 or unit.get("subject") != "1"
+            or live.get("speaker_units") != row["speaker_units"]):
+        return False
+    cameras = set()
+    for value, checked, kind in (
+            (meta["header"], full, "header"), (meta["tail"], "", "tail"),
+            (plan, full, "prompt"), (delivered, kept, "prompt"),
+            (act["original_action"], "", "action"),
+            (act.get("reference_mapped_action", ""), "", "action")):
+        if not _screen_directions(value, dialogue, checked, str(voice), kind, cameras):
+            return False
+    return True
+
+
+def _only_scripted_line(left, right, live, delivered, verify_scoped_framing=False):
     """Fail closed on a second spoken instruction outside the exact dialogue tag."""
     if not isinstance(delivered, str) or not delivered.strip():
         return False
@@ -415,7 +819,9 @@ def _only_scripted_line(left, right, live, delivered):
             sources.append(act["reference_mapped_action"])
         prompts = [row["prompt"]]
         if row is right:
-            if not _same_script(row["prompt"], delivered, act["raw_dialogue"]):
+            if (not _same_script(row["prompt"], delivered, act["raw_dialogue"])
+                    and (verify_scoped_framing is not True
+                         or not _scoped_framing(row, live, delivered, act["raw_dialogue"]))):
                 return False
             prompts.append(delivered)
         line = act["raw_dialogue"]
@@ -604,6 +1010,7 @@ def propose_audio(
     review_isolated_prefix=False,
     delivered_text=None,
     shape_join_release=False,
+    verify_scoped_framing=False,
 ):
     if enabled is not True:
         return None
@@ -674,7 +1081,8 @@ def propose_audio(
         if not span or not np.isfinite(x).all():
             return None
         if review_isolated_prefix is True and protect_long_onset is True:
-            if not _only_scripted_line(p["segments"][i-1], r, s, delivered_text):
+            if not _only_scripted_line(p["segments"][i-1], r, s, delivered_text,
+                                       verify_scoped_framing):
                 return None
         lo, on, end, hi = span
         capped = protect_long_onset is True and hi >= round(sr * 0.180)
@@ -915,6 +1323,7 @@ class PPCDialogueJoinProbe:
                 "verify_onset_context": ("BOOLEAN", {"default": False}),
                 "prefer_cuda_review": ("BOOLEAN", {"default": False}),
                 "shape_join_release": ("BOOLEAN", {"default": False}),
+                "verify_scoped_framing": ("BOOLEAN", {"default": False}),
             },
         }
 

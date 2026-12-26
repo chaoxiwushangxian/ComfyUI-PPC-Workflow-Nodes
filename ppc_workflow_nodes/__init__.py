@@ -22,6 +22,7 @@ from .caption_box import PPCClosingReferenceSlot, PPCReferenceCaptionBox
 from .duration_adjust import PPCCustomDuration, PPCSpeechEdgeTrim
 from .guard import PPCResultGuard
 from .first_error import PPCRequireRunnerSuccess
+from .checked_native_plan import PPCCheckedNativePlan
 from .measured_clock import (
     PPCClockToWindows,
     PPCDurationPlan,
@@ -69,6 +70,7 @@ NODE_CLASS_MAPPINGS = {
     "PPCVoiceRoute": PPCVoiceRoute,
     "PPCResultGuard": PPCResultGuard,
     "PPCRequireRunnerSuccess": PPCRequireRunnerSuccess,
+    "PPCCheckedNativePlan": PPCCheckedNativePlan,
     "PPCTerminalMinimumDelivery": PPCTerminalMinimumDelivery,
     "PPCTerminalCustomMinimumDuration": PPCTerminalCustomMinimumDuration,
     "PPCTerminalDeliveryFloorCheck": PPCTerminalDeliveryFloorCheck,
@@ -120,6 +122,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PPCVoiceRoute": "PPC Voice Route",
     "PPCResultGuard": "PPC Result Guard",
     "PPCRequireRunnerSuccess": "PPC Require Runner Success",
+    "PPCCheckedNativePlan": "PPC Checked Native Plan",
     "PPCTerminalMinimumDelivery": "PPC Terminal Minimum Delivery",
     "PPCTerminalCustomMinimumDuration": "PPC Terminal Custom Minimum Duration",
     "PPCTerminalDeliveryFloorCheck": "PPC Terminal Delivery Floor Check",

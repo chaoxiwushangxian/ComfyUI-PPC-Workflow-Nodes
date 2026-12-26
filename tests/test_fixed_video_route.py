@@ -2265,3 +2265,25 @@ class RouteTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             prompt["x"]["inputs"]["plan"] = plan
             self.stage(prompt, plan, False)
+
+    def test_invariant_branches_keep_full_plan_when_any_required_flag_changes(self):
+        self.assertRegex(route._INVARIANT_BRANCH_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._INVARIANT_BRANCH_SHA256, route._CHECKED_SEQUENCE_SHA256)
+        spec = json.loads(self.plan)
+        spec["routes"]["000000"] = spec["routes"]["000001"]
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_INVARIANT_BRANCH_SHA256", digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                result = self.obj.assemble(plan, self.outer, "x", **flags)
+                graph = result["expand"]
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertEqual(set(graph), {"a", "c"} if mask < 2 else {"a", "b", "c"})
+                self.assertEqual(graph["c"].inputs["image"], ["local.a", 1] if mask < 2 else ["local.b", 0])
+            for value in (None, 0, 1, "false", []):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=value))
+            self.outer["x"]["inputs"]["unexpected"] = True
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **self.flags)

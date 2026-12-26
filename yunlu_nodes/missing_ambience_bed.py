@@ -116,13 +116,209 @@ def _visual_tail(text, slot):
     return timing == 1 and visual
 
 
+def _unambiguous(fields):
+    result = dict(fields)
+    if len(result) != len(fields):
+        raise ValueError("Duplicate segment field")
+    return result
+
+
+_HEADER_WORDS = _VISUAL | frozenset("""
+added additional girl boy kitchen bedroom studio bathroom dining hall library adults advertisements analysis away bookshelf brand brisk brows build
+builder builds cards carried case ceramic child cinematic claims clean commercial
+consistent construction contrast cotton crisp customer day definitions description
+different dishes distinct documentary dress during edges editorial employee end enlarged
+even faces facial facing family features final first format forward free furniture
+garment glasses grade handheld he her his holds illustration imaging indoor information
+installation installer installers intercut introduced its jacket keep key labels last
+leather location locations look looking market marks material materials matte minimal
+model moderate movement moving names never new newly no nose not oral other over
+overlays pace palette pants photographic photography plain premium present presentation
+price prices prints products provided qualifications realistic references rendered
+retail retain retention reveal role roles s salesperson scale scenery second sequence
+setting she shirt shopfronts shopping short shots show signboard simple site sizes skin
+skirt smiling source sourced specified stickers store stores sturdy style subtitles suit
+summary tabletop tech textile their them they thick third tie title toward tracking
+tripod trousers turns two ui unchanged uploaded used user visual visually waist walks
+watermarks wear wears without word words work
+""".split())
+
+
+def _visual_header(text):
+    """Accept a voice profile only inside its role declaration or spoken shots."""
+    speaker = (
+        r"(?:he|she|they|the (?:host|presenter|speaker)) speaks? with a "
+        r"(?:native )?(?:(?:mandarin |cantonese )?chinese|english|spanish|french|japanese|german) "
+        r"(?:male|female) voice, directly on camera\."
+    )
+    words = []
+    in_roles = False
+    for section in re.split(
+        r"(?m)^(subject_definitions:|summary:|retention_analysis:|detailed_description:)[ \t]*\r?$",
+        text.lower(),
+    ):
+        if section in ("subject_definitions:", "summary:", "retention_analysis:", "detailed_description:"):
+            in_roles = section == "subject_definitions:"
+            continue
+        section = " ".join(section.split())
+        role = False
+        for sentence in re.split(r"(?<=[.!?])\s+", section):
+            if re.match(r"<(?:subject|picture) ", sentence):
+                role = bool(in_roles and re.match(r"<subject [1-9]\d?> is ", sentence))
+            if re.fullmatch(r"during the spoken shots,? " + speaker, sentence):
+                continue
+            if role and re.fullmatch(speaker, sentence):
+                continue
+            if re.search(r"\b(?:shots?|scenes?|last|final|first|next|closing|end|only|after|before)\b", sentence):
+                role = False
+            if re.fullmatch(
+                r"no (?:uploaded |reference )?audio(?: recording)? is (?:used|included)"
+                r"(?: or interpreted)?(?: for (?:voice|ambience|source sound)"
+                r"(?:(?:,? (?:or )?)(?:voice|ambience|source sound)){0,3})?\."
+                r"|all assigned spoken language is heard only, never rendered as new readable "
+                r"graphic text in the image\."
+                r"|(?:the (?:person|presenter|host)|he|she) never (?:sings|speaks|talks)\.",
+                sentence,
+            ):
+                continue
+            visual = re.sub(r"\b(?:during the spoken shots|has no dialogue)\.$", ".", sentence)
+            if re.search(r"[^a-z0-9_\s<>,;:.'()\-/]", visual):
+                return False
+            words.extend(re.findall(r"[a-z]+", visual))
+    return set(words) <= _HEADER_WORDS
+
+
+def _compiled_matches(q, original_header, body, sound):
+    """Compare an actual closing-shot record before adding any location sound."""
+    if not _visual_header(original_header):
+        return False
+    meta = q["source_metadata"]
+    if "prompt" not in q:
+        # Legacy minimal records contain no compiled prompt or routing data.
+        return ("header" not in meta and not any(k in q for k in (
+            "original_slots", "slot_indices", "bindings", "model_frames", "output_start",
+        )) and not any(k.startswith("slot_") for k in q))
+
+    prompt = q["prompt"]
+    header = meta.get("header", "")
+    if (not isinstance(prompt, str) or not prompt.strip() or not isinstance(header, str)
+            or not 1 <= len(prompt) <= 131072):
+        return False
+    slots = q.get("original_slots")
+    if (type(slots) is not list or not 1 <= len(slots) <= 9
+            or any(type(s) is not int or not 1 <= s <= 9 for s in slots)
+            or len(set(slots)) != len(slots)):
+        return False
+    order = slots + [0] * (9 - len(slots))
+    indices = q.get("slot_indices")
+    if (indices != order or any(type(s) is not int for s in indices)
+            or any(type(q.get(f"slot_{i}")) is not int or q[f"slot_{i}"] != s
+                   for i, s in enumerate(order, 1))):
+        return False
+    bindings = q.get("bindings")
+    if type(bindings) is not list or len(bindings) != len(slots):
+        return False
+    for i, item in enumerate(bindings, 1):
+        if (type(item) is not dict or type(item.get("local_picture")) is not int
+                or type(item.get("original_slot")) is not int
+                or item["local_picture"] != i or item["original_slot"] != slots[i - 1]):
+            return False
+
+    def norm(text):
+        return " ".join(text.split())
+
+    label = r"<Picture ([1-9])>"
+    if (any(int(s) not in slots for s in re.findall(label, body))
+            or any(int(s) > len(slots) for s in re.findall(label, prompt))
+            or re.search(r"(?i)<(?:picture|audio|video|d)\b", re.sub(label, "", prompt))):
+        return False
+    restored = re.sub(label, lambda m: f"<Picture {slots[int(m[1]) - 1]}>", prompt)
+    shots = re.split(r"(?m)^\[Shot 1\][ \t]*\r?$", restored)
+    if len(shots) != 2 or restored.count("overall_soundscape:") != 1 or "\x00" in prompt or "\x00" in header:
+        return False
+    visual, _, mix = shots[1].partition("overall_soundscape:")
+    timing = (
+        "Perform each described action with its adjacent exact spoken line, preserving authored "
+        "silent holds and emotional pauses. The complete natural dialogue determines timing; "
+        "numeric speaking deadlines are advisory."
+    )
+    ambient = (
+        "This authored visual interval has no dialogue. "
+        "Preserve requested ambience without inventing speech."
+    )
+    if (norm(visual) not in (norm(body), norm(body + " " + timing))
+            or norm(mix) not in (norm(sound), norm(ambient + " " + sound))):
+        return False
+
+    # Only whole original statements in their original order can survive
+    # projection. Strip the compiler's exact, optional boilerplate once.
+    identity = (
+        "Do not insert reference stills or detail cards as shots. The first frame already "
+        "shows the current described location and physical state. Preserve the same person, "
+        "facial proportions, age, hair, clothing and accessories. Compare all references "
+        "assigned to each identity together. Scene references supply scenery only. "
+        "Maintain continuous motion within each authored take."
+    )
+    repeated = "One continuous shot, already established from the first frame. " + norm(body)
+    declared = (r"Declared uploaded references, with their original user roles: "
+                r"(<Picture [1-9]>(?:, <Picture [1-9]>){0,8})\.")
+
+    def statements(text):
+        # A line wrap can separate a negation from its object. Only true
+        # sentence boundaries and complete field labels delimit assertions.
+        text = re.sub(
+            r"(?m)^(subject_definitions|summary|retention_analysis|detailed_description):[ \t]*\r?$",
+            r"\000\1:.\000", text,
+        )
+        owner = None
+        heading = None
+        for phrase in re.split(r"\x00|(?<=[.!?])\s+", text):
+            statement = norm(phrase)
+            if not statement:
+                continue
+            if statement in (
+                "subject_definitions:.", "summary:.", "retention_analysis:.", "detailed_description:."
+            ):
+                heading, owner = statement, None
+            elif re.match(r"(?i)<(?:subject|picture) ", statement):
+                owner = None
+                if heading == "subject_definitions:." and re.match(r"(?i)<subject [1-9]\d?> is ", statement):
+                    owner = statement
+            # A voice description is scoped to the complete original role,
+            # never to an adjacent role exposed by deleting declarations.
+            profile = re.match(r"(?i)(?:he|she|they|the (?:host|presenter|speaker)) speaks? with ", statement)
+            yield statement, (heading, owner) if profile else None
+
+    def matches(text, compiled):
+        if compiled:
+            for known in (repeated, identity):
+                literal = r"\s+".join(map(re.escape, known.split()))
+                text = re.sub(r"(?m)(?<!\S)" + literal + r"(?!\S)", "\n", text, count=1)
+        source = iter(statements(original_header))
+        seen = False
+        for statement, scope in statements(text):
+            if scope is not None and (scope[0] != "subject_definitions:." or not scope[1]):
+                return False
+            refs = re.fullmatch(declared, statement)
+            if refs and not seen:
+                pictures = [int(i) for i in re.findall(label, refs[1])]
+                if len(pictures) != len(set(pictures)) or any(i not in slots for i in pictures):
+                    return False
+                seen = True
+            elif (statement, scope) not in source:
+                return False
+        return True
+
+    return matches(header, False) and matches(shots[0], True)
+
+
 def _eligible(source, segment):
     if not isinstance(source, str) or not 1 <= len(source) <= 65536:
         return False
     if not isinstance(segment, str) or not 1 <= len(segment) <= 500000:
         return False
     try:
-        q = json.loads(segment)
+        q = json.loads(segment, object_pairs_hook=_unambiguous)
     except (ValueError, RecursionError):
         return False
     if not isinstance(q, dict) or q.get("visual_only") is not True or q.get("native_audio") is not True:
@@ -179,7 +375,7 @@ def _eligible(source, segment):
         r"(?:(?:,? (?:or )?)(?:voice|ambience|source sound)){0,3})?\.",
         "", instructions,
     )
-    return not _BLOCK.search(instructions)
+    return not _BLOCK.search(instructions) and _compiled_matches(q, shots[0], tail, sound)
 
 
 def _wave(audio):

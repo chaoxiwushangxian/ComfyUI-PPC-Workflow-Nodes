@@ -156,3 +156,161 @@ class MissingBedTests(unittest.TestCase):
             self.check_skip(context=bad)
         for prev in (x, x + .1, x + float("nan"), x + .003):
             self.check_skip(context=audio(prev))
+
+    def compiled(self, slot=6, local=1):
+        slots = [slot] if local == 1 else [1, slot]
+        order = slots + [0] * (9 - len(slots))
+        raw = SCRIPT.replace("<Picture 6>", f"<Picture {slot}>")
+        body = raw.partition("[Shot 2]")[2].replace(f"<Picture {slot}>", f"<Picture {local}>")
+        return raw, json.loads(row(
+            raw, original_slots=slots, slot_indices=order, prompt="[Shot 1]" + body,
+            bindings=[dict(local_picture=i, original_slot=s) for i, s in enumerate(slots, 1)],
+            **{f"slot_{i}": s for i, s in enumerate(order, 1)}
+        ))
+
+    def test_complete_compiled_shot_and_mapped_pictures(self):
+        for i in range(1, 10):
+            for local in ([1, 2] if i > 1 else [1]):
+                raw, q = self.compiled(i, local)
+                out, used = self.fn(self.x, self.ctx, raw, json.dumps(q), True)
+                self.assertTrue(used)
+                self.assertIsNot(out, self.x)
+
+    def test_preserve_on_unknown_body_sound_or_header(self):
+        for cue in ("Leave this completely muted.", "Only piano.", "He speaks again.",
+                    "Use <Picture 9>.", "A different place.", "Keep the original mix.",
+                    "An unknown instruction.", "<d>Yes</d>", "No additional noise."):
+            for where in ("start", "body", "sound", "header", "end"):
+                raw, q = self.compiled()
+                if where == "start":
+                    q["prompt"] = cue + "\n" + q["prompt"]
+                elif where == "header":
+                    q["source_metadata"]["header"] = cue
+                elif where == "end":
+                    q["prompt"] += "\n" + cue
+                else:
+                    key = "overall_soundscape:" if where == "body" else "non_diegetic_music:"
+                    q["prompt"] = q["prompt"].replace(key, cue + "\n" + key)
+                with self.subTest(cue=cue, where=where):
+                    self.check_skip(source=raw, segment=json.dumps(q))
+
+    def test_compiled_slot_and_structure_conflicts(self):
+        raw, q = self.compiled()
+        for changes in (
+            dict(prompt=None), dict(prompt=False), dict(prompt=""),
+            dict(prompt=q["prompt"].replace("No dialogue.", "Dialogue.")),
+            dict(prompt=q["prompt"].replace("<Picture 1>", "<Picture 2>")),
+            dict(prompt=q["prompt"].replace("Shot 1", "Shot 2")),
+            dict(slot_1=1), dict(slot_2=False), dict(original_slots=[6, 6]),
+            dict(original_slots=[True]), dict(original_slots=[]), dict(slot_indices=[6]),
+            dict(bindings=[None]), dict(bindings=[dict(original_slot=6, local_picture=True)]),
+            dict(bindings=[dict(original_slot=1, local_picture=1)]),
+        ):
+            self.check_skip(source=raw, segment=json.dumps(dict(q, **changes)))
+        self.check_skip(source=raw, segment=json.dumps(q).replace('"prompt":', '"prompt":"Mute.", "prompt":'))
+        del q["prompt"]
+        self.check_skip(source=raw, segment=json.dumps(q))
+
+    def test_compare_whole_declarations_without_dropping_negations(self):
+        raw, q = self.compiled()
+        original = "The person never sings.\nThe setting is warm.\n"
+        q["source_metadata"]["header"] = original
+        q["prompt"] = "The setting is warm.\n" + q["prompt"]
+        self.assertTrue(self.fn(self.x, self.ctx, original + raw, json.dumps(q), True)[1])
+        for value in ("The person sings.", "The setting is warm.\nThe person never sings."):
+            bad = q["prompt"].replace("The setting is warm.", value)
+            self.check_skip(source=original + raw, segment=json.dumps(dict(q, prompt=bad)))
+
+    def test_wrapped_negations_and_unrecognized_soundtrack_requests(self):
+        for authored, compiled in (
+            ("Never play\npiano.", "piano."), ("The person must not\nspeak again.", "speak again."),
+            ("No\nadded vocals.", "added vocals."), ("The person never\nsings.", "sings."),
+            ("The person never\r\nspeaks.", "speaks."), ("Piano only.", "Piano only."),
+            ("The person never\nstands.", "stands."), ("A gentle flute.", "A gentle flute."),
+            ("Violin under the scene.", ""), ("A solo oboe.", "A solo oboe."),
+            ("Cello in the background.", "Cello in the background."),
+            ("A trumpet near the desk.", "A trumpet near the desk."),
+        ):
+            raw, q = self.compiled()
+            q["source_metadata"]["header"] = authored
+            q["prompt"] = compiled + "\n" + q["prompt"]
+            with self.subTest(authored=authored):
+                self.check_skip(source=authored + "\n" + raw, segment=json.dumps(q))
+
+    def test_visual_header_soft_wrap_and_structured_field_labels(self):
+        for actual, rendered in (
+            ("The setting is warm.", "The setting is warm."),
+            ("The setting is\nwarm.", "The setting is warm."),
+            ("The person never\nsings.", "The person never sings."),
+            ("summary:\nA red cup.\nThe setting is warm.", "summary:\nThe setting is warm."),
+            ("subject_definitions:\nA girl.\nsummary:\nA green book.", "summary:\nA green book."),
+        ):
+            raw, q = self.compiled()
+            q["source_metadata"]["header"] = actual
+            q["prompt"] = rendered + "\n" + q["prompt"]
+            with self.subTest(actual=actual):
+                self.assertTrue(self.fn(self.x, self.ctx, actual + "\n" + raw, json.dumps(q), True)[1])
+
+    def test_voice_profiles_are_scoped_to_their_role_or_spoken_shots(self):
+        line = "He speaks with a native English male voice, directly on camera."
+        role = "subject_definitions:\n<Subject 1> is the presenter. "
+        for header, expected in (
+            (role + line, True),
+            ("During the spoken shots " + line.lower(), True),
+            ("A still view of a kitchen.", True),
+            ("In the final shot " + line.lower(), False),
+            ("Last shot: she speaks with a Chinese female voice, directly on camera.", False),
+            ("Shot 2: the presenter speaks with a native English male voice, directly on camera.", False),
+            ("Last shot. " + line, False),
+            (role + "In the last shot. " + line, False),
+            (role + "\nsummary:\n" + line, False),
+            (role + "In the final shot " + line.lower(), False),
+            (role + "Last shot: during the spoken shots " + line.lower(), False),
+            (role + "<Picture 1> is the setting. " + line, False),
+        ):
+            raw, q = self.compiled()
+            q["source_metadata"]["header"] = header
+            q["prompt"] = header + "\n" + q["prompt"]
+            with self.subTest(header=header):
+                out, used = self.fn(self.x, self.ctx, header + "\n" + raw, json.dumps(q), True)
+                self.assertIs(used, expected)
+                if not expected:
+                    self.assertIs(out, self.x)
+
+    def test_voice_scope_must_survive_each_projection(self):
+        label = "subject_definitions:\n"
+        one = "<Subject 1> is the presenter. "
+        two = "<Subject 2> is the host. "
+        voice = "He speaks with a native English male voice, directly on camera."
+        for original, partial, expected in (
+            (label + one + voice, label + one + voice, True),
+            (label + one + voice, voice, False),
+            (label + one + voice, label + voice, False),
+            (label + one + voice, one + voice, False),
+            (label + one + two + voice, label + one + voice, False),
+            (label + one + two + voice, label + two + voice, True),
+            (label + one + two + voice, label + one, True),
+            (label + one + two + voice, "", True),
+        ):
+            for field in ("prompt", "metadata"):
+                raw, q = self.compiled()
+                q["source_metadata"]["header"] = partial if field == "metadata" else original
+                q["prompt"] = (partial if field == "prompt" else original) + "\n" + q["prompt"]
+                with self.subTest(field=field, partial=partial):
+                    out, used = self.fn(self.x, self.ctx, original + "\n" + raw, json.dumps(q), True)
+                    self.assertIs(used, expected)
+                    if not used:
+                        self.assertIs(out, self.x)
+
+    def test_wrapping_context_cannot_turn_a_profile_into_a_shot_direction(self):
+        label = "subject_definitions:\n"
+        role = "<Subject 1> is the presenter. "
+        line = "He speaks with a native English male voice, directly on camera."
+        for title in ("Last shot.", "Shot 2.", "Final shot:", "Shot 2:", "The last scene"):
+            head = title + "\n" + label + role + line
+            for fragment in (title + " " + line, title + "\n" + label + line, line, role + line):
+                for field in ("prompt", "metadata"):
+                    raw, q = self.compiled()
+                    q["source_metadata"]["header"] = fragment if field == "metadata" else head
+                    q["prompt"] = (fragment if field == "prompt" else head) + "\n" + q["prompt"]
+                    self.check_skip(source=head + "\n" + raw, segment=json.dumps(q))

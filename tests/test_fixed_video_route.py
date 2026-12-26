@@ -2494,3 +2494,36 @@ class RouteTest(unittest.TestCase):
                 changed = self.outer["x"]["inputs"]["plan"] = json.dumps(modified)
                 with self.assertRaises(ValueError):
                     self.obj.assemble(changed, self.outer, "x", **self.flags)
+
+    def test_compact_window_pair(self):
+        tag = "_COMPACT_WINDOW_PAIR_SHA256"
+        self.assertRegex(getattr(route, tag), r"^[a-f0-9]{64}$")
+        self.assertNotIn(getattr(route, tag), (route._EARLY_PAIR_ANCHORED_SHA256, route._ISOLATED_EARLY_PAIR_SHA256))
+        spec = json.loads(self.plan)
+        spec["base"]["window"] = ["WindowFields", {
+            "clock": ["a", 2], "context": ["a", 3], "segment": ["a", 5]}]
+        spec["base"]["c"][1]["duration"] = ["window", 0]
+        spec["routes"]["000001"]["order"].insert(1, "window")
+        spec["routes"]["000000"] = {"order": ["a", "window", "c"],
+            "links": {"c": {"image": ["a", 0]}}, "end": ["c", 0]}
+        plan = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaises(ValueError):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, tag, digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertEqual("b" in graph, mask > 1)
+                for key, slot in [("clock", 2), ("context", 3), ("segment", 5)]:
+                    self.assertEqual(graph["window"].inputs[key], ["local.a", slot])
+                self.assertEqual(graph["c"].inputs["duration"], ["local.window", 0])
+                self.assertEqual(graph["c"].inputs["image"], ["local.a", mask] if mask < 2 else ["local.b", 0])
+            for value in (0, 1, "false", None):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag5=value))
+            for f in ("clock", "segment", "context"):
+                modified = json.loads(plan)
+                modified["base"]["window"][1][f][1] = 0
+                changed = self.outer["x"]["inputs"]["plan"] = json.dumps(modified)
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(changed, self.outer, "x", **self.flags)

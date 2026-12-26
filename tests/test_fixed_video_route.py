@@ -2527,3 +2527,43 @@ class RouteTest(unittest.TestCase):
                 changed = self.outer["x"]["inputs"]["plan"] = json.dumps(modified)
                 with self.assertRaises(ValueError):
                     self.obj.assemble(changed, self.outer, "x", **self.flags)
+
+    def test_recent_plan_ids_are_metadata_only(self):
+        items = self.obj.DESCRIPTION.split("catalog only): ")[1].split()
+        self.assertEqual(items, [route._EARLY_PAIR_ANCHORED_SHA256, route._ISOLATED_EARLY_PAIR_SHA256,
+                                 route._COMPACT_WINDOW_PAIR_SHA256, route._SCOPED_FRAMING_PAIR_SHA256])
+        self.assertEqual(len(set(items)), 4)
+        for value in items:
+            self.assertRegex(value, r"^[0-9a-f]{64}$")
+        with patch.object(route.PPCFixedVideoRoute, "DESCRIPTION", digest(self.plan)):
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(self.plan, self.outer, "x", **self.flags)
+
+    def test_scoped_framing_pair(self):
+        spec = json.loads(self.plan)
+        key = "verify_scoped_framing"
+        spec["base"]["join"] = ["Probe", {
+            key: False, "current": ["a", 1], "delivered_text": ["a", 2]}]
+        spec["base"]["c"][1]["audio"] = ["join", 0]
+        spec["routes"]["000001"]["order"].insert(1, "join")
+        spec["routes"]["000000"] = {"order": ["a", "join", "c"],
+            "links": {"join": {key: True}, "c": {"image": ["a", 0]}}, "end": ["c", 0]}
+        plan = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, "_SCOPED_FRAMING_PAIR_SHA256", digest(plan)):
+            for mask in (*range(64), 0, 1, 63, 0):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertIs(graph["join"].inputs[key], mask == 0)
+                self.assertEqual(graph["join"].inputs["current"], ["local.a", 1])
+                self.assertEqual(graph["join"].inputs["delivered_text"], ["local.a", 2])
+                self.assertEqual(graph["c"].inputs["audio"], ["local.join", 0])
+                self.assertEqual("b" in graph, mask > 1)
+            for bad in (1, 0, "true", "false", None):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=bad))
+            spec["base"]["join"][1][key] = True
+            mutated = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(mutated, self.outer, "x", **self.flags)

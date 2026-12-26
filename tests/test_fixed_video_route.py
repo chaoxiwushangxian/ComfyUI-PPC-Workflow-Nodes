@@ -2465,3 +2465,32 @@ class RouteTest(unittest.TestCase):
                 changed = self.outer["x"]["inputs"]["plan"] = json.dumps(modified)
                 with self.assertRaises(ValueError):
                     self.obj.assemble(changed, self.outer, "x", **self.flags)
+
+    def test_early_pair_with_isolated_floor(self):
+        tag = "_ISOLATED_EARLY_PAIR_SHA256"
+        self.assertRegex(getattr(route, tag), r"^[a-f0-9]{64}$")
+        self.assertNotIn(getattr(route, tag), (route._EARLY_PAIR_ANCHORED_SHA256, route._ISOLATED_FLOOR_SHA256))
+        spec = json.loads(self.plan)
+        spec["base"]["bed"] = ["PPCMissingAmbienceBed", {
+            "audio": ["a", 2], "context": ["a", 3], "source": ["a", 4], "segment": ["a", 5],
+            "enabled": ["a", 6], "isolated_floor_plan": ["a", 7]}]
+        spec["base"]["c"][1]["audio"] = ["bed", 0]
+        spec["routes"]["000001"]["order"].insert(1, "bed")
+        spec["routes"]["000000"] = {"order": ["a", "bed", "c"],
+            "links": {"c": {"image": ["a", 0]}}, "end": ["c", 0]}
+        plan = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with patch.object(route, tag, digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertEqual("b" in graph, mask > 1)
+                self.assertEqual(graph["bed"].inputs["isolated_floor_plan"], ["local.a", 7])
+                self.assertEqual(graph["bed"].inputs["enabled"], ["local.a", 6])
+                self.assertEqual(graph["c"].inputs["audio"], ["local.bed", 0])
+                self.assertEqual(graph["c"].inputs["image"], ["local.a", mask] if mask < 2 else ["local.b", 0])
+            for f in ("isolated_floor_plan", "enabled", "context"):
+                modified = json.loads(plan)
+                modified["base"]["bed"][1][f][1] = 0
+                changed = self.outer["x"]["inputs"]["plan"] = json.dumps(modified)
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(changed, self.outer, "x", **self.flags)

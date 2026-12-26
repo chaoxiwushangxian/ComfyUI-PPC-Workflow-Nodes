@@ -103,8 +103,12 @@ independently, since video also loses direct access to private speech tokens.
 
 PPCNativeSpeakerCapture accepts voice_weight_1 and voice_weight_2 (integer 1–4,
 both default to 1). They follow packed audio slots, even when the second
-speaker talks first. Use two separate references, complete timed turns,
-single_reference_role disabled and seal_references off.
+speaker talks first. Use complete timed turns with seal_references off.
+For two references leave single_reference_role disabled. For one reference
+set single_reference_role to the actual owner, enable owner_reads_only and
+use voice_weight_1 even when the owner is B. Keep voice_weight_2 at 1.
+Unreferenced turns, quiet gaps, text, video and the reference itself receive
+no extra copies. The default weights keep the existing routing unchanged.
 
 For the active speaker's target audio rows only, the grouped attention kernel
 receives additional copies of the matching rotated keys and their values.

@@ -191,7 +191,8 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
         for slot in (1, 2):
             inputs["optional"][f"voice_weight_{slot}"] = ("INT", {
                 "default": 1, "min": 1, "max": 4, "step": 1,
-                "tooltip": "Attention multiplier for this packed reference during its own turns only.",
+                "tooltip": ("Attention multiplier for this packed reference during its own turns only. "
+                            "For one reference enable owner_reads_only and use slot 1."),
             })
         inputs["optional"]["owner_reads_only"] = ("BOOLEAN", {
             "default": False,
@@ -218,8 +219,11 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
         weights = (voice_weight_1, voice_weight_2)
         if any(type(w) is not int or not 1 <= w <= 4 for w in weights):
             raise ValueError("Voice weights must be integers from 1 to 4")
-        if weights != (1, 1) and (seal_references or single_reference_role != "disabled"):
-            raise ValueError("Voice weighting requires two references and isolation off")
+        if weights != (1, 1):
+            if seal_references:
+                raise ValueError("Voice weighting requires unsealed references")
+            if single_reference_role != "disabled" and (not owner_reads_only or voice_weight_2 != 1):
+                raise ValueError("Single reference weighting requires owner-only reads and slot 1")
         report = SamplingReport()
         report.seal_references = seal_references
         report.owner_reads_only = owner_reads_only

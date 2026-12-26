@@ -662,3 +662,51 @@ class OwnerReadTests(unittest.TestCase):
                     self.assertEqual([x["voice_weight"] for x in info["windows"]],
                                      [None, weights[slots[0]-1], None, weights[slots[1]-1], None])
                     self.assertTrue(all(x["applications"] == 1 for x in info["windows"]))
+
+    def test_single_reference_weight_matches_explicit_bias(self):
+        import math
+
+        layout = SimpleNamespace(signature=(1, 1, 2, 2, 5), seq_len=14, segments=(
+            (0, 1, "text"), (1, 3, "ref_audio"), (3, 13, "audio"), (13, 14, "video")))
+        gen = torch.Generator().manual_seed(91)
+        qkv = [torch.randn(1, 14, 9, 3, generator=gen) for _ in range(3)]
+        args = {"layout": layout, "transformer_options": {"cond_or_uncond": [0]}}
+        ctx = {"input": None, "timestep": None, "c": {}, "cond_or_uncond": [0]}
+        for owner in ("A", "B"):
+            lines = [line.replace("with <Audio 2>", "with <Audio 1>") if line.startswith(owner)
+                     else line.replace("with <Audio 1>", "without a voice reference").replace(
+                         "with <Audio 2>", "without a voice reference") for line in (A, B)]
+            prompt = "\n".join(lines)
+            node = PPCNativeSpeakerCapture()
+            with self.assertRaises(ValueError):
+                node.capture(SageModel(), prompt, single_reference_role=owner, voice_weight_1=2)
+            with self.assertRaises(ValueError):
+                node.capture(SageModel(), prompt, single_reference_role=owner,
+                             owner_reads_only=True, voice_weight_2=2)
+            for weight in range(1, 5):
+                clone, report = node.capture(SageModel(), prompt, single_reference_role=owner,
+                                             owner_reads_only=True, voice_weight_1=weight, head_tile=8)
+                patch = clone.patches["double_block", 0]
+
+                def block(params):
+                    return params["attention"]([v.clone() for v in qkv],
+                                               transformer_options=params["transformer_options"])
+
+                def predict(*_):
+                    return patch(args, {"original_block": block})
+
+                actual = clone.model_options["model_function_wrapper"](predict, ctx)
+                bias = torch.zeros(14, 14)
+                bias[:, 1:3] = -torch.inf
+                bias[1:3, :] = -torch.inf
+                bias[1:3, 1:3] = 0
+                for row in ((4, 9) if owner == "A" else (6, 11)):
+                    bias[row, 1:3] = math.log(weight)
+                expected = torch.nn.functional.scaled_dot_product_attention(
+                    *(v.transpose(1, 2) for v in qkv), attn_mask=bias).transpose(1, 2)
+                torch.testing.assert_close(actual, expected)
+                pack = json.loads(report.to_json())["packed_routes"][0]
+                self.assertEqual(pack["references"][owner]["audio_slot"], 1)
+                for w in pack["windows"]:
+                    self.assertEqual(w.get("voice_weight"),
+                                     weight if weight > 1 and w["role"] == owner else None)

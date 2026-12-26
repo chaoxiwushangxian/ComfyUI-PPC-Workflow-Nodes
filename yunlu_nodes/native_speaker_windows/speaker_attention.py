@@ -103,8 +103,17 @@ def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_ti
         route.allowed[excluded] = allowed
     if voice_weights != (1, 1):
         refs = [(lo, hi) for lo, hi, kind in layout.segments if kind == "ref_audio"]
+        if len(refs) == 1:
+            # Owner-only routing is essential here. Otherwise text and video
+            # also share the unrestricted scope and would inherit the boost.
+            if not owner_reads_only or voice_weights[1] != 1:
+                raise ValueError("A single reference must use owner-only reads and slot 1")
+            if () not in route.allowed:
+                raise ValueError("No owner audio rows for the reference")
+            route.allowed[()].extend(refs * (voice_weights[0] - 1))
+            return route
         if seal_references or len(refs) != 2:
-            raise ValueError("Weighted attention needs two unsealed references")
+            raise ValueError("Weighted attention needs unsealed references")
         # Only a speaking audio query excludes exactly the other reference.
         # Repeating post-RoPE K/V pairs adds log(weight) to the matching
         # softmax logits without allocating a dense bias or altering positions.

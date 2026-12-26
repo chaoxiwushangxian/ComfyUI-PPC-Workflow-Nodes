@@ -2319,3 +2319,34 @@ class RouteTest(unittest.TestCase):
                 wire = self.outer["x"]["inputs"]["plan"] = json.dumps(wrong)
                 with self.assertRaises(ValueError):
                     self.obj.assemble(wire, self.outer, "x", **self.flags)
+
+    def test_early_pair_filter_only_projects_the_confirmed_negative_path(self):
+        self.assertRegex(route._EARLY_PAIR_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._EARLY_PAIR_SHA256, route._AMBIENCE_BRANCH_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["guard"] = ["Check", {"enabled": True}]
+        spec["routes"]["000001"]["order"].insert(1, "guard")
+        spec["routes"]["000000"] = {
+            "order": ["a", "guard", "c"],
+            "links": {"c": {"image": ["a", 0]}},
+            "end": ["c", 0],
+        }
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_EARLY_PAIR_SHA256", digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                result = self.obj.assemble(plan, self.outer, "x", **flags)
+                graph = result["expand"]
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertIs(graph["guard"].inputs["enabled"], True)
+                self.assertEqual("b" in graph, mask > 1)
+                expected = ["local.a", mask] if mask < 2 else ["local.b", 0]
+                self.assertEqual(graph["c"].inputs["image"], expected)
+            for invalid in (None, 0, 1, "false", [], {}):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag5=invalid))
+            spec["base"]["guard"][1]["enabled"] = False
+            changed = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.obj.assemble(changed, self.outer, "x", **self.flags)

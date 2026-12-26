@@ -2350,3 +2350,34 @@ class RouteTest(unittest.TestCase):
             changed = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.obj.assemble(changed, self.outer, "x", **self.flags)
+
+    def test_early_pair_summary_keeps_old_plans_and_rejects_rule_changes(self):
+        self.assertRegex(route._EARLY_PAIR_SUMMARY_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._EARLY_PAIR_SUMMARY_SHA256, route._EARLY_PAIR_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["a"][1]["rules"] = "static"
+        spec["routes"]["000000"] = {
+            "order": ["a", "c"],
+            "links": {"c": {"image": ["a", 0]}},
+            "end": ["c", 0],
+        }
+        plan = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaises(ValueError):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        for tag in ("_EARLY_PAIR_SHA256", "_EARLY_PAIR_SUMMARY_SHA256"):
+            with self.subTest(tag=tag), patch.object(route, tag, digest(plan)):
+                self.outer["x"]["inputs"]["plan"] = plan
+                for mask in range(64):
+                    flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                    result = self.obj.assemble(plan, self.outer, "x", **flags)
+                    graph = result["expand"]
+                    self.assertEqual(graph["a"].inputs["rules"], "static")
+                    self.assertEqual("b" in graph, mask > 1)
+                    expected = ["local.a", mask] if mask < 2 else ["local.b", 0]
+                    self.assertEqual(graph["c"].inputs["image"], expected)
+                    self.assertEqual(result["result"], (["local.c", 0],))
+                modified = json.loads(plan)
+                modified["base"]["a"][1]["rules"] = "unexpected"
+                changed = self.outer["x"]["inputs"]["plan"] = json.dumps(modified)
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(changed, self.outer, "x", **self.flags)

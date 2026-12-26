@@ -1941,3 +1941,48 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, edited, False)
+
+    def test_mix_scope_rejoins_only_on_valid_multi_shot_timing(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        key = "000001"
+        for name in ("spoken", "multiple", "spoken_multiple"):
+            spec[name] = json.loads(json.dumps(spec["routes"]))
+            row = spec[name][key]
+            if name != "spoken":
+                row["extra"] = {"mix": ["Choice", {"control": ["a", 0], "text": ["b", 0]}]}
+                row["order"].insert(row["order"].index("c"), "mix")
+                row["links"]["c"] = {"x": ["mix", 0], "tag": name}
+        prompt["x"]["inputs"]["plan"] = plan = json.dumps(spec)
+        self.assertRegex(route._MIX_SCOPE_PLAN_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._MIX_SCOPE_PLAN_SHA256, route._FRAMING_PLAN_SHA256)
+        a = dict(shot=0, segment_index=0, output_start=0, keep_count=3, model_frames=6,
+                 text="hello", visual_only=False, native_audio=True, source_blocks=[0],
+                 speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        b = dict(a, shot=1, segment_index=1, output_start=3)
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_MIX_SCOPE_PLAN_SHA256", digest(plan)):
+            args = self.stage(prompt, plan, False)
+            for index, (last, expected) in enumerate((
+                    (b, "spoken_multiple"), (dict(b, shot=0), None),
+                    (dict(b, visual_only=True), "multiple"), (dict(b, output_start=1), None),
+                    (b, "spoken_multiple"))):
+                timing = json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice",
+                                         count=2, output_frames=6, segments=[a, last]))
+                context = str(index)
+                graph = op.resume(timing, context, **args)["expand"]
+                self.assertEqual(graph["c"].inputs.get("tag"), expected)
+                if expected:
+                    self.assertEqual(graph["c"].inputs["x"], ["local.mix", 0])
+                    self.assertEqual(graph["mix"].inputs, dict(control=timing, text=context))
+                else:
+                    self.assertNotIn("mix", graph)
+                    self.assertEqual(graph["c"].inputs["x"], timing)
+            for name in ("spoken", "multiple", "spoken_multiple"):
+                with self.assertRaises(ValueError):
+                    op.resume(timing, "context", **dict(args, section=name))
+            spec["multiple"][key]["extra"]["mix"][1]["text"] = ["a", 0]
+            prompt["x"]["inputs"]["plan"] = changed = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, changed, False)

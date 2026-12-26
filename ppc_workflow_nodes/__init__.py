@@ -158,8 +158,8 @@ NODE_DISPLAY_NAME_MAPPINGS = {
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
 
-from .refmod_consumer import PPCRefModVisualWindowV2, PPCRefModVisualReuseV2, PPCRefModPersonReuseV1
-for _node in (PPCRefModVisualWindowV2, PPCRefModVisualReuseV2, PPCRefModPersonReuseV1):
+from .refmod_consumer import PPCRefModVisualWindowV2, PPCRefModVisualReuseV2, PPCRefModPersonReuseV1, PPCRefModShotScopeV1
+for _node in (PPCRefModVisualWindowV2, PPCRefModVisualReuseV2, PPCRefModPersonReuseV1, PPCRefModShotScopeV1):
     if _node.__name__ in NODE_CLASS_MAPPINGS:
         raise RuntimeError("Duplicate RefMod node ID")
     NODE_CLASS_MAPPINGS[_node.__name__] = _node

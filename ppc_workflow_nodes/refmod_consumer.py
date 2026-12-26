@@ -573,7 +573,7 @@ class _WindowVAE:
         return out
 
 
-def _vip_entry(cache=None, visual_role="", reuse_decode=False):
+def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=False):
     import base64
     import hashlib
     import json
@@ -767,7 +767,10 @@ def _vip_entry(cache=None, visual_role="", reuse_decode=False):
         return _vip_product_bundle(values, model_prompt, scene_slot, use is True, visual_role)
     preface = "subject_definitions:\n{{character_ref}}: 本镜人物身份与外貌只来自人物一致性文件，不要换成其他人。\n"
     preface += "台词约束：只说出提示词里已经写明的台词原文，不要增删、重复或改写任何字词，不要插入台词之外的音节、语气词或口头禅。句与句之间只按提示词标注的停顿保持静音，静音期间不要出声。\n"
-    preface += "画面约束：桌面和画面中不要出现任何道具（包括手机、杯子、文具或其他可拿的物品），双手保持空着，桌面保持空手。\n"
+    if authored_hold:
+        preface += "画面约束：只展示本镜明确指定的物品，按原稿安排双手动作和收尾，不添加其他道具。\n"
+    else:
+        preface += "画面约束：桌面和画面中不要出现任何道具（包括手机、杯子、文具或其他可拿的物品），双手保持空着，桌面保持空手。\n"
     if scene_slot is not None:
         preface += "<Picture %d>: 本镜场景环境参考，只使用其中的背景、空间、陈设和光线；人物身份与外貌只来自人物一致性文件，不要出现场景图里的任何人物。\n" % scene_slot
     values["generation_prompt"] = preface + model_prompt
@@ -1162,7 +1165,7 @@ def _window_caption_rule(caption_mode, base):
     return None
 
 
-def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
+def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_scope=False):
     cache = {}
     import builtins, json, re, traceback
     g = globals()
@@ -1290,6 +1293,12 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
         single_take and _vip_same_authored_window(before, after)
         for before, after in zip(segs, segs[1:])
     ]
+    scoped = None
+    if (shot_scope and use and not prod and not wardrobe and not vids and not single_take
+            and reference_context is None and not visual and not g.get("reference_routing_json")
+            and len(imgs) < 9 and len(imgs) + len(auds) + 2 <= 12):
+        from .shot_scope import select
+        scoped = select(authored, segs, imgs, scenes, _explicit_separate_scene)
     positives = []
     for i, seg in enumerate(segs):
         base = seg.get("prompt") or ""
@@ -1306,7 +1315,13 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
         primary = scenes[i % n_scene] if n_scene else None
         secondary = scenes[(i + 1) % n_scene] if n_scene >= 2 else None
         slot_imgs = [v for _, v in imgs]
-        if (isolate_scene and use and not prod and not wardrobe and not vids
+        if scoped is not None:
+            objects, setting = scoped[i]
+            slot_imgs = [slot_imgs[j - 1] for j in objects]
+            mapping = {tag: j for j, tag in enumerate(objects + [setting], 1)}
+            prompt = _remap(base, mapping, aud_map, vid_map)
+            secondary = None
+        elif (isolate_scene and use and not prod and not wardrobe and not vids
                 and not seg.get("raw_passthrough") and not incoming[i]
                 and _explicit_separate_scene(authored, prompt, slot_imgs, primary, secondary,
                                              i + 1, count, single_take)):
@@ -1329,6 +1344,8 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
                 lines.append(_vip_wardrobe_line(slot))
         if same_take:
             lines.append("Continue the authored single take with the same camera position, framing, scene and person. No cutaway or change of camera.")
+        elif i > 0 and scoped is not None:
+            lines.append("Open directly on the specified setting for this shot with a clean cut.")
         elif i > 0:
             lines.append("This window opens on a new camera angle of the same scene, a deliberate cut; it does not continue from any previous frame.")
         if use and role != "product_only":
@@ -1365,7 +1382,10 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
             g["vip_hand_insert"] = plan.get("hand_contract") == "hands_only_v1"
         g["vip_in_multi_window"] = True
         try:
-            b = _vip_entry(cache, role, reuse_decode) if visual else _vip_entry(cache)
+            if scoped is not None and objects:
+                b = _vip_entry(cache, authored_hold=True)
+            else:
+                b = _vip_entry(cache, role, reuse_decode) if visual else _vip_entry(cache)
         finally:
             g.pop("vip_hand_insert", None)
             g.pop("vip_shot_contract", None)
@@ -1390,10 +1410,12 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
     return {"positive": positives, "report": _mw_report}
 
 
-def _vip_mw_safe(visual=False, reuse_decode=False, isolate_scene=False):
+def _vip_mw_safe(visual=False, reuse_decode=False, isolate_scene=False, shot_scope=False):
     import builtins, json, traceback
     g = globals()
     try:
+        if shot_scope:
+            return _vip_mw_main(isolate_scene=True, shot_scope=True)
         if isolate_scene:
             return _vip_mw_main(isolate_scene=True)
         return _vip_mw_main(visual, reuse_decode) if visual else _vip_mw_main()
@@ -1616,6 +1638,7 @@ def _person_reuse_call():
 
 class PPCRefModPersonReuseV1(PPCRefModMultiWindow):
     """Reuse exact person decodes per invocation. Respect explicit distinct settings."""
+    _entry_call = staticmethod(_person_reuse_call)
     DESCRIPTION = "Person-only decode reuse and explicit separate scene protection v1."
 
     def run(self, **inputs):
@@ -1625,8 +1648,18 @@ class PPCRefModPersonReuseV1(PPCRefModMultiWindow):
                 and type(count) is int and 2 <= count <= 10 and inputs.get("vae") is not None):
             return super().run(**inputs)
         inputs["vae"] = _WindowVAE(inputs["vae"])
-        result = invoke(_person_reuse_call, _prepare_call(inputs))
+        result = invoke(self._entry_call, _prepare_call(inputs))
         edges = json.loads(result["report"]).get("continuity")
         if not edges:
             edges = [{"guide": False, "carry": False} for _ in range(count)]
         return result, json.dumps({"windows": edges}, separators=(",", ":"))
+
+
+def _shot_scope_call():
+    return _vip_mw_safe(shot_scope=True)
+
+
+class PPCRefModShotScopeV1(PPCRefModPersonReuseV1):
+    """Only prune images on verified independent cuts with explicit picture roles."""
+    _entry_call = staticmethod(_shot_scope_call)
+    DESCRIPTION = "Scoped scene and held-object references for explicit per-shot assignments v1."

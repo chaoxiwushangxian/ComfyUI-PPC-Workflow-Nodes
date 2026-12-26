@@ -42,6 +42,27 @@ _GROUPS = {'799251': ('7801131', '7801561', '7801562', '7801563', '7801564', '78
  '7801685': ('762009', '7801685')}
 
 
+# Each operation below was followed by a blocking error check. This
+# differs from the original groups, which forward even packed errors.
+_CHECKED_STEPS = ("799253", "978001", "978005", "978003", "979001", "979003")
+
+
+def _checked(input_text, input_json):
+    for key in _CHECKED_STEPS:
+        operation = FIXED_TEXT_CLASS_MAPPINGS["PPCFixed" + key]()
+        if key == "978005":
+            result = operation.run(input_text=input_text)
+        else:
+            result = operation.run(input_text=input_text, input_json=input_json)
+        if (not isinstance(result, tuple) or len(result) != 3
+                or type(result[2]) is not bool):
+            raise ValueError("Invalid fixed step result")
+        if result[2]:
+            return result
+        input_text = result[0]
+    return result
+
+
 class PPCFixedTextSequence:
     CATEGORY = "PPC/Fixed workflow operations"
     FUNCTION = "run"
@@ -50,12 +71,14 @@ class PPCFixedTextSequence:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
-            "group": (list(_GROUPS),),
+            "group": (list(_GROUPS) + [_CHECKED_STEPS[-1]],),
             "input_text": ("STRING", {"forceInput": True}),
             "input_json": ("STRING", {"forceInput": True}),
         }}
 
     def run(self, group, input_text, input_json):
+        if type(group) is str and group == _CHECKED_STEPS[-1]:
+            return _checked(input_text, input_json)
         if type(group) is not str or group not in _GROUPS:
             raise ValueError("Unknown fixed text group")
         # The original edges forward output zero even for a packed error.

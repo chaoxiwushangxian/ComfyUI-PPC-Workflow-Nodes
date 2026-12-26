@@ -1896,3 +1896,48 @@ class RouteTest(unittest.TestCase):
         self.assertIn("expand", op.resume("clock", "ctx", **args))
         with self.assertRaises(ValueError):
             op.resume("clock", "ctx", **args, motion_index=0)
+
+    def test_framing_plan_keeps_text_motion_and_current_speech_selection(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        spec["fields"]["menu"] = "index"
+        prompt["t"]["inputs"]["value"] = None
+        prompt["x"]["inputs"]["plan"] = ""
+        prompt["menu"] = dict(class_type="Switch", inputs=dict(index=None, value0=0, value1=1))
+        exterior = {k: [v["class_type"], v["inputs"]] for k, v in prompt.items()}
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        spec["partition"]["selected_motion"] = {"000001": "menu"}
+        spec["partition"]["selected_reference"] = {"000001": "t"}
+        spec["base"]["c"][1]["switch"] = ["menu", 0]
+        for branch in ("multiple", "spoken", "spoken_multiple"):
+            spec[branch] = json.loads(json.dumps(spec["routes"]))
+            spec[branch]["000001"]["links"]["c"] = {"tag": branch}
+        prompt["x"]["inputs"]["plan"] = plan = json.dumps(spec)
+        prompt["t"]["inputs"]["value"] = "current"
+        self.assertRegex(route._FRAMING_PLAN_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._FRAMING_PLAN_SHA256, route._BOUND_MOTION_SHA256)
+        op = route.PPCFixedVideoContinuation()
+        a = dict(shot=0, segment_index=0, output_start=0, keep_count=3, model_frames=4,
+                 text="hello", visual_only=False, native_audio=True, source_blocks=[0],
+                 speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        b = dict(a, shot=1, segment_index=1, output_start=3)
+        def timed(last):
+            return json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice",
+                                   count=2, output_frames=6, segments=[a, last]))
+        with patch.object(route, "_FRAMING_PLAN_SHA256", digest(plan)):
+            for menu in (0, 1, 0):
+                prompt["menu"]["inputs"]["index"] = menu
+                args = self.stage(prompt, plan, False)
+                for clock, kind in ((timed(b), "spoken_multiple"), (timed(dict(b, visual_only=True)), "multiple"),
+                                    (timed(dict(b, shot=0)), "spoken"), ("", None)):
+                    inputs = op.resume(clock, "now", **args, reference_text="current",
+                                       motion_index=menu)["expand"]["c"].inputs
+                    self.assertEqual(inputs.get("tag"), kind)
+                    self.assertEqual((inputs["switch"], inputs["z"]), (menu, "current"))
+                with self.assertRaises(ValueError):
+                    op.resume("", "now", **args, reference_text="current", motion_index=1-menu)
+            spec["base"]["c"][1]["note"] = "changed"
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

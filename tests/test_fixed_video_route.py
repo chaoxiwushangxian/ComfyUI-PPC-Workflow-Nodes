@@ -1840,3 +1840,59 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, edited, False)
+
+    def test_bound_motion_reuses_current_input_only_on_selected_paths(self):
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        spec["fields"]["menu"] = "index"
+        prompt["t"]["inputs"]["value"] = None
+        prompt["x"]["inputs"]["plan"] = ""
+        prompt["menu"] = dict(class_type="Switch", inputs=dict(index=None, value0=0, value1=1))
+        exterior = {k: [v["class_type"], v["inputs"]] for k, v in prompt.items()}
+        spec["outer"] = digest(json.dumps(exterior, sort_keys=True, separators=(",", ":")))
+        spec["partition"]["selected_motion"] = {"000001": "menu"}
+        spec["partition"]["selected_reference"] = {"000001": "t"}
+        spec["base"]["c"][1]["switch"] = ["menu", 0]
+        spec["multiple"] = json.loads(json.dumps(spec["routes"]))
+        spec["multiple"]["000001"]["links"]["c"] = {"tag": "fold"}
+        plan = json.dumps(spec)
+        prompt["x"]["inputs"]["plan"] = plan
+        prompt["t"]["inputs"]["value"] = "fixture"
+        op = route.PPCFixedVideoContinuation()
+        part = dict(shot=0, segment_index=0, output_start=0, keep_count=3, model_frames=4)
+        last = dict(part, shot=1, segment_index=1, output_start=3)
+        clock = json.dumps(dict(schema="rh-native-plan-v1", mode="without_voice", count=2,
+                                output_frames=6, segments=[part, last]))
+        self.assertRegex(route._BOUND_MOTION_SHA256, r"^[0-9a-f]{64}$")
+        with patch.object(route, "_BOUND_MOTION_SHA256", digest(plan)):
+            for idx in (0, 1, 1, 0):
+                prompt["menu"]["inputs"]["index"] = idx
+                args = self.stage(prompt, plan, None)
+                for timing in ("plain", clock):
+                    text = "current" + str(idx)
+                    values = op.resume(timing, "ctx", **args, reference_text=text,
+                                       motion_index=idx)["expand"]["c"].inputs
+                    self.assertEqual(values["switch"], idx)
+                    self.assertEqual(values["z"], text)
+                    self.assertEqual(values.get("tag"), "fold" if timing == clock else None)
+                for bad in (None, 1-idx, True, False, float(idx), str(idx), -1):
+                    with self.assertRaises(ValueError):
+                        op.resume(clock, "ctx", **args, reference_text="ref", motion_index=bad)
+                child = args["dynprompt"].get_node("local.next")["inputs"]
+                self.assertEqual(child["motion_index"], ["menu", 0])
+                child["motion_index"] = ["menu", 1]
+                with self.assertRaises(ValueError):
+                    op.resume(clock, "ctx", **args, reference_text="ref", motion_index=idx)
+            prompt["menu"]["inputs"]["index"] = 2
+            with self.assertRaises(ValueError):
+                self.stage(prompt, plan, None)
+
+    def test_earlier_continuation_rejects_unrequested_motion(self):
+        prompt, plan = self.partition_fixture()
+        args = self.stage(prompt, plan, None)
+        op = route.PPCFixedVideoContinuation()
+        self.assertNotIn("motion_index", args["dynprompt"].get_node("local.next")["inputs"])
+        self.assertIn("expand", op.resume("clock", "ctx", **args))
+        with self.assertRaises(ValueError):
+            op.resume("clock", "ctx", **args, motion_index=0)

@@ -2288,6 +2288,36 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **self.flags)
 
+    def test_isolated_floor_preserves_donor_and_scope(self):
+        self.assertRegex(route._ISOLATED_FLOOR_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._ISOLATED_FLOOR_SHA256, route._UNOCCUPIED_SCENE_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["scope"] = ["PPCUnoccupiedScenePlan", {
+            "plan": ["a", 0], "source": ["a", 1], "live": ["a", 2], "enabled": True}]
+        spec["base"]["c"][1].update(plan=["scope", 0], isolated=["scope", 1])
+        spec["base"]["bed"] = ["PPCMissingAmbienceBed", {
+            "audio": ["a", 3], "context": ["a", 4], "source": ["a", 1],
+            "segment": ["a", 2], "enabled": ["scope", 1], "isolated_floor_plan": ["a", 0]}]
+        spec["base"]["c"][1].update(audio=["bed", 0])
+        spec["routes"]["000001"]["order"][1:1] = ["scope", "bed"]
+        spec["routes"]["000000"] = spec["routes"]["000001"]
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_ISOLATED_FLOOR_SHA256", digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertEqual(set(graph), {"a", "c", "scope", "bed"} if mask < 2 else {"a", "b", "c", "scope", "bed"})
+                self.assertEqual(graph["bed"].inputs["isolated_floor_plan"], ["local.a", 0])
+                self.assertEqual(graph["bed"].inputs["context"], ["local.a", 4])
+                self.assertEqual(graph["bed"].inputs["enabled"], ["local.scope", 1])
+                self.assertEqual(graph["scope"].inputs["source"], ["local.a", 1])
+                self.assertEqual(graph["scope"].inputs["live"], ["local.a", 2])
+                self.assertIs(graph["scope"].inputs["enabled"], True)
+                self.assertEqual(graph["c"].inputs["plan"], ["local.scope", 0])
+                self.assertEqual(graph["c"].inputs["isolated"], ["local.scope", 1])
+                self.assertEqual(graph["c"].inputs["image"], ["local.a", 1] if mask < 2 else ["local.b", 0])
+
     def test_unoccupied_scene_preserves_text_and_boolean_links(self):
         self.assertRegex(route._UNOCCUPIED_SCENE_SHA256, r"^[a-f0-9]{64}$")
         self.assertNotEqual(route._UNOCCUPIED_SCENE_SHA256, route._AMBIENCE_BRANCH_SHA256)

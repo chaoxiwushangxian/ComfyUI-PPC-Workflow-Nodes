@@ -261,3 +261,65 @@ class UnoccupiedSceneTests(unittest.TestCase):
                                  "Show the host in the room with identity from <Picture {}>."):
                         self.reject(self.make(i, j, reverse, summary=(
                             "A realistic view.\nretention_analysis:\n" + text.format(i))))
+
+    def floor(self, args, x, context=None, rate=32000, **override):
+        from yunlu_nodes.missing_ambience_bed import PPCMissingAmbienceBed
+        data = {"sample_rate": rate, "waveform": x}
+        ctx = {"sample_rate": rate, "waveform": context if context is not None else x}
+        settings = dict(audio=data, context=ctx, source=args["source"], segment=args["live"],
+                        enabled=args["enabled"], isolated_floor_plan=args["plan"])
+        return PPCMissingAmbienceBed().fill(**dict(settings, **override))
+
+    def test_floor_requires_positive_proof_and_exact_blank_target(self):
+        import torch
+        x = torch.zeros(1, 2, 32000)
+        a = self.make(seconds="1")
+        for bad in ("", None, True, 1, "[]", {}, a["live"], a["plan"] + "x"):
+            self.assertFalse(self.floor(a, x, isolated_floor_plan=bad)[1])
+        for flag in (False, 0, 1, None, "true"):
+            self.assertFalse(self.floor(a, x, enabled=flag)[1])
+        for v in (1e-7, 0.1, float("inf"), float("nan")):
+            self.assertFalse(self.floor(a, x.clone().fill_(v), x)[1])
+        for y in (x[..., :-2000], x[..., :0], x[:, :1], x.double(), x + float("nan"), x + 6):
+            self.assertFalse(self.floor(a, x, y)[1])
+        self.assertFalse(self.floor(a, x, rate=8000)[1])
+
+    def test_floor_respects_every_protected_case(self):
+        import torch
+        x = torch.zeros(1, 2, 32000)
+        for text in (" A bird chirps.", " The host returns.", " No ambient sound.",
+                     " Please mute this shot.", " Keep the original audio.",
+                     " Music only.", " A bell rings.", " A visitor is in frame.",
+                     " A voiceover starts.", " A person sings.", " She smiles.", " No sound."):
+            self.assertFalse(self.floor(self.make(seconds="1", body=text), x)[1])
+        for text in ("The host is present.", "Keep the person in the last shot.",
+                     "A realistic view.\nretention_analysis:\nKeep the identity photo from <Picture 7> on the table."):
+            self.assertFalse(self.floor(self.make(seconds="1", summary=text), x)[1])
+
+    def test_floor_spectrum_layout_repeatability_and_edges(self):
+        import torch
+        for rate, ch, seconds in ((32000, 2, .5), (24000, 1, 1), (44100, 2, 3), (48000, 1, 8)):
+            x = torch.zeros(1, ch, int(rate * seconds))
+            a = self.make(seconds=str(seconds))
+            out, used = self.floor(a, x, rate=rate)
+            self.assertTrue(used, seconds)
+            y = out["waveform"]
+            self.assertEqual(y.shape, x.shape)
+            self.assertEqual(y.dtype, x.dtype)
+            self.assertEqual(out["sample_rate"], rate)
+            self.assertEqual(y[..., [0, -1]].abs().max(), 0)
+            self.assertLess(y.abs().max(), .006)
+            self.assertTrue(.0007 < y.square().mean().sqrt() < .001)
+            self.assertTrue(torch.equal(y, self.floor(a, x, x + .3, rate=rate)[0]["waveform"]))
+            self.assertEqual(x.abs().max(), 0)
+            self.assertFalse(self.floor(a, x, rate=rate, isolated_floor_plan="")[1])
+
+    def test_floor_does_not_change_normal_quiet_donor(self):
+        import torch
+        x = torch.zeros(1, 2, 64000)
+        a = self.make(seconds="2")
+        other = .002 * torch.randn(x.shape, generator=torch.Generator().manual_seed(55))
+        old, used = self.floor(a, x, other, isolated_floor_plan="")
+        new, used2 = self.floor(a, x, other)
+        self.assertTrue(used and used2)
+        self.assertTrue(torch.equal(old["waveform"], new["waveform"]))

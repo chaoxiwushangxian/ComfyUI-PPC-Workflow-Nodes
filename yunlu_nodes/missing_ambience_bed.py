@@ -418,6 +418,21 @@ def _noise(context, n, rate):
     return y.astype(np.float32)
 
 
+def _location_floor(n, rate):
+    # No donor waveform or time-varying speech envelope. Shape only a
+    # low-level, non-tonal bed with gentle edges, independent of the words.
+    rng = np.random.default_rng(80793 + n)
+    f = np.fft.rfftfreq(n, 1 / rate)
+    band = np.interp(f, [0, 70, 130, 320, 850, 1700, 3600, 4900],
+                     [0, 0, .4, 1., .65, .32, .1, 0])
+    y = np.fft.irfft(np.fft.rfft(rng.standard_normal(n)) * band, n=n)
+    y *= .0009 / max(1e-12, np.sqrt(np.mean(y ** 2)))
+    ramp = np.sin(np.linspace(0, np.pi / 2, rate // 25)) ** 2
+    y[:len(ramp)] *= ramp
+    y[-len(ramp):] *= ramp[::-1]
+    return y.astype(np.float32)
+
+
 class PPCMissingAmbienceBed:
     CATEGORY = "PPC/audio"
     FUNCTION = "fill"
@@ -431,9 +446,9 @@ class PPCMissingAmbienceBed:
             "source": ("STRING", {"forceInput": True}),
             "segment": ("STRING", {"forceInput": True}),
             "enabled": ("BOOLEAN", {"default": False}),
-        }}
+        }, "optional": {"isolated_floor_plan": ("STRING", {"forceInput": True})}}
 
-    def fill(self, audio, context, source, segment, enabled):
+    def fill(self, audio, context, source, segment, enabled, isolated_floor_plan=""):
         skip = audio, False
         if enabled is not True or not _eligible(source, segment):
             return skip
@@ -443,14 +458,25 @@ class PPCMissingAmbienceBed:
         rate, n = audio["sample_rate"], x.shape[-1]
         if rate not in (24000, 32000, 44100, 48000) or context["sample_rate"] != rate:
             return skip
-        if not rate * 0.4 <= n <= rate * 30 or prev.shape[-1] < rate:
+        # Only the last, explicitly connected fallback can use a neutral
+        # floor. Old callers and unsuitable donors retain their old decisions.
+        final = (type(isolated_floor_plan) is str and 0 < len(isolated_floor_plan) <= 500000
+                 and abs(prev.shape[-1] - n) <= rate // 24)
+        if not rate * 0.4 <= n <= rate * 30 or (prev.shape[-1] < rate and not final):
             return skip
         if not torch.isfinite(x).all() or x.abs().max().item() > 1e-4:
             return skip
         prev = prev[0, :, -12 * rate:].detach().cpu().numpy()
         if not np.isfinite(prev).all() or np.max(abs(prev)) > 4:
             return skip
-        y = _noise(prev.mean(axis=0), n, rate)
+        y = _noise(prev.mean(axis=0), n, rate) if prev.shape[-1] >= rate else None
+        if y is None and final and torch.count_nonzero(x).item() == 0:
+            # Require the same full source, scene, slot and voice proof as
+            # the image branch. A generic no-dialogue tag is insufficient.
+            from .unoccupied_scene import PPCUnoccupiedScenePlan
+            _, eligible = PPCUnoccupiedScenePlan().run(isolated_floor_plan, source, segment, True)
+            if eligible is True:
+                y = _location_floor(n, rate)
         if y is None or not np.isfinite(y).all() or np.max(abs(y)) > 0.025:
             return skip
         bed = torch.from_numpy(y).to(x.device).view(1, 1, -1)

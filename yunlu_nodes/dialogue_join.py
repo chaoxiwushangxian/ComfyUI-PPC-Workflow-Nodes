@@ -753,7 +753,44 @@ def _onset_views(model, path, pcm, previous, review, key):
     return agreed
 
 
-def _confirm_text(review, clips, previous=None):
+def _review_device():
+    """Only use a previously initialized CUDA device with ample free memory."""
+    import torch
+
+    try:
+        if (torch.cuda.is_initialized() is not True
+                or torch.is_autocast_enabled() is not False
+                or torch.get_float32_matmul_precision() != "highest"):
+            return None
+        matmul = torch.backends.cuda.matmul
+        cudnn = torch.backends.cudnn
+        # Both the encoder convolutions and the matrix operations must
+        # already disallow reduced precision. Never change global flags.
+        if matmul.allow_tf32 is not False or cudnn.allow_tf32 is not False:
+            return None
+        absent = object()
+        conv = getattr(cudnn, "conv", absent)
+        mm_mode = getattr(matmul, "fp32_precision", absent)
+        # Legacy PyTorch exposes neither backend precision selector.
+        # Once either is present, require a complete, explicit pair.
+        if conv is not absent or mm_mode is not absent:
+            conv_mode = getattr(conv, "fp32_precision", absent)
+            if (type(mm_mode) is not str or mm_mode != "ieee"
+                    or type(conv_mode) is not str or conv_mode != "ieee"):
+                return None
+        device = torch.cuda.current_device()
+        free, total = torch.cuda.mem_get_info(device)
+        # FP32 medium weights take ~3 GiB. Exclude cached allocations.
+        if (type(device) is not int or device < 0
+                or type(free) is not int or type(total) is not int
+                or free < (13 << 29) or free > total):
+            return None
+        return torch.device("cuda", device)
+    except (AttributeError, RuntimeError, TypeError, ValueError, AssertionError, OSError):
+        return None
+
+
+def _confirm_text(review, clips, previous=None, *, prefer_cuda=False):
     """Single local model lifetime. Every uncertainty requests the wired verifier."""
     import tempfile
     from pathlib import Path
@@ -771,6 +808,10 @@ def _confirm_text(review, clips, previous=None):
     model = _local_medium()
     if model is None:
         return None
+    if prefer_cuda is True:
+        device = _review_device()
+        if device is not None:
+            model = model.to(device)
     texts = []
     recovered = False
     with tempfile.TemporaryDirectory(dir=folder_paths.get_temp_directory()) as folder:
@@ -831,6 +872,7 @@ class PPCDialogueJoinProbe:
                 "review_isolated_prefix": ("BOOLEAN", {"default": False}),
                 "delivered_text": ("STRING", {"forceInput": True}),
                 "verify_onset_context": ("BOOLEAN", {"default": False}),
+                "prefer_cuda_review": ("BOOLEAN", {"default": False}),
             },
         }
 
@@ -842,6 +884,7 @@ class PPCDialogueJoinProbe:
     def inspect_join(self, **kwargs):
         local = kwargs.pop("local_text_review", False)
         context = kwargs.pop("verify_onset_context", False)
+        fast = kwargs.pop("prefer_cuda_review", False)
         probe = propose_audio(**kwargs)
         x = kwargs["current"]
         if not probe:
@@ -850,7 +893,11 @@ class PPCDialogueJoinProbe:
         review = text if isinstance(text, _PrefixReview) else (text, x, clips[-1])
         if local is True and kwargs.get("protect_long_onset") is True:
             try:
-                if context is True and isinstance(review, _PrefixReview):
+                if fast is True:
+                    previous = (kwargs["previous"] if context is True
+                                and isinstance(review, _PrefixReview) else None)
+                    checked = _confirm_text(review, clips, previous, prefer_cuda=True)
+                elif context is True and isinstance(review, _PrefixReview):
                     checked = _confirm_text(review, clips, previous=kwargs["previous"])
                 else:
                     checked = _confirm_text(review, clips)

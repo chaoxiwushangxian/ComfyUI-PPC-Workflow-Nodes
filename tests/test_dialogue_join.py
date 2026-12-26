@@ -732,7 +732,7 @@ class OnsetWindowTests(unittest.TestCase):
 
     def test_opt_in_and_unambiguous_old_path(self):
         optional = self.probe.INPUT_TYPES()["optional"]
-        self.assertEqual(list(optional)[-1], "verify_onset_context")
+        self.assertEqual(list(optional)[-2:], ["verify_onset_context", "prefer_cuda_review"])
         self.assertEqual(optional["verify_onset_context"], ("BOOLEAN", {"default": False}))
         rv, _, model = self.run_reads([self.more] + [self.clean] * 3)
         self.assertEqual(model.transcribe.call_count, 4)
@@ -813,3 +813,149 @@ class OnsetWindowTests(unittest.TestCase):
         rv, clips, model = case.run_mock([case.good] * 4)
         self.assertEqual(model.transcribe.call_count, 4)
         self.assertTrue(case.review.choose(rv)[1])
+
+
+class ReviewDeviceTests(unittest.TestCase):
+    def setUp(self):
+        self.base = PrefixLocalReviewTests()
+        self.base.setUp()
+        self.args = self.base.args | dict(prefer_cuda_review=True, verify_onset_context=True)
+        self.probe = self.base.probe
+        self.review = self.base.review
+
+    def test_only_initialized_full_precision_device_with_headroom(self):
+        def target(free, total=16 << 30, initialized=True, cast=False, precision="highest", tf=False,
+                   cudnn_tf=False, conv="ieee", mm="ieee", missing=False):
+            with patch.object(torch.cuda, "is_initialized", return_value=initialized), \
+                    patch.object(torch.cuda, "current_device", return_value=2), \
+                    patch.object(torch.cuda, "mem_get_info", return_value=(free, total)) as query, \
+                    patch.object(torch, "is_autocast_enabled", return_value=cast), \
+                    patch.object(torch, "get_float32_matmul_precision", return_value=precision):
+                # Do not modify process-wide precision settings, even in tests.
+                backend = Mock()
+                backend.cuda.matmul.allow_tf32 = tf
+                backend.cuda.matmul.fp32_precision = mm
+                backend.cudnn.allow_tf32 = cudnn_tf
+                backend.cudnn.conv.fp32_precision = conv
+                if missing:
+                    del backend.cudnn.allow_tf32
+                with patch.object(torch, "backends", backend):
+                    picked = join._review_device()
+                if query.called:
+                    query.assert_called_once_with(2)
+                if not initialized:
+                    query.assert_not_called()
+                return picked
+        edge = 13 << 29
+        self.assertEqual(target(edge), torch.device("cuda", 2))
+        self.assertIsNone(target(edge-1))
+        self.assertIsNone(target(edge, total=edge-1))
+        for kwargs in (dict(initialized=False), dict(cast=True), dict(tf=True),
+                       dict(precision="high"), dict(precision="medium"),
+                       dict(cudnn_tf=True), dict(cudnn_tf=None), dict(cudnn_tf=0),
+                       dict(tf=0), dict(tf=None), dict(conv="tf32"), dict(conv=None),
+                       dict(mm="tf32"), dict(mm="none"), dict(mm=None), dict(missing=True)):
+            self.assertIsNone(target(edge, **kwargs))
+
+    def test_default_and_other_modes_do_not_query_device(self):
+        ports = self.probe.INPUT_TYPES()["optional"]
+        self.assertEqual(ports["prefer_cuda_review"], ("BOOLEAN", {"default": False}))
+        with patch.object(join, "_review_device") as device, \
+                patch.object(join, "_local_medium", return_value=None):
+            for flag in (False, None, 0, 1, "true"):
+                self.probe.inspect_join(**dict(self.args, prefer_cuda_review=flag))
+            for field in ("enabled", "local_text_review", "protect_long_onset"):
+                self.probe.inspect_join(**(self.args | {field: False}))
+            for field in ("mixed", "narration", "visual", "special"):
+                self.probe.inspect_join(**(self.args | {field: True}))
+            device.assert_not_called()
+
+    def run_review(self, device, fail=None, disagreement=False, flag=True):
+        model = Mock()
+        model.to.return_value = model
+        if fail:
+            model.to.side_effect = fail
+        clean = self.base.result(self.base.line)
+        extra = self.base.result(self.base.readings["full"])
+        model.transcribe.side_effect = [clean, extra, clean if disagreement else extra] + [clean]*5
+        deps = {"folder_paths": types.SimpleNamespace(get_temp_directory=lambda: "."),
+                "soundfile": types.SimpleNamespace(write=Mock())}
+        with patch.dict(sys.modules, deps), patch.object(join, "_local_medium", return_value=model), \
+                patch.object(join, "_review_device", return_value=device) as select:
+            rv, *clips = self.probe.inspect_join(**dict(self.args, prefer_cuda_review=flag))
+        if flag is True:
+            select.assert_called_once()
+        else:
+            select.assert_not_called()
+        return rv, clips, model
+
+    def test_eight_checks_and_same_candidate_on_both_devices(self):
+        cuda = torch.device("cuda", 1)
+        for device, flag in ((cuda, True), (None, True), (cuda, 1), (cuda, "true")):
+            rv, clips, model = self.run_review(device, flag=flag)
+            self.assertEqual(model.transcribe.call_count, 8)
+            self.assertTrue(all(c.kwargs["fp16"] is False for c in model.transcribe.call_args_list))
+            if device is not None and flag is True:
+                model.to.assert_called_once_with(device)
+            else:
+                model.to.assert_not_called()
+            self.assertTrue(self.review.choose(rv)[1])
+            self.assertIs(self.review.choose(rv)[0], clips[-1])
+
+    def test_transfer_failure_and_disagreement_request_existing_review(self):
+        for fail in (RuntimeError("out of memory"), None):
+            rv, _, model = self.run_review(torch.device("cuda", 1), fail=fail, disagreement=True)
+            self.assertEqual(model.transcribe.call_count, 0 if fail else 3)
+            self.assertEqual(self.review.check_lazy_status(rv), ["full"])
+            self.assertFalse(self.review.choose(rv)[1])
+            self.assertIs(self.review.choose(rv)[0], self.args["current"])
+
+    def test_unknown_precision_and_query_errors_use_cpu(self):
+        with patch.object(torch.cuda, "is_initialized", return_value=True), \
+                patch.object(torch, "is_autocast_enabled", return_value=False), \
+                patch.object(torch, "get_float32_matmul_precision", return_value="highest"):
+            backend = types.SimpleNamespace(
+                cuda=types.SimpleNamespace(matmul=types.SimpleNamespace(allow_tf32=False)),
+                cudnn=types.SimpleNamespace(allow_tf32=False))
+            with patch.object(torch, "backends", backend), \
+                    patch.object(torch.cuda, "current_device", return_value=0), \
+                    patch.object(torch.cuda, "mem_get_info") as query:
+                query.return_value = (7 << 30, 16 << 30)
+                self.assertEqual(join._review_device(), torch.device("cuda", 0))
+                for exc in (RuntimeError, OSError, AssertionError):
+                    query.side_effect = exc("no device information")
+                    self.assertIsNone(join._review_device())
+                del backend.cudnn
+                query.reset_mock()
+                self.assertIsNone(join._review_device())
+                query.assert_not_called()
+
+    def test_only_legacy_or_complete_ieee_pair_can_query_memory(self):
+        absent = object()
+        modes = (absent, None, "none", "tf32", "ieee", False)
+        ns = types.SimpleNamespace
+        with patch.object(torch.cuda, "is_initialized", return_value=True), \
+                patch.object(torch, "is_autocast_enabled", return_value=False), \
+                patch.object(torch, "get_float32_matmul_precision", return_value="highest"), \
+                patch.object(torch.cuda, "current_device", return_value=1), \
+                patch.object(torch.cuda, "mem_get_info", return_value=(13 << 29, 16 << 30)) as query:
+            for mm in modes:
+                for conv in modes:
+                    matmul = ns(allow_tf32=False)
+                    cudnn = ns(allow_tf32=False)
+                    if mm is not absent:
+                        matmul.fp32_precision = mm
+                    if conv is not absent:
+                        cudnn.conv = ns(fp32_precision=conv)
+                    backend = ns(cuda=ns(matmul=matmul), cudnn=cudnn)
+                    with patch.object(torch, "backends", backend), self.subTest(mm=mm, conv=conv):
+                        query.reset_mock()
+                        if (mm is conv is absent) or (mm == conv == "ieee"):
+                            self.assertEqual(join._review_device(), torch.device("cuda", 1))
+                            query.assert_called_once_with(1)
+                        else:
+                            self.assertIsNone(join._review_device())
+                            query.assert_not_called()
+                        if conv is absent:
+                            cudnn.conv = ns()
+                            self.assertIsNone(join._review_device())

@@ -197,8 +197,9 @@ class PPCShotReferenceSceneRoute:
                             'preserve_separate_detail':('BOOLEAN',{'default':False}),
                             'scope_spoken_hands':('BOOLEAN',{'default':False}),
                             'scope_continued_presenter':('BOOLEAN',{'default':False}),
-                            'scope_outfit_slots':('BOOLEAN',{'default':False})}}
-    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False,restore_visible_identity=False,separate_speaker_scene=False,preserve_separate_detail=False,scope_spoken_hands=False,scope_continued_presenter=False,scope_outfit_slots=False):
+                            'scope_outfit_slots':('BOOLEAN',{'default':False}),
+                            'label_active_sheet':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False,restore_visible_identity=False,separate_speaker_scene=False,preserve_separate_detail=False,scope_spoken_hands=False,scope_continued_presenter=False,scope_outfit_slots=False,label_active_sheet=False):
         result=route(plan,source,metadata,inventory)
         if scene_condition_contract:
             from .shot_scene_conditions import contract
@@ -264,6 +265,9 @@ class PPCShotReferenceSceneRoute:
             updated = isolate_outfits(json.loads(metadata), compiled, source)
             if updated is not compiled:
                 result = json.dumps(updated, ensure_ascii=False)
+        if label_active_sheet is True and restore_visible_identity is True and scene_condition_contract is True:
+            from .active_sheet import restore as label_sheet
+            result = label_sheet(source, metadata, inventory, result)
         return (result,)
 from .authored_still_presentation import PPCAuthoredStillPresentation
 NODE_CLASS_MAPPINGS={'PPCShotReferenceSceneRoute':PPCShotReferenceSceneRoute,

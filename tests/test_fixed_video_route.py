@@ -2288,6 +2288,29 @@ class RouteTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **self.flags)
 
+    def test_unoccupied_scene_preserves_text_and_boolean_links(self):
+        self.assertRegex(route._UNOCCUPIED_SCENE_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._UNOCCUPIED_SCENE_SHA256, route._AMBIENCE_BRANCH_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["scope"] = ["PPCUnoccupiedScenePlan", {
+            "plan": ["a", 0], "source": ["a", 1], "live": ["a", 2], "enabled": True}]
+        spec["base"]["c"][1].update(plan=["scope", 0], isolated=["scope", 1])
+        spec["routes"]["000001"]["order"].insert(1, "scope")
+        spec["routes"]["000000"] = spec["routes"]["000001"]
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_UNOCCUPIED_SCENE_SHA256", digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertEqual(set(graph), {"a", "c", "scope"} if mask < 2 else {"a", "b", "c", "scope"})
+                self.assertEqual(graph["scope"].inputs["source"], ["local.a", 1])
+                self.assertEqual(graph["scope"].inputs["live"], ["local.a", 2])
+                self.assertIs(graph["scope"].inputs["enabled"], True)
+                self.assertEqual(graph["c"].inputs["plan"], ["local.scope", 0])
+                self.assertEqual(graph["c"].inputs["isolated"], ["local.scope", 1])
+                self.assertEqual(graph["c"].inputs["image"], ["local.a", 1] if mask < 2 else ["local.b", 0])
+
     def test_ambience_branches_keep_context_and_mix_inputs_in_both_paths(self):
         self.assertRegex(route._AMBIENCE_BRANCH_SHA256, r"^[a-f0-9]{64}$")
         self.assertNotEqual(route._AMBIENCE_BRANCH_SHA256, route._INVARIANT_BRANCH_SHA256)

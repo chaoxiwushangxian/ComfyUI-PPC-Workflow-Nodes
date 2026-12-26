@@ -2080,3 +2080,56 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, edited, False)
+
+    def test_return_and_audio_guards_are_scoped_to_the_current_multi_shot_plan(self):
+        self.assertRegex(route._SCOPED_RETURN_AUDIO_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._SCOPED_RETURN_AUDIO_SHA256, route._SECONDARY_REFERENCE_BATCH_SHA256)
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        for name in ("spoken", "multiple", "spoken_multiple"):
+            spec[name] = json.loads(json.dumps(spec["routes"]))
+            row = spec[name]["000001"]
+            row["links"]["c"] = {"tag": name}
+            if "multiple" in name:
+                row["extra"] = {"return": ["Return", {"clock": ["a", 0]}]}
+                row["order"].insert(2, "return")
+                row["links"]["c"]["guard6"] = ["return", 0]
+            if name == "multiple":
+                row["extra"]["bed"] = ["Audio", {"source": ["b", 0]}]
+                row["order"].insert(3, "bed")
+                row["links"]["c"]["guard7"] = ["bed", 0]
+        prompt["x"]["inputs"]["plan"] = plan = json.dumps(spec)
+        first = dict(shot=0, segment_index=0, output_start=0, keep_count=4, model_frames=4,
+                     text="Hello", visual_only=False, native_audio=True, source_blocks=[0],
+                     speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        second = dict(first, shot=1, segment_index=1, output_start=4)
+        quiet = dict(second, speaker_units=[], visual_only=True)
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_SCOPED_RETURN_AUDIO_SHA256", digest(plan)):
+            args = self.stage(prompt, plan, False)
+            for i, (part, tag) in enumerate(((quiet, "multiple"), (second, "spoken_multiple"),
+                                              (dict(second, shot=0), "spoken"), (quiet, "multiple"))):
+                stamp = json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice", count=2,
+                                        output_frames=8, segments=[first, part]))
+                graph = op.resume(stamp, str(i), **args)["expand"]
+                chosen = graph["c"].inputs
+                self.assertEqual(chosen["tag"], tag)
+                if "multiple" in tag:
+                    self.assertEqual(chosen["guard6"], ["local.return", 0])
+                    self.assertEqual(graph["return"].inputs["clock"], stamp)
+                else:
+                    self.assertNotIn("guard6", chosen)
+                    self.assertNotIn("return", graph)
+                if tag == "multiple":
+                    self.assertEqual(chosen["guard7"], ["local.bed", 0])
+                    self.assertEqual(graph["bed"].inputs["source"], str(i))
+                else:
+                    self.assertNotIn("guard7", chosen)
+                    self.assertNotIn("bed", graph)
+            with self.assertRaises(ValueError):
+                op.resume(stamp, "context", **dict(args, section="multiple"))
+            spec["multiple"]["000001"]["links"]["c"]["guard7"] = ["return", 0]
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

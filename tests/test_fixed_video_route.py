@@ -1986,3 +1986,49 @@ class RouteTest(unittest.TestCase):
             prompt["x"]["inputs"]["plan"] = changed = json.dumps(spec)
             with self.assertRaises(ValueError):
                 self.stage(prompt, changed, False)
+
+    def test_mix_predicate_partition_uses_current_clock_and_preserves_fallback(self):
+        self.assertRegex(route._MIX_PREDICATE_PLAN_SHA256, r"^[0-9a-f]{64}$")
+        self.assertNotEqual(route._MIX_PREDICATE_PLAN_SHA256, route._MIX_SCOPE_PLAN_SHA256)
+        prompt, original = self.partition_fixture()
+        spec = json.loads(original)
+        del spec["ordinary"]
+        for name in ("spoken", "multiple", "spoken_multiple"):
+            spec[name] = json.loads(json.dumps(spec["routes"]))
+            row = spec[name]["000001"]
+            row["links"]["c"] = {"tag": name}
+            if "multiple" in name:
+                row["extra"] = {"gate": ["Gate", {"condition": ["a", 0], "context": ["b", 0]}]}
+                row["order"].insert(2, "gate")
+                row["links"]["c"].update(fold_constants=True, branch=["gate", 0])
+        prompt["x"]["inputs"]["plan"] = plan = json.dumps(spec)
+        first = dict(shot=0, segment_index=0, output_start=0, keep_count=4, model_frames=4,
+                     text="Hello", visual_only=False, native_audio=True, source_blocks=[0],
+                     speaker_units=[dict(voice=1, subject="1", source_block=0)])
+        next_part = dict(first, shot=1, segment_index=1, output_start=4)
+        op = route.PPCFixedVideoContinuation()
+        with patch.object(route, "_MIX_PREDICATE_PLAN_SHA256", digest(plan)):
+            args = self.stage(prompt, plan, False)
+            for j, (second, name) in enumerate((
+                    (next_part, "spoken_multiple"), (dict(next_part, shot=0), "spoken"),
+                    (dict(next_part, speaker_units=[]), "multiple"),
+                    (dict(next_part, output_start=5), "spoken"), (next_part, "spoken_multiple"))):
+                stamp = json.dumps(dict(schema="rh-native-plan-v1", mode="with_voice", count=2,
+                                        output_frames=8, segments=[first, second]))
+                graph = op.resume(stamp, str(j), **args)["expand"]
+                chosen = graph["c"].inputs
+                self.assertEqual(chosen.get("tag"), name)
+                if name in ("multiple", "spoken_multiple"):
+                    self.assertIs(chosen["fold_constants"], True)
+                    self.assertEqual(chosen["branch"], ["local.gate", 0])
+                    self.assertEqual(graph["gate"].inputs, {"condition": stamp, "context": str(j)})
+                else:
+                    self.assertNotIn("gate", graph)
+                    self.assertNotIn("fold_constants", chosen)
+            for name in ("multiple", "spoken_multiple", "spoken", "ordinary"):
+                with self.assertRaises(ValueError):
+                    op.resume(stamp, "context", **dict(args, section=name))
+            spec["multiple"]["000001"]["links"]["c"]["fold_constants"] = False
+            prompt["x"]["inputs"]["plan"] = edited = json.dumps(spec)
+            with self.assertRaises(ValueError):
+                self.stage(prompt, edited, False)

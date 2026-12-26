@@ -2287,3 +2287,35 @@ class RouteTest(unittest.TestCase):
             self.outer["x"]["inputs"]["unexpected"] = True
             with self.assertRaises(ValueError):
                 self.obj.assemble(plan, self.outer, "x", **self.flags)
+
+    def test_ambience_branches_keep_context_and_mix_inputs_in_both_paths(self):
+        self.assertRegex(route._AMBIENCE_BRANCH_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._AMBIENCE_BRANCH_SHA256, route._INVARIANT_BRANCH_SHA256)
+        spec = json.loads(self.plan)
+        spec["base"]["d"] = ["AudioBed", {"audio": ["a", 0], "context": ["a", 2], "enabled": True}]
+        spec["base"]["c"][1]["audio"] = ["d", 0]
+        spec["routes"]["000001"]["order"].insert(1, "d")
+        spec["routes"]["000000"] = spec["routes"]["000001"]
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with patch.object(route, "_AMBIENCE_BRANCH_SHA256", digest(plan)):
+            for mask in range(64):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                result = self.obj.assemble(plan, self.outer, "x", **flags)
+                graph = result["expand"]
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertEqual(set(graph), {"a", "c", "d"} if mask < 2 else {"a", "b", "c", "d"})
+                self.assertEqual(graph["c"].inputs["image"], ["local.a", 1] if mask < 2 else ["local.b", 0])
+                self.assertEqual(graph["c"].inputs["audio"], ["local.d", 0])
+                self.assertEqual(graph["d"].inputs["audio"], ["local.a", 0])
+                self.assertEqual(graph["d"].inputs["context"], ["local.a", 2])
+                self.assertIs(graph["d"].inputs["enabled"], True)
+            for value in (None, 1, 0, "true", []):
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=value))
+            for field, value in (("enabled", False), ("context", ["a", 1]), ("audio", ["c", 0])):
+                wrong = json.loads(plan)
+                wrong["base"]["d"][1][field] = value
+                wire = self.outer["x"]["inputs"]["plan"] = json.dumps(wrong)
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(wire, self.outer, "x", **self.flags)

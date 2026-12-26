@@ -554,6 +554,40 @@ def _clean_prefix(x, span, left, right, live):
     return y
 
 
+def _join_release_power(x, span, left, right, live):
+    """Only shape an existing release. Never mix, move or repeat samples."""
+    if (x.shape[1] != 2 or len(x) < 28800 or not eligible(left)
+            or not eligible(right) or live.get("continuation") is not False
+            or not re.fullmatch(r"[\u3400-\u9fff]{5,}[。！？]?", right["text"])):
+        return None
+    _, on, end, hi = span
+    if not (480 <= on <= 960 and 1280 <= end-on <= 2400
+            and hi-end == 2080 and hi <= 4960):
+        return None
+    # A separate later phrase must follow a real quiet interval.
+    frames = x[:28800].astype(float).reshape(-1, 160, 2)
+    e = (frames**2).mean(axis=1)
+    a, b = end//160, hi//160
+    if (e[a:b].max() >= 10**-4.2 or e[b:b+48].max() >= 10**-5
+            or np.abs(x[end:hi]).max() > .015):
+        return None
+    if not any(e[k:k+3].min() > 10**-3.8 for k in range(b+48, len(e)-2)):
+        return None
+    # Require a decaying tail in both channels, not a new foreground event.
+    tail, bed = e[a:b], e[b:b+13]
+    if (bed.min() < 1e-10 or bed.max() > 4e-6
+            or (bed.max(0) > 12*bed.min(0)).any()
+            or (tail.max(1) > 4*tail.min(1)).any()
+            or (tail[1:] > 4*tail[:-1]).any()
+            or (tail[7:].max(0) > tail[:7].mean(0)).any()):
+        return None
+    early, late, quiet = tail[:7].mean(0), tail[7:].mean(0), bed.mean(0)
+    if (early < 3*late).any() or (late < 1.5*quiet).any():
+        return None
+    # Change only the exponent of the old, monotonic stereo gain ramp.
+    return float(np.clip(np.log2((early/quiet).min())*.65, 1.5, 2.5))
+
+
 def propose_audio(
     current,
     previous,
@@ -569,6 +603,7 @@ def propose_audio(
     protect_long_onset=False,
     review_isolated_prefix=False,
     delivered_text=None,
+    shape_join_release=False,
 ):
     if enabled is not True:
         return None
@@ -655,6 +690,12 @@ def propose_audio(
             y[lo:on] *= np.linspace(1, floor, on - lo)[:, None]
             y[on:end] *= floor
             y[end:hi] *= np.linspace(floor, 1, hi - end)[:, None]
+            if (shape_join_release is True and protect_long_onset is True
+                    and review_isolated_prefix is True):
+                power = _join_release_power(x, span, p["segments"][i-1], r, s)
+                if power is not None:
+                    gain = floor + (1-floor)*np.linspace(0, 1, hi-end)**power
+                    y[end:hi] = x[end:hi]*gain[:, None]
         candidate = dict(current, waveform=a.new_tensor(y.T[None]))
         probes = (
             [current]
@@ -873,6 +914,7 @@ class PPCDialogueJoinProbe:
                 "delivered_text": ("STRING", {"forceInput": True}),
                 "verify_onset_context": ("BOOLEAN", {"default": False}),
                 "prefer_cuda_review": ("BOOLEAN", {"default": False}),
+                "shape_join_release": ("BOOLEAN", {"default": False}),
             },
         }
 

@@ -732,7 +732,7 @@ class OnsetWindowTests(unittest.TestCase):
 
     def test_opt_in_and_unambiguous_old_path(self):
         optional = self.probe.INPUT_TYPES()["optional"]
-        self.assertEqual(list(optional)[-2:], ["verify_onset_context", "prefer_cuda_review"])
+        self.assertEqual(list(optional)[-3:], ["verify_onset_context", "prefer_cuda_review", "shape_join_release"])
         self.assertEqual(optional["verify_onset_context"], ("BOOLEAN", {"default": False}))
         rv, _, model = self.run_reads([self.more] + [self.clean] * 3)
         self.assertEqual(model.transcribe.call_count, 4)
@@ -959,3 +959,119 @@ class ReviewDeviceTests(unittest.TestCase):
                         if conv is absent:
                             cudnn.conv = ns()
                             self.assertIsNone(join._review_device())
+
+class ShortReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.base = JoinTests()
+        self.base.setUp()
+        self.wave = self.base.wave
+        self.wave.zero_()
+        self.wave[..., 640:2240] = self.base.signal[640:2240]
+        self.wave[..., 20800:] = self.base.signal[20800:]
+        self.end, self.hi = 2240, 4320
+        self.kw = self.base.args() | dict(
+            protect_long_onset=True, review_isolated_prefix=True,
+            delivered_text=self.base.b["prompt"])
+        self.probe = self.base.probe
+        self.review = self.base.review
+        self.texts = dict.fromkeys(self.review.keys, self.base.b["text"])
+        g = torch.Generator().manual_seed(44)
+        noise = torch.rand((1, 2, 32000), generator=g)*2-1
+        self.wave[..., 2240:3360] = noise[..., 2240:3360]*.0065
+        self.wave[..., 3360:4320] = noise[..., 3360:4320]*.003
+        self.wave[..., 4320:18000] = noise[..., 4320:18000]*.0015
+
+    def pair(self, **updates):
+        kw = self.kw | updates
+        return self.probe.inspect_join(**kw), self.probe.inspect_join(**kw, shape_join_release=True)
+
+    def test_release_only_monotone_per_sample_and_strict_review(self):
+        self.assertEqual(self.probe.INPUT_TYPES()["optional"]["shape_join_release"],
+                         ("BOOLEAN", {"default": False}))
+        original = self.wave.clone()
+        old, new = self.pair()
+        for a, b in zip(old[1:4], new[1:4]):
+            self.assertTrue(torch.equal(a["waveform"], b["waveform"]))
+        chosen, ok = self.review.choose(new[0], **self.texts)
+        self.assertTrue(ok)
+        x, y = old[-1]["waveform"], chosen["waveform"]
+        self.assertFalse(torch.equal(x, y))
+        self.assertTrue(torch.equal(self.wave, original))
+        self.assertTrue(torch.equal(x[..., :self.end+1], y[..., :self.end+1]))
+        self.assertTrue(torch.equal(x[..., self.hi-1:], y[..., self.hi-1:]))
+        self.assertTrue(torch.all(y.abs() <= x.abs()))
+        gain = y[..., self.end:self.hi]/original[..., self.end:self.hi]
+        self.assertTrue(torch.all(torch.diff(gain) >= -1e-7))
+        self.assertTrue(torch.allclose(gain[:,0], gain[:,1]))
+        self.assertGreater(float(gain.min()), .01)
+        for key in self.review.keys:
+            for value in (None, "另一句话。"):
+                got, used = self.review.choose(new[0], **(self.texts | {key: value}))
+                self.assertFalse(used)
+                self.assertIs(got, self.kw["current"])
+
+    def test_no_transfer_of_tones_or_background_to_join(self):
+        import math
+
+        baseline = self.pair()[1][-1]["waveform"].clone()
+        saved = self.wave.clone()
+        for n in (160, 320, 640, 960, 1280):
+            a = torch.arange(n, dtype=torch.float64)/32000
+            signals = (.0002*sum(torch.sin(2*math.pi*k*200*a) for k in range(1,6)),
+                       .00055*torch.sin(2*math.pi*(300*a+16000*a*a)),
+                       .0005*torch.sin(2*math.pi*1000*a))
+            for x in signals:
+                for scale in (0, .05, .2, 1):
+                    self.wave.copy_(saved)
+                    self.wave[..., 10080:10080+n] *= scale
+                    self.wave[..., 10080:10080+n] += x
+                    old, new = self.pair()
+                    y, used = self.review.choose(new[0], **self.texts)
+                    self.assertTrue(used)
+                    self.assertTrue(torch.equal(y["waveform"][..., :self.hi],
+                                                baseline[..., :self.hi]))
+                    self.assertTrue(torch.equal(y["waveform"][..., self.hi:],
+                                                self.wave[..., self.hi:]))
+
+    def test_early_phrase_silence_impulses_and_channel_conflicts(self):
+        saved = self.wave.clone()
+        for mode in ("silence", "later", "early", "pulse", "rising", "channel", "flat"):
+            self.wave.copy_(saved)
+            if mode == "silence":
+                self.wave[..., self.hi:18000] = 0
+            elif mode == "later":
+                self.wave[..., 20800:] = 0
+            elif mode == "early":
+                self.wave[..., 8000:9600] = self.base.signal[8000:9600]
+            elif mode == "pulse":
+                self.wave[..., 3450] = .022
+            elif mode == "rising":
+                self.wave[..., 3900:4200] *= 3
+            elif mode == "channel":
+                self.wave[:, 0, 3360:4320] *= .1
+            elif mode == "flat":
+                self.wave[..., 2240:3360] *= .45
+            old, new = self.pair()
+            self.assertTrue(torch.equal(old[-1]["waveform"], new[-1]["waveform"]), mode)
+
+    def test_opt_in_and_instruction_protection(self):
+        old = self.probe.inspect_join(**self.kw)[-1]["waveform"]
+        for flag in (1, 0, None, "true", False):
+            out = self.probe.inspect_join(**self.kw, shape_join_release=flag)
+            self.assertTrue(torch.equal(old, out[-1]["waveform"]))
+        for key in ("protect_long_onset", "review_isolated_prefix", "enabled"):
+            for flag in (False, 1, "true"):
+                a, b = self.pair(**{key:flag})
+                self.assertTrue(torch.equal(a[-1]["waveform"], b[-1]["waveform"]))
+        for key in ("mixed", "special", "narration", "visual"):
+            self.assertIs(self.pair(**{key:True})[1][-1], self.kw["current"])
+        for extra in ("Take a breath.", "Keep the original audio.", "先说好。"):
+            self.assertIs(self.pair(delivered_text=extra+self.kw["delivered_text"])[1][-1],
+                          self.kw["current"])
+        self.wave[..., 640:3840] = self.base.signal[640:3840]
+        self.wave[..., 3840:12800] = .001
+        self.wave[..., 12800:] = self.base.signal[12800:]
+        with patch.object(join, "_join_release_power", side_effect=AssertionError):
+            a, b = self.pair()
+        self.assertIsInstance(b[0], join._PrefixReview)
+        self.assertTrue(torch.equal(a[-1]["waveform"], b[-1]["waveform"]))

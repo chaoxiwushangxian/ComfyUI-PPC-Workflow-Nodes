@@ -6,6 +6,7 @@ instead of an ffmpeg subprocess. The multi-window report stays on the returned
 bundle and is not written onto builtins.
 """
 from pathlib import Path
+from .hand_insert import isolate as _isolate_hands
 from .shot_visibility import _isolated_photo, _product_scene, _shot_contract, _without_voice
 
 _MISSING = object()
@@ -983,6 +984,8 @@ def _vip_product_bundle(values, model_prompt, scene_slot, person_on, visual_role
         if revised != original:
             v.update(generation_prompt=revised,use_character=False,character_file="",character_transport="base64",character_base64="",character_sha256="",character_bytes=0)
             v = _without_voice(v, globals().get("authored_prompt"), globals().get("vip_shot_contract"))
+        elif globals().get("vip_hand_insert") is True:
+            v = _isolate_hands(v, globals().get("authored_prompt"), globals().get("vip_shot_contract"))
     return _dual_safe_bundle(**v)
 
 
@@ -1359,10 +1362,12 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False):
         g["length"] = frames
         if plan.get("scene_contract") == "local_framing_v1" and not visual and not incoming[i] and not wardrobe_slots:
             g["vip_shot_contract"] = seg
+            g["vip_hand_insert"] = plan.get("hand_contract") == "hands_only_v1"
         g["vip_in_multi_window"] = True
         try:
             b = _vip_entry(cache, role, reuse_decode) if visual else _vip_entry(cache)
         finally:
+            g.pop("vip_hand_insert", None)
             g.pop("vip_shot_contract", None)
             g.pop("vip_in_multi_window", None)
             g.pop("vip_authored_wardrobe_only", None)

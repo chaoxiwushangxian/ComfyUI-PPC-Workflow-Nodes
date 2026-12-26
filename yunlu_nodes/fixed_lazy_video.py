@@ -46,7 +46,8 @@ class PPCFixedLazyVideo8:
     def INPUT_TYPES(cls):
         optional = {'protect_shot_scene': ('BOOLEAN', {'default': False}),
                     'scope_spoken_guide': ('BOOLEAN', {'default': False}),
-                    'respect_caption_mode': ('BOOLEAN', {'default': False})}
+                    'respect_caption_mode': ('BOOLEAN', {'default': False}),
+                    'isolate_hand_inserts': ('BOOLEAN', {'default': False})}
         return {'optional': optional, 'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
 
     @classmethod
@@ -77,6 +78,14 @@ class PPCFixedLazyVideo8:
                 if node['class_type'] != 'StringFormat' or not fmt.startswith(('{{"count":', '{{"scene_contract":')):
                     raise RuntimeError('UNEXPECTED_CAPTION_FORMAT')
                 node['inputs']['f_string'] = '{{"caption_contract":"' + mode + '",' + fmt[2:]
+        if (flags.get('isolate_hand_inserts') is True and flags.get('protect_shot_scene') is True
+                and self._plan_digest == PIN):
+            for key in ('982083099', '887900161'):
+                node = src[key]
+                fmt = node['inputs']['f_string']
+                if node['class_type'] != 'StringFormat' or not fmt.startswith(('{{"scene_contract":', '{{"caption_contract":')):
+                    raise RuntimeError('UNEXPECTED_HAND_FORMAT')
+                node['inputs']['f_string'] = '{{"hand_contract":"hands_only_v1",' + fmt[2:]
         pending = [spec['root']]
         selected = {}
         while pending:

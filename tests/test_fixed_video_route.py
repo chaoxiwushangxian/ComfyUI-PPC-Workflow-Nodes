@@ -3105,3 +3105,41 @@ class BoundedSelectionTests(unittest.TestCase):
                 resume(control)
             with self.assertRaises(ValueError):
                 parent.assemble(plan, graph, "parent", **bits)
+
+    def test_presentation_does_not_change_earlier_parent_selection(self):
+        names = ("_CHECKED_PRESENTATION_SHA256", "_BATCHED_ORIGINAL_SHA256", "_BOUNDED_ORIGINAL_SHA256")
+        self.assertEqual(len({getattr(route, name) for name in names}), 3)
+        for name in names:
+            self.assertRegex(getattr(route, name), r"^[a-f0-9]{64}$")
+            for voice in (False, True):
+                self.check_bounded_parent(name, voice)
+
+    def test_presentation_ambiguous_clock_before_vertical_falls_back(self):
+        for voice in (False, True):
+            control = "|".join(map(str, (False, voice, False, False, False, False)))
+            for heading in ("summary:\n", "Frame and look: ", "audio:\n"):
+                for instruction in (
+                        "9:16 vertical pan begins at this timestamp (minutes:seconds).",
+                        "9:16 vertical camera movement, not an aspect ratio.",
+                        "9:16 vertical clip, play this at the given time.",
+                        "9:16 vertical, reset the camera.",
+                        "9:16 vertical picture",
+                        "9:16 vertical clip",
+                        "9:16 vertical",
+                        "9:16 vertical, 480P",
+                        "9:16 vertical motion begins."):
+                    spec, graph, timing = self.sample(voice)
+                    cue = heading + instruction
+                    text = graph["232"]["inputs"]
+                    text["value"] = text["value"].replace("detailed_description:", cue + "\ndetailed_description:")
+                    for part in ("source", "header"):
+                        timing[part] = timing[part].replace("Declared uploaded", cue + "\nDeclared uploaded")
+                    self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), "routes")
+
+    def test_presentation_preserves_ordinary_size_limit(self):
+        spec, graph, _ = self.sample()
+        text = graph["232"]["inputs"]
+        original = text["value"]
+        for size in (6400, 6401, 8192, 8193):
+            text["value"] = original.ljust(size, "a")
+            self.assertEqual(route._ordinary_entry(spec, graph), size <= 6400)

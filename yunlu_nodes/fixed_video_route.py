@@ -6,6 +6,7 @@ import math
 import re
 
 
+_BOUNDED_ORIGINAL_SHA256 = "2f0e4de4a4a460076a158f0cb5bb42c99dba92264c6a254a99dbc621b85bfef4"
 _NATIVE_TAKE_SHA256 = "6435da56ed4d4c1def9843a98e50e4c0f38044352b11c4648fd3bec3ebf0379d"
 _CARRIED_SCENE_PAIR_SHA256 = "8b0002287f97a92306c54ae84f6175860ff262ab52fd4e2b20715b73c74d184f"
 _QUIET_SCENE_PAIR_SHA256 = "2e17e233f6b2b914b8a6a25fd97a9579a86e1a5da072f2bc1607203e6485fdc6"
@@ -201,7 +202,7 @@ class PPCFixedVideoRoute:
 
     def assemble(self, plan, prompt, unique_id, inventory=None, continuous_dialogue=None, **flags):
         digest = hashlib.sha256(plan.encode()).hexdigest() if type(plan) is str else None
-        if digest != _NATIVE_TAKE_SHA256 and digest != _CARRIED_SCENE_PAIR_SHA256 and digest != _QUIET_SCENE_PAIR_SHA256 and digest != _PRODUCT_SCOPE_PAIR_SHA256 and digest != _OUTSIDE_TRIPLE_PAIR_SHA256 and digest != _LEAN_ORDINARY_PAIR_SHA256 and digest != _DIRECT_SELECTION_PAIR_SHA256 and digest != _COMPACT_SELECTION_PAIR_SHA256 and digest != _CONTACT_FRAMING_PAIR_SHA256 and digest != _SCOPED_FRAMING_PAIR_SHA256 and digest != _COMPACT_WINDOW_PAIR_SHA256 and digest != _ISOLATED_EARLY_PAIR_SHA256 and digest != _EARLY_PAIR_ANCHORED_SHA256 and digest != _EARLY_PAIR_SUMMARY_SHA256 and digest != _EARLY_PAIR_SHA256 and digest != _ISOLATED_FLOOR_SHA256 and digest != _UNOCCUPIED_SCENE_SHA256 and digest != _AMBIENCE_BRANCH_SHA256 and digest != _INVARIANT_BRANCH_SHA256 and digest != _CHECKED_SEQUENCE_SHA256 and digest != _STRICT_JOIN_DEVICE_SHA256 and digest != _JOIN_CONTEXT_RELEASE_SHA256 and digest != _SCOPED_RETURN_AUDIO_SHA256 and digest != _SECONDARY_REFERENCE_BATCH_SHA256 and digest != _MIX_PREDICATE_PLAN_SHA256 and digest != _MIX_SCOPE_PLAN_SHA256 and digest != _FRAMING_PLAN_SHA256 and digest != _BOUND_MOTION_SHA256 and digest != _MULTI_SEQUENCE_SHA256 and digest != _SPOKEN_CLOCK_SHA256 and digest != _VOICE_REENTRY_SHA256 and digest != _ROUTE_PRUNED_SHA256 and digest != _BOUND_SOURCE_SHA256 and digest != _STAGED_JOIN_SHA256 and digest != _JOIN_TRIAL_SHA256 and digest != _SPEECH_GUARD_SHA256 and digest != _GROUPED_INPUT_SHA256 and digest != _BOUND_MULTISHOT_INPUT_SHA256 and digest != _BOUND_SINGLE_STILL_SHA256 and digest != _BOUND_STATIC_PATHS_SHA256 and digest != _BOUND_PRUNED_HOLD_SHA256 and digest not in (_BOUND_HOLD_DELTA_SHA256, _BOUND_BOTH_GUARDS_SHA256, _BOUND_SCOPED_SHOTS_SHA256, _BOUND_PROTECTED_SOURCE_SHA256, _BOUND_SINGLE_SOURCE_SHA256, _PLAN_SHA256, _COMPACT_SHA256, _FIRST2479_SHA256, _FIRST2470_SHA256, _FIRST2464_SHA256, _FIRST2453_SHA256, _FIRST2438_SHA256, _FIRST2434_SHA256, _FIRST2430_SHA256, _FIRST2426_SHA256, _FIRST2424_SHA256, _FIRST2414_SHA256, _FIRST2116_SHA256, _EARLY2121_SHA256, _LAYERS2123_SHA256, _BOTH2125_SHA256, _REUSE2130_SHA256, _VOICE2133_SHA256, _VOICE_TYPED_SLOTS_SHA256, _PAIR_EDGE2141_SHA256, _TAIL_TEXTURE2146_SHA256, _FIELDS2148_SHA256, _PASS2152_SHA256, _RELEASE2153_SHA256, _BOUND2154_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
+        if digest != _BOUNDED_ORIGINAL_SHA256 and digest != _NATIVE_TAKE_SHA256 and digest != _CARRIED_SCENE_PAIR_SHA256 and digest != _QUIET_SCENE_PAIR_SHA256 and digest != _PRODUCT_SCOPE_PAIR_SHA256 and digest != _OUTSIDE_TRIPLE_PAIR_SHA256 and digest != _LEAN_ORDINARY_PAIR_SHA256 and digest != _DIRECT_SELECTION_PAIR_SHA256 and digest != _COMPACT_SELECTION_PAIR_SHA256 and digest != _CONTACT_FRAMING_PAIR_SHA256 and digest != _SCOPED_FRAMING_PAIR_SHA256 and digest != _COMPACT_WINDOW_PAIR_SHA256 and digest != _ISOLATED_EARLY_PAIR_SHA256 and digest != _EARLY_PAIR_ANCHORED_SHA256 and digest != _EARLY_PAIR_SUMMARY_SHA256 and digest != _EARLY_PAIR_SHA256 and digest != _ISOLATED_FLOOR_SHA256 and digest != _UNOCCUPIED_SCENE_SHA256 and digest != _AMBIENCE_BRANCH_SHA256 and digest != _INVARIANT_BRANCH_SHA256 and digest != _CHECKED_SEQUENCE_SHA256 and digest != _STRICT_JOIN_DEVICE_SHA256 and digest != _JOIN_CONTEXT_RELEASE_SHA256 and digest != _SCOPED_RETURN_AUDIO_SHA256 and digest != _SECONDARY_REFERENCE_BATCH_SHA256 and digest != _MIX_PREDICATE_PLAN_SHA256 and digest != _MIX_SCOPE_PLAN_SHA256 and digest != _FRAMING_PLAN_SHA256 and digest != _BOUND_MOTION_SHA256 and digest != _MULTI_SEQUENCE_SHA256 and digest != _SPOKEN_CLOCK_SHA256 and digest != _VOICE_REENTRY_SHA256 and digest != _ROUTE_PRUNED_SHA256 and digest != _BOUND_SOURCE_SHA256 and digest != _STAGED_JOIN_SHA256 and digest != _JOIN_TRIAL_SHA256 and digest != _SPEECH_GUARD_SHA256 and digest != _GROUPED_INPUT_SHA256 and digest != _BOUND_MULTISHOT_INPUT_SHA256 and digest != _BOUND_SINGLE_STILL_SHA256 and digest != _BOUND_STATIC_PATHS_SHA256 and digest != _BOUND_PRUNED_HOLD_SHA256 and digest not in (_BOUND_HOLD_DELTA_SHA256, _BOUND_BOTH_GUARDS_SHA256, _BOUND_SCOPED_SHOTS_SHA256, _BOUND_PROTECTED_SOURCE_SHA256, _BOUND_SINGLE_SOURCE_SHA256, _PLAN_SHA256, _COMPACT_SHA256, _FIRST2479_SHA256, _FIRST2470_SHA256, _FIRST2464_SHA256, _FIRST2453_SHA256, _FIRST2438_SHA256, _FIRST2434_SHA256, _FIRST2430_SHA256, _FIRST2426_SHA256, _FIRST2424_SHA256, _FIRST2414_SHA256, _FIRST2116_SHA256, _EARLY2121_SHA256, _LAYERS2123_SHA256, _BOTH2125_SHA256, _REUSE2130_SHA256, _VOICE2133_SHA256, _VOICE_TYPED_SLOTS_SHA256, _PAIR_EDGE2141_SHA256, _TAIL_TEXTURE2146_SHA256, _FIELDS2148_SHA256, _PASS2152_SHA256, _RELEASE2153_SHA256, _BOUND2154_SHA256, _FORMAL18_TEST_SHA256, _SLOT_SHA256, _PROTECTED_SLOT_SHA256, _FALLBACK_SLOT_SHA256, _TEXT_SLOT_SHA256, _ORDINARY_SHA256, _SEQUENCE_SHA256, _AUDIO_SCOPE_SHA256, _PREPARED_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256, _INVENTORY_SHA256, _CONDITIONED_SHA256):
             raise ValueError("Unrecognized video plan")
         spec = json.loads(plan)
         _check_outer(prompt, unique_id, plan, spec)
@@ -210,6 +211,12 @@ class PPCFixedVideoRoute:
             raise ValueError("Non-boolean route")
         selector = "".join("1" if v else "0" for v in values)
         route = spec["routes"].get(selector)
+        if digest == _BOUNDED_ORIGINAL_SHA256:
+            if selector != "000000" or continuous_dialogue is not None:
+                raise ValueError("Unexpected original controls")
+            if _ordinary_entry(spec, prompt):
+                return _expand_part(spec, "routes", selector, prompt)
+            route = None
         if digest in (_OUTSIDE_TRIPLE_PAIR_SHA256, _PRODUCT_SCOPE_PAIR_SHA256, _QUIET_SCENE_PAIR_SHA256, _CARRIED_SCENE_PAIR_SHA256) and selector == "000000":
             # The two guarded paths both require a third authored shot
             # marker and exclude a fourth. Use the same Unicode case rules.
@@ -522,7 +529,7 @@ class PPCFixedVideoContinuation:
         if parent not in prompt or prompt[parent]["class_type"] != "PPCFixedVideoRoute":
             raise ValueError("Requires a fixed parent route")
         plan = prompt[parent]["inputs"]["plan"]
-        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() not in (_CHECKED_SEQUENCE_SHA256, _STRICT_JOIN_DEVICE_SHA256, _JOIN_CONTEXT_RELEASE_SHA256, _SCOPED_RETURN_AUDIO_SHA256, _SECONDARY_REFERENCE_BATCH_SHA256, _MIX_PREDICATE_PLAN_SHA256, _MIX_SCOPE_PLAN_SHA256, _FRAMING_PLAN_SHA256, _BOUND_MOTION_SHA256, _MULTI_SEQUENCE_SHA256, _SPOKEN_CLOCK_SHA256, _VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256):
+        if type(plan) is not str or hashlib.sha256(plan.encode()).hexdigest() not in (_BOUNDED_ORIGINAL_SHA256, _CHECKED_SEQUENCE_SHA256, _STRICT_JOIN_DEVICE_SHA256, _JOIN_CONTEXT_RELEASE_SHA256, _SCOPED_RETURN_AUDIO_SHA256, _SECONDARY_REFERENCE_BATCH_SHA256, _MIX_PREDICATE_PLAN_SHA256, _MIX_SCOPE_PLAN_SHA256, _FRAMING_PLAN_SHA256, _BOUND_MOTION_SHA256, _MULTI_SEQUENCE_SHA256, _SPOKEN_CLOCK_SHA256, _VOICE_REENTRY_SHA256, _ROUTE_PRUNED_SHA256, _BOUND_SOURCE_SHA256, _STAGED_JOIN_SHA256, _PARTITION_SHA256, _PACKED_SHA256, _INTEGRATED_SHA256, _SCHEDULE_SHA256, _FRAME_SHA256, _DETACHED_SHA256, _WINDOW_SHA256, _SELECTION_SHA256, _CHAIN_SHA256, _SHORT_WINDOWS_SHA256, _GUARDED_LOOP_SHA256, _IDENTITY_LOOP_SHA256, _SUMMARY_LOOP_SHA256, _SELECTED_TIMING_SHA256, _REFERENCE_TEXT_SHA256, _JOINT1981_SHA256, _DIRECT_PAIR_SHA256, _LEAN_CONTINUE_SHA256, _BOTH_INTERIORS_SHA256, _RESOLVED_FLAGS_SHA256, _DETAIL_FRAMING_SHA256, _STILL_SHOT_SHA256, _SCENE_TIMING_SHA256, _LATE_TIMING_SHA256, _FRAME_GUARD_SHA256, _LOOP_FLAG_SHA256, _PAIR_FLASH_SHA256, _SINGLE_FLASH_SHA256, _GUIDE_SCOPE_SHA256, _SEGMENT_SCOPE_SHA256, _SEQUENCE_SCOPE_SHA256):
             raise ValueError("Unrecognized continuation")
         spec = json.loads(plan)
         _check_outer(prompt, parent, plan, spec)
@@ -560,8 +567,18 @@ class PPCFixedVideoContinuation:
             values[key] = motion_index
         elif motion_index is not None:
             raise ValueError("Unexpected motion selection")
+        if hashlib.sha256(plan.encode()).hexdigest() == _BOUNDED_ORIGINAL_SHA256:
+            actual = dynprompt.get_node(unique_id)
+            if actual["class_type"] != "PPCFixedVideoContinuation" or json.dumps(
+                    actual["inputs"], sort_keys=True) != json.dumps(expected, sort_keys=True):
+                raise ValueError("Changed projection inputs")
         if dynprompt.get_node(unique_id)["inputs"] != expected:
             raise ValueError("Unexpected continuation wiring")
+        if hashlib.sha256(plan.encode()).hexdigest() == _BOUNDED_ORIGINAL_SHA256:
+            if section != "routes" or not _ordinary_entry(spec, prompt):
+                raise ValueError("Unexpected entry section")
+            section = _ordinary_section(spec, prompt, timing, context)
+            return _expand_part(spec, section, selector, prompt, (prefix, values))
         if section == "ordinary" and selector in spec.get("packed", {}) and _long_plan(timing, spec.get("short_windows")):
             section = "packed"
         if (section == "routes" and selector in spec.get("spoken", {})
@@ -652,3 +669,205 @@ def _select_native_take(spec, prompt, inventory):
     records[model][1]["length"] = frames
     records[line][1]["value"] = left + " " + profile["pose_text"] + marker + right
     return records
+
+
+def _ordinary_entry(spec, prompt):
+    fields = spec["fields"]
+    for k, attr in fields.items():
+        v = prompt[k]["inputs"][attr]
+        if attr == "index" and (type(v) is not int or v != 0):
+            return False
+        if attr == "value" and prompt[k]["class_type"] != "PrimitiveStringMultiline":
+            if type(v) not in (int, float) or v != 30:
+                return False
+        if attr in ("audio", "image") and type(v) is not str:
+            return False
+    raw = prompt["232"]["inputs"]["value"]
+    if type(raw) is not str or not 0 < len(raw) <= 6400 or "\x00" in raw:
+        return False
+    if not raw.startswith("subject_definitions:") or raw.count("detailed_description:") != 1:
+        return False
+    if re.findall(r"\[\s*shot\s*([^\]]+)\]", raw, flags=re.I) not in (["1"], ["1", "2"]):
+        return False
+    return True
+
+
+def _ordinary_section(spec, prompt, timing, context):
+    """Classify a coherent single-speaker form. Never infer speech from a filename or words in the shot."""
+    def unique(items):
+        data = dict(items)
+        if len(items) != len(data):
+            raise ValueError("Duplicate key")
+        return data
+
+    def bad(value):
+        raise ValueError("Invalid numeric marker")
+
+    if not _ordinary_entry(spec, prompt) or type(timing) is not str or len(timing) > 250000:
+        return "routes"
+    if type(context) is not str or context not in (
+        "False|False|False|False|False|False", "False|True|False|False|False|False"
+    ):
+        return "routes"
+    has_voice = context.split("|")[1] == "True"
+    try:
+        payload = json.loads(timing, object_pairs_hook=unique, parse_constant=bad)
+        if type(payload) is not dict or payload.get("schema") != "rh-native-source-v1":
+            return "routes"
+        if payload["mode"] != ("with_voice" if has_voice else "without_voice"):
+            return "routes"
+        inventory = payload["inventory"]
+        if type(inventory) is not dict or inventory.get("videos") != []:
+            return "routes"
+        occupied = set()
+        for field, name in (("audio", "audios"), ("image", "images")):
+            slots = [prompt[k]["inputs"][field] for k in spec["slots"][field]]
+            ids = []
+            for idx, v in enumerate(slots, 1):
+                if v == "None":
+                    continue
+                ref = re.fullmatch(r"(?:openapi|api)/([a-f0-9]{64})\.(?:png|jpe?g|webp)" if field == "image" else
+                                   r"(?:openapi|api)/([a-f0-9]{64})\.(?:wav|mp3|flac|m4a)", v)
+                if not ref or ref[1] in occupied:
+                    return "routes"
+                occupied.add(ref[1])
+                ids.append(idx)
+            if (type(inventory[name]) is not list or any(type(x) is not int for x in inventory[name])
+                    or ids != inventory[name] or ids != list(range(1, len(ids) + 1))):
+                return "routes"
+        if inventory["audios"] != ([1] if has_voice else []) or not inventory["images"]:
+            return "routes"
+        if type(payload["subject_defs"]) is not dict or list(payload["subject_defs"]) != ["1"]:
+            return "routes"
+        raw = prompt["232"]["inputs"]["value"].strip()
+        notes = "Declared uploaded references, with their original user roles: " + ", ".join(
+            "<Picture " + str(x) + ">" for x in inventory["images"]) + ".\n"
+        if payload["source"] != raw.replace("detailed_description:", notes + "detailed_description:", 1):
+            return "routes"
+        shots, rows = payload["shots"], payload["rows"]
+        if (type(shots) is not list or type(rows) is not list or len(shots) not in (1, 2)
+                or not 1 <= len(rows) <= len(shots) or len(rows) != raw.count("<d>")
+                or len(rows) != raw.count("</d>") or len(shots) != raw.count("[Shot ")):
+            return "routes"
+        # Require an exact source partition including preamble, visual-only text and tail.
+        # Retain the complete route for unknown section layouts and ambiguous slot declarations.
+        prefix, tail = payload["header"], payload["tail"]
+        intro = shots[0]["global_action"]
+        if not all(type(x) is str for x in (prefix, intro, tail)):
+            return "routes"
+        blocks = "".join(s["body"] for s in shots)
+        rebuilt = prefix + "detailed_description:" + intro + blocks + "overall_soundscape:" + tail
+        if (rebuilt != payload["source"] or rebuilt.count("overall_soundscape:") != 1
+                or not prefix.endswith(notes) or "<Subject 1>" not in prefix):
+            return "routes"
+        definitions = payload["subject_defs"]["1"]
+        if (type(definitions) is not list or not definitions
+                or any(type(d) is not str or not d or d not in prefix for d in definitions)):
+            return "routes"
+        declared = [line for line in prefix.splitlines() if "<Subject 1>" in line or "(S1)" in line]
+        if (declared != definitions or not declared[0].startswith("<Subject 1>")
+                or not declared[0][len("<Subject 1>"):].strip()
+                or ("<Audio 1>" in "\n".join(declared)) != has_voice):
+            return "routes"
+        stamp = re.compile(r"\[Shot ([12])\] From ([0-5][0-9]):([0-5][0-9])\.([0-9]{3}) to ([0-5][0-9]):([0-5][0-9])\.([0-9]{3}),")
+        stamp_like = re.compile(r"(?<![0-9])[0-9]{1,3}:[0-9]{2}(?![0-9])")
+        for index, item in enumerate(shots, 1):
+            body = item["body"]
+            match = stamp.match(body)
+            remainder = body
+            if match:
+                if int(match[1]) != index:
+                    return "routes"
+                for pos, name in ((2, "authored_start"), (5, "authored_end")):
+                    expected = (int(match[pos]) * 60000 + int(match[pos+1]) * 1000 + int(match[pos+2])) / 1000
+                    if type(item.get(name)) not in (int, float) or item[name] != expected:
+                        return "routes"
+                remainder = body[match.end():]
+            elif (not body.startswith("[Shot " + str(index) + "]\n")
+                  or item.get("authored_start") is not None or item.get("authored_end") is not None):
+                return "routes"
+            if stamp_like.search(re.sub(r"(?i)\bvertical 9:16\b", "", remainder)):
+                return "routes"
+        if stamp_like.search(re.sub(r"(?i)\bvertical 9:16\b", "", prefix + intro + tail)):
+            return "routes"
+        allowed = {"<Subject 1>", "<d>", "</d>"}
+        allowed.update("<Picture " + str(i) + ">" for i in inventory["images"])
+        if has_voice:
+            allowed.add("<Audio 1>")
+        tags = re.findall(r"<[^<>]*>", rebuilt)
+        if (any(tag not in allowed for tag in tags)
+                or rebuilt.count("<") != len(tags) or rebuilt.count(">") != len(tags)
+                or ("<Audio 1>" in prefix) != has_voice
+                or any(n != "(S1)" for n in re.findall(r"\(\s*[sS]\s*[0-9]+[^()]*\)", rebuilt))):
+            return "routes"
+        for shot in shots:
+            parts = shot["parts"]
+            if (type(parts) is not list or type(shot["tail"]) is not str
+                    or shot["global_action"] != intro
+                    or any(type(p) is not dict or type(p["action"]) is not str or "(S1)" not in p["action"] for p in parts)
+                    or shot["body"] != "".join(p["action"] + p["raw_dialogue"] for p in parts) + shot["tail"]):
+                return "routes"
+        # Only project an ordered sequence of whole, verbatim, per-shot dialogue blocks.
+        markers = list(re.finditer(r"\[Shot ([12])\]", raw))
+        if len(markers) != len(shots) or [x[1] for x in markers] != ["1", "2"][:len(shots)]:
+            return "routes"
+        cursor = 0
+        for i, shot in enumerate(shots):
+            start = markers[i].start()
+            end = markers[i + 1].start() if i + 1 < len(markers) else len(raw)
+            section = raw[start:end]
+            if (type(shot) is not dict or type(shot.get("body")) is not str
+                    or not shot["body"].startswith(markers[i][0]) or not section.startswith(shot["body"])):
+                return "routes"
+            dialogues = re.findall(r"<d>([^<>]+)</d>", section)
+            if len(dialogues) > 1 or len(dialogues) != section.count("<d>") or len(dialogues) != section.count("</d>"):
+                return "routes"
+            expected_rows = []
+            expected_text = ""
+            if dialogues:
+                if cursor >= len(rows):
+                    return "routes"
+                row = rows[cursor]
+                if type(row) is not dict or type(row.get("text")) is not str:
+                    return "routes"
+                expected_text = row["text"]
+                language = row.get("language")
+                if (type(language) is not str or not re.fullmatch(r"[A-Za-z][A-Za-z -]{0,31}", language)
+                        or dialogues[0] != "[" + language + "]" + expected_text
+                        or row.get("raw_dialogue") != "<d>" + dialogues[0] + "</d>"
+                        or row["raw_dialogue"] not in shot["body"]
+                        or type(row.get("shot")) is not int or row["shot"] != i
+                        or type(row.get("source_block")) is not int or row["source_block"] != cursor):
+                    return "routes"
+                expected_rows = [row]
+                cursor += 1
+            if (shot.get("text") != expected_text or type(shot.get("parts")) is not list
+                    or json.dumps(shot["parts"], sort_keys=True) != json.dumps(expected_rows, sort_keys=True)):
+                return "routes"
+        if cursor != len(rows):
+            return "routes"
+        if any(type(r) is not dict or type(r.get("text")) is not str or not r["text"].strip()
+               or r.get("subject") != "1" or type(r.get("shot")) is not int or not 0 <= r["shot"] < len(shots)
+               or type(r.get("source_block")) is not int or r["source_block"] != i
+               or (type(r["voice"]) is not int or r["voice"] != 1 if has_voice else r["voice"] is not None)
+               for i, r in enumerate(rows)):
+            return "routes"
+        if sum(len(r["text"]) for r in rows) > 80:
+            return "routes"
+        stop = 0
+        times = any(s.get("authored_start") is not None or s.get("authored_end") is not None for s in shots)
+        for i, shot in enumerate(shots):
+            blocks = [j for j, row in enumerate(rows) if row["shot"] == i]
+            if (type(shot["shot"]) is not int or shot["shot"] != i or len(blocks) > 1
+                    or type(shot["source_blocks"]) is not list or any(type(x) is not int for x in shot["source_blocks"])
+                    or shot["source_blocks"] != blocks or shot["visual_only"] is not (not blocks)):
+                return "routes"
+            if times:
+                start, end = shot["authored_start"], shot["authored_end"]
+                if (not all(type(x) in (float, int) and math.isfinite(x) for x in (start, end))
+                        or start != stop or not start < end <= 15):
+                    return "routes"
+                stop = end
+        return "voiced" if has_voice else "plain"
+    except (TypeError, AttributeError, IndexError, KeyError, ValueError, OverflowError, RecursionError):
+        return "routes"

@@ -2879,3 +2879,164 @@ class NativeTakeSelectionTests(unittest.TestCase):
             self.take()
         with self.assertRaises(ValueError):
             self.route.assemble(self.plan + " ", self.graph, "x", **self.flags)
+
+
+class BoundedSelectionTests(unittest.TestCase):
+    def sample(self, with_voice=False):
+        source = "subject_definitions:\n<Subject 1> (S1)\ndetailed_description:\n[Shot 1]\n<Subject 1> (S1) <d>[English]Hello.</d>\noverall_soundscape:\nRoom."
+        if with_voice:
+            source = source.replace("(S1)\n", "(S1) <Audio 1>\n", 1)
+        graph = {
+            "232": dict(class_type="PrimitiveStringMultiline", inputs={"value": source}),
+            "picture": dict(inputs={"image": "api/" + "c" * 64 + ".png"}),
+            "speech": dict(inputs={"audio": "api/" + "b" * 64 + ".wav" if with_voice else "None"}),
+            "menu": dict(inputs={"index": 0}),
+        }
+        spec = dict(fields={"232": "value", "picture": "image", "speech": "audio", "menu": "index"},
+                    slots={"image": ["picture"], "audio": ["speech"]})
+        inventory = dict(images=[1], audios=[1] if with_voice else [], videos=[])
+        timing = dict(schema="rh-native-source-v1", mode="with_voice" if with_voice else "without_voice",
+                      inventory=inventory, subject_defs={"1": {}},
+                      source=source.replace("detailed_description:", "Declared uploaded references, with their original user roles: <Picture 1>.\ndetailed_description:"),
+                      shots=[dict(shot=0, visual_only=False, source_blocks=[0])],
+                      rows=[dict(text="Hello.", subject="1", source_block=0, shot=0, voice=1 if with_voice else None)])
+        row = timing["rows"][0]
+        row.update(language="English", raw_dialogue="<d>[English]Hello.</d>")
+        timing["shots"][0].update(text=row["text"], parts=[row], body=source[source.index("[Shot 1]"):])
+        timing.update(header=timing["source"].split("detailed_description:")[0], tail="\nRoom.",
+                      subject_defs={"1": ["<Subject 1> (S1)" + (" <Audio 1>" if with_voice else "")]})
+        row.update(action="[Shot 1]\n<Subject 1> (S1) ")
+        timing["shots"][0].update(body=row["action"] + row["raw_dialogue"] + "\n", tail="\n", global_action="\n")
+        return spec, graph, timing
+
+    def test_control_matrix(self):
+        for voice in (True, False):
+            spec, graph, timing = self.sample(voice)
+            for bits in range(64):
+                control = "|".join(str(bool(bits & (1 << i))) for i in range(6))
+                choice = route._ordinary_section(spec, graph, json.dumps(timing), control)
+                self.assertEqual(choice, ("voiced" if voice else "plain") if bits == 2 * voice else "routes")
+
+    def test_preserve_uncertain_inputs(self):
+        for value in (True, 0.0, -1, 1, "0", None):
+            spec, graph, timing = self.sample()
+            graph["menu"]["inputs"]["index"] = value
+            self.assertFalse(route._ordinary_entry(spec, graph))
+        for where, key, value in [
+            ("rows", "voice", True), ("rows", "shot", False), ("rows", "source_block", 0.0),
+            ("shots", "source_blocks", [False]), ("shots", "visual_only", 0),
+            ("shots", "authored_start", 1), ("rows", "text", " "), ("rows", "subject", "2")
+        ]:
+            spec, graph, timing = self.sample(True)
+            timing[where][0][key] = value
+            control = "False|True|False|False|False|False"
+            self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), "routes")
+
+    def test_clock_and_attachment(self):
+        spec, graph, timing = self.sample()
+        control = "|".join(["False"] * 6)
+        for start, end, expected in [(0, 15, "plain"), (1, 15, "routes"), (0, 16, "routes"), (0, 0, "routes")]:
+            spec, graph, timing = self.sample()
+            mark = "[Shot 1]"
+            cut = mark + " From 00:%02d.000 to 00:%02d.000," % (start, end)
+            for d, k in ((graph["232"]["inputs"], "value"), (timing, "source"),
+                         (timing["shots"][0], "body"), (timing["rows"][0], "action")):
+                d[k] = d[k].replace(mark, cut)
+            timing["shots"][0].update(authored_start=start, authored_end=end)
+            self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), expected)
+        spec, graph, timing = self.sample()
+        raw = json.dumps(timing)
+        for broken in ("", "[]", "null", raw[:-1] + ', "mode": "without_voice"}', raw + "x"):
+            self.assertEqual(route._ordinary_section(spec, graph, broken, control), "routes")
+        graph["speech"]["inputs"]["audio"] = "api/" + "c" * 64 + ".wav"
+        self.assertEqual(route._ordinary_section(spec, graph, raw, control), "routes")
+
+    def test_authored_words_and_blocks(self):
+        context = "|".join(["False"] * 6)
+
+        def choose(graph, timing):
+            return route._ordinary_section(spec, graph, json.dumps(timing), context)
+
+        for mode in range(7):
+            spec, graph, timing = self.sample()
+            row, shot = timing["rows"][0], timing["shots"][0]
+            self.assertEqual(choose(graph, timing), "plain")
+            if mode == 0:
+                row["text"] = shot["text"] = "Wrong."
+                row["raw_dialogue"] = "<d>[English]Wrong.</d>"
+            elif mode == 1:
+                raw = graph["232"]["inputs"]
+                raw["value"] = raw["value"].replace("Hello.", "词" * 81)
+                timing["source"] = timing["source"].replace("Hello.", "词" * 81)
+                shot["body"] = shot["body"].replace("Hello.", "词" * 81)
+            elif mode == 2:
+                row["language"] = "Other"
+            elif mode == 3:
+                shot["parts"] = [dict(row, source_block=False)]
+            elif mode == 4:
+                row["raw_dialogue"] = "<d>[English]Wrong.</d>"
+            elif mode == 5:
+                row["text"] = "Wrong."
+            else:
+                shot["body"] = "[Shot 1]"
+            self.assertEqual(choose(graph, timing), "routes")
+
+    def test_two_shot_assignment(self):
+        for voice in (True, False):
+            spec, graph, timing = self.sample(voice)
+            context = "|".join(str(x) for x in (False, voice, False, False, False, False))
+            added = "[Shot 2]\n<Subject 1> (S1) <d>[English]Next.</d>\n"
+            raw = graph["232"]["inputs"]
+            raw["value"] = raw["value"].replace("overall_soundscape:", added + "overall_soundscape:")
+            timing["source"] = timing["source"].replace("overall_soundscape:", added + "overall_soundscape:")
+            row = dict(timing["rows"][0], shot=1, source_block=1, text="Next.", action="[Shot 2]\n<Subject 1> (S1) ",
+                       raw_dialogue="<d>[English]Next.</d>")
+            timing["shots"].append(dict(shot=1, body=added, global_action="\n", tail="\n", parts=[row], text="Next.",
+                                        visual_only=False, source_blocks=[1]))
+            timing["rows"].append(row)
+
+            def choose():
+                return route._ordinary_section(spec, graph, json.dumps(timing), context)
+
+            self.assertEqual(choose(), "voiced" if voice else "plain")
+            for i, shot in enumerate(timing["shots"]):
+                shot["source_blocks"] = [1 - i]
+                shot["parts"][0]["source_block"] = 1 - i
+            timing["rows"].reverse()
+            self.assertEqual(choose(), "routes")
+
+    def test_body_and_roles(self):
+        for voice in (False, True):
+            control = "|".join(str(x) for x in (False, voice, False, False, False, False))
+            for cue in ("<Subject 2>", "<Audio 2>", "(S2)", "<Picture 2>", "<Subject 01>", "(s 3)"):
+                spec, graph, timing = self.sample(voice)
+                raw = graph["232"]["inputs"]
+                for d, key in [(raw, "value"), (timing, "source"), (timing["shots"][0], "body"),
+                               (timing["rows"][0], "action")]:
+                    d[key] = d[key].replace("[Shot 1]", "[Shot 1]\n" + cue)
+                self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), "routes")
+            for location in ("", "overall_soundscape:", "[Shot 1]"):
+                spec, graph, timing = self.sample(voice)
+                cue = "The speaker exits. Hold for 20 seconds."
+                for d, key in [(graph["232"]["inputs"], "value"), (timing, "source")]:
+                    d[key] = d[key].replace(location, cue + location) if location else d[key] + cue
+                self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), "routes")
+
+    def test_declared_role_and_clock_must_agree(self):
+        for voice in (True, False):
+            control = "|".join(str(x) for x in (False, voice, False, False, False, False))
+            for mismatch in (None, 10, 20, "identity", "fragment", "repeated"):
+                spec, graph, timing = self.sample(voice)
+                if mismatch in ("identity", "fragment", "repeated"):
+                    defs = timing["subject_defs"]["1"]
+                    timing["subject_defs"]["1"] = {
+                        "identity": ["<Picture 1>"], "fragment": ["<Subject 1>"], "repeated": defs + defs
+                    }[mismatch]
+                else:
+                    cut = "[Shot 1] From 00:00.000 to 00:20.000,"
+                    for d, key in ((graph["232"]["inputs"], "value"), (timing, "source"),
+                                   (timing["shots"][0], "body"), (timing["rows"][0], "action")):
+                        d[key] = d[key].replace("[Shot 1]", cut)
+                    if mismatch:
+                        timing["shots"][0].update(authored_start=0, authored_end=mismatch)
+                self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), "routes")

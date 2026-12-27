@@ -2788,3 +2788,94 @@ class RouteTest(unittest.TestCase):
             changed = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
             with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
                 self.obj.assemble(changed, self.outer, "x", **self.flags)
+
+
+class NativeTakeSelectionTests(unittest.TestCase):
+    def setUp(self):
+        fake = SimpleNamespace(GraphBuilder=Graph, is_link=lambda v: isinstance(v, list))
+        mock = patch.dict(sys.modules, {"comfy_execution.graph_utils": fake})
+        mock.start()
+        self.addCleanup(mock.stop)
+        self.words = "甲乙丙丁" * 6
+        self.script = "bright blue\nvoice: gentle " + self.words
+        self.inv = "verified\n" + self.script
+        self.flags = {"flag%d" % j: False for j in range(6)}
+        self.spec = {
+            "fields": {"a": "image", "b": "image", "t": "value", "c": "value",
+                       "v": "audio", "e": "image", "m": "index"},
+            "routes": {}, "base": {"z": ["Classic", {}]}, "default": ["z", 0],
+            "native": {"t1": ["Text", {}], "m1": ["Model", {"line": ["t1", 0]}]},
+            "native_end": ["m1", 0],
+            "profile": {
+                "inputs": ["a", "b", "t", "c"], "bindings": ["m1", "t1"],
+                "limit": 15, "summary": "verified", "excluded": "blocked",
+                "template": r"(?P<look>[a-z ]+)\nvoice: (?P<style>[a-z ]+) (?P<line>[甲乙丙丁，]+)",
+                "marker": "\nvoice: ", "groups": {"visual": ["look"], "voice": ["style"]},
+                "visual": "bright blue white hidden", "voice": "gentle bright low high",
+                "conflict": "hidden", "pose": [], "pose_text": "still",
+                "contradictions": [["low", "high"]]
+            },
+        }
+        raw = {"a": "api/" + "a"*64 + ".png", "b": "openapi/" + "b"*64 + ".jpg",
+               "t": self.script, "c": 15, "v": "None", "e": "None", "m": 0}
+        self.graph = {"x": {"class_type": "Fixture", "inputs": {"plan": ""}}}
+        for k, field in self.spec["fields"].items():
+            kind = "PrimitiveStringMultiline" if k == "t" else "Fixture"
+            self.graph[k] = {"class_type": kind, "inputs": {field: raw[k]}}
+        self.graph["m"]["inputs"].update(value0=0, value1=1)
+        clean = {k: [n["class_type"], dict(n["inputs"])] for k, n in self.graph.items()}
+        for k, field in self.spec["fields"].items():
+            clean[k][1][field] = None
+        self.spec["outer"] = digest(json.dumps(clean, sort_keys=True, separators=(",", ":")))
+        self.plan = json.dumps(self.spec)
+        self.graph["x"]["inputs"]["plan"] = self.plan
+        self.route = route.PPCFixedVideoRoute()
+
+    def take(self, **extra):
+        args = dict(self.flags, inventory=self.inv)
+        args.update(extra)
+        with patch.object(route, "_NATIVE_TAKE_SHA256", digest(self.plan)):
+            return self.route.assemble(self.plan, self.graph, "x", **args)["expand"]
+
+    def test_native_one_branch_no_state_persists(self):
+        before = json.dumps(self.graph)
+        for _ in range(3):
+            selected = self.take()
+            self.assertEqual(set(selected), {"t1", "m1"})
+            self.assertEqual(selected["m1"].inputs["line"], ["local.t1", 0])
+            self.assertEqual(selected["m1"].inputs["length"], 158)
+            self.assertEqual(selected["t1"].inputs["value"], "bright blue still\nvoice: gentle " + self.words)
+            for val in (None, True, "verified\n", self.inv + "!", "unknown\n" + self.script):
+                self.assertEqual(set(self.take(inventory=val)), {"z"})
+        self.assertEqual(before, json.dumps(self.graph))
+
+    def test_native_ineligible_inputs(self):
+        for k, value in (("v", "sample"), ("m", 1), ("e", "present"), ("c", 14),
+                         ("a", "None"), ("b", "api/" + "a"*64 + ".jpg")):
+            args = self.graph[k]["inputs"]
+            name = self.spec["fields"][k]
+            original = args[name]
+            args[name] = value
+            self.assertEqual(set(self.take()), {"z"})
+            args[name] = original
+        for a, b in (("blue", "hidden"), ("blue", "unexpected"), ("bright", "blocked"),
+                     ("gentle", "low high"), ("gentle", "foreign"), (self.words, "甲"*15),
+                     (self.words, "甲"*59), (self.words, "甲"*18 + "，"*11), ("blue", "blue\0")):
+            line = self.graph["t"]["inputs"]["value"] = self.script.replace(a, b)
+            self.assertEqual(set(self.take(inventory="verified\n" + line)), {"z"})
+
+    def test_native_plan_bound_to_outer(self):
+        for idx in range(1, 64):
+            with self.assertRaises(ValueError):
+                self.take(**{"flag%d" % j: bool(idx & (1 << j)) for j in range(6)})
+        for value in (0, 1, "false", None):
+            with self.assertRaises(ValueError):
+                self.take(flag0=value)
+        for value in (True, False, "false", 0):
+            with self.assertRaises(ValueError):
+                self.take(continuous_dialogue=value)
+        self.graph["x"]["inputs"]["extra"] = 1
+        with self.assertRaises(ValueError):
+            self.take()
+        with self.assertRaises(ValueError):
+            self.route.assemble(self.plan + " ", self.graph, "x", **self.flags)

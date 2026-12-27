@@ -3040,3 +3040,68 @@ class BoundedSelectionTests(unittest.TestCase):
                     if mismatch:
                         timing["shots"][0].update(authored_start=0, authored_end=mismatch)
                 self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing), control), "routes")
+
+    def test_batched_fixed_parent_and_child_are_bound(self):
+        self.assertRegex(route._BATCHED_ORIGINAL_SHA256, r"^[a-f0-9]{64}$")
+        self.assertNotEqual(route._BATCHED_ORIGINAL_SHA256, route._BOUNDED_ORIGINAL_SHA256)
+        for name in ("_BATCHED_ORIGINAL_SHA256", "_BOUNDED_ORIGINAL_SHA256"):
+            for voice in (True, False):
+                self.check_bounded_parent(name, voice)
+
+    def check_bounded_parent(self, constant, voice):
+        spec, graph, timing = self.sample(voice)
+        graph["menu"]["inputs"].update(value0="standard", value1="other")
+        graph["menu"]["class_type"] = "Menu"
+        graph["speech"]["class_type"] = "Sound"
+        graph["picture"]["class_type"] = "Picture"
+        graph["parent"] = {"class_type": "PPCFixedVideoRoute", "inputs": {"plan": ""}}
+        clean = {k: [v["class_type"], dict(v["inputs"])] for k, v in graph.items()}
+        for k, field in spec["fields"].items():
+            clean[k][1][field] = None
+        spec["outer"] = digest(json.dumps(clean, sort_keys=True, separators=(",", ":")))
+        spec["base"] = {"a": ["A", {}], "b": ["B", {}], "c": ["C", {"text": ["a", 0]}]}
+        spec["default"] = ["c", 0]
+        spec["partition"] = dict(timing="a", context="b", selectors=["000000"], child="next")
+        for section in ("routes", "plain", "voiced"):
+            spec[section] = {"000000": dict(
+                order=["a", "b", "c"], end=["c", 0], links={},
+                extra={"c": ["Final", {"text": ["a", 0], "mode": section}]})}
+        plan = json.dumps(spec)
+        graph["parent"]["inputs"]["plan"] = plan
+        bits = {"flag" + str(i): False for i in range(6)}
+        env = SimpleNamespace(GraphBuilder=Graph, is_link=lambda v: isinstance(v, list))
+        parent, child = route.PPCFixedVideoRoute(), route.PPCFixedVideoContinuation()
+        with patch.dict(sys.modules, {"comfy_execution.graph_utils": env}), patch.object(route, constant, digest(plan)):
+            first = parent.assemble(plan, graph, "parent", **bits)
+            self.assertEqual(set(first["expand"]), {"a", "b", "next"})
+            wires = first["expand"]["next"].inputs
+            dyn = SimpleNamespace(
+                get_original_prompt=lambda: graph, get_parent_node_id=lambda key: "parent",
+                get_node=lambda key: dict(class_type="PPCFixedVideoContinuation", inputs=wires))
+            frame = json.dumps(timing)
+            control = "|".join(str(x) for x in (False, voice, False, False, False, False))
+
+            def resume(context, section="routes"):
+                return child.resume(frame, context, section, "000000", dyn, "local.next")
+
+            result = resume(control)["expand"]
+            self.assertEqual(set(result), {"c"})
+            self.assertEqual(result["c"].inputs, {"text": frame, "mode": "voiced" if voice else "plain"})
+            self.assertEqual(resume("bad")["expand"]["c"].inputs["mode"], "routes")
+            with self.assertRaises(ValueError):
+                resume(control, "ordinary")
+            with self.assertRaises(ValueError):
+                parent.assemble(plan, graph, "parent", **dict(bits, flag0=0))
+            with self.assertRaises(ValueError):
+                parent.assemble(plan, graph, "parent", **dict(bits, flag1=True))
+            with self.assertRaises(ValueError):
+                parent.assemble(plan + " ", graph, "parent", **bits)
+            with self.assertRaises(ValueError):
+                wires["timing"][1] = False
+                resume(control)
+            wires["timing"][1] = 0
+            graph["picture"]["inputs"]["extra"] = 1
+            with self.assertRaises(ValueError):
+                resume(control)
+            with self.assertRaises(ValueError):
+                parent.assemble(plan, graph, "parent", **bits)

@@ -2533,8 +2533,8 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(items, [route._EARLY_PAIR_ANCHORED_SHA256, route._ISOLATED_EARLY_PAIR_SHA256,
                                  route._COMPACT_WINDOW_PAIR_SHA256, route._SCOPED_FRAMING_PAIR_SHA256,
                                  route._CONTACT_FRAMING_PAIR_SHA256, route._COMPACT_SELECTION_PAIR_SHA256,
-                                 route._DIRECT_SELECTION_PAIR_SHA256])
-        self.assertEqual(len(set(items)), 7)
+                                 route._DIRECT_SELECTION_PAIR_SHA256, route._LEAN_ORDINARY_PAIR_SHA256])
+        self.assertEqual(len(set(items)), 8)
         for value in items:
             self.assertRegex(value, r"^[0-9a-f]{64}$")
         with patch.object(route.PPCFixedVideoRoute, "DESCRIPTION", digest(self.plan)):
@@ -2644,3 +2644,32 @@ class RouteTest(unittest.TestCase):
             altered = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
             with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
                 self.obj.assemble(altered, self.outer, "x", **self.flags)
+
+
+    def test_lean_ordinary_omits_disconnected_readers_only_on_exact_plan(self):
+        spec = json.loads(self.plan)
+        spec["base"]["orphan"] = ["GetTextFromJson", {"json": ["a", 0], "key": "timeline"}]
+        spec["routes"]["000001"]["order"].append("orphan")
+        spec["routes"]["000000"] = {
+            "order": ["a", "c"], "links": {"c": {"image": ["a", 1]}}, "end": ["c", 0],
+        }
+        wire = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(wire, self.outer, "x", **self.flags)
+        with patch.object(route, "_LEAN_ORDINARY_PAIR_SHA256", digest(wire)):
+            for mask in (*range(64), 63, 0, 1, 0):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                result = self.obj.assemble(wire, self.outer, "x", **flags)
+                graph = result["expand"]
+                self.assertEqual("orphan" in graph, mask != 0)
+                self.assertEqual("b" in graph, mask > 1)
+                self.assertEqual(graph["c"].inputs["image"], ["local.b", 0] if mask > 1 else ["local.a", 1])
+            for index in range(6):
+                for invalid in (0, 1, None, "False"):
+                    flags = {**self.flags, f"flag{index}": invalid}
+                    with self.assertRaises(ValueError):
+                        self.obj.assemble(wire, self.outer, "x", **flags)
+            spec["routes"]["000001"]["order"].remove("orphan")
+            changed = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(changed, self.outer, "x", **self.flags)

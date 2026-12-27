@@ -2592,3 +2592,28 @@ class RouteTest(unittest.TestCase):
             altered = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
             with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
                 self.obj.assemble(altered, self.outer, "x", **self.flags)
+
+    def test_compact_selection_preserves_full_for_other_combinations(self):
+        spec = json.loads(self.plan)
+        spec["base"]["a"][1]["selector"] = "original"
+        spec["routes"]["000000"] = {
+            "order": ["a", "c"],
+            "links": {"a": {"selector": "simplified"}, "c": {"image": ["a", 1]}},
+            "end": ["c", 0],
+        }
+        plan = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, "_COMPACT_SELECTION_PAIR_SHA256", digest(plan)):
+            for mask in (*range(64), 0, 1, 63, 0):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertEqual(graph["a"].inputs["selector"], "simplified" if mask == 0 else "original")
+                self.assertEqual("b" in graph, mask > 1)
+                self.assertEqual(graph["c"].inputs["image"], ["local.b", 0] if mask > 1 else ["local.a", 1])
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=0))
+            spec["routes"]["000001"]["links"]["a"] = {"selector": "simplified"}
+            altered = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(altered, self.outer, "x", **self.flags)

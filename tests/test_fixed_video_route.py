@@ -2567,3 +2567,28 @@ class RouteTest(unittest.TestCase):
             mutated = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
             with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
                 self.obj.assemble(mutated, self.outer, "x", **self.flags)
+
+    def test_contact_framing_changes_only_ordinary_rules(self):
+        spec = json.loads(self.plan)
+        spec["base"]["a"][1]["rules"] = "original"
+        spec["routes"]["000000"] = {
+            "order": ["a", "c"],
+            "links": {"a": {"rules": "guarded"}, "c": {"image": ["a", 1]}},
+            "end": ["c", 0],
+        }
+        plan = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, "_CONTACT_FRAMING_PAIR_SHA256", digest(plan)):
+            for mask in (*range(64), 0, 1, 63, 0):
+                flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                graph = self.obj.assemble(plan, self.outer, "x", **flags)["expand"]
+                self.assertEqual(graph["a"].inputs["rules"], "guarded" if mask == 0 else "original")
+                self.assertEqual("b" in graph, mask > 1)
+                self.assertEqual(graph["c"].inputs["image"], ["local.b", 0] if mask > 1 else ["local.a", 1])
+            with self.assertRaises(ValueError):
+                self.obj.assemble(plan, self.outer, "x", **dict(self.flags, flag0=0))
+            spec["routes"]["000001"]["links"]["a"] = {"rules": "guarded"}
+            altered = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(altered, self.outer, "x", **self.flags)

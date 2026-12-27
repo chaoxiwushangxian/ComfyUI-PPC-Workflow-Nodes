@@ -136,3 +136,31 @@ access to the full generated audio and video. This excludes direct source reads
 from shared context but still allows indirect transfer through past generated
 states. It applies only to model passes using the patched attention backend.
 Verify the owner_reads_v1 report flag and actual route observations separately.
+
+### Optional generated dialogue context
+
+PPCNativeSpeakerCapture accepts an optional dialogue_context selector.
+The default unchanged preserves the original route and report. Use
+same_speaker only with owner_reads_only and verified timed voices. Use
+same_speaker_no_refs only with no reference controls and complete A/B
+lines marked "without a voice reference". This setting belongs to the
+internal timing input. It never creates a reference or changes spoken text.
+
+Each speaker can read all their own earlier and later generated audio on
+both channels, the shared pauses, visual inputs and text. The other
+speaker's generated audio is excluded from direct reads by spoken queries.
+Shared context can still transfer information indirectly across layers.
+Reference weights remain attached to the original source slots. A slot
+label used internally can differ from the original script's actor label.
+
+Inspect generated_dialogue = same_speaker_v1 inside each packed route
+together with the run ID, actual layer counts, windows and slot sequence.
+Only the patched sampler passes are affected. Do not overlay an existing
+block callback. To revert, restore the previous internal timing input
+and remove dialogue_context. No new dependencies are required.
+
+The packed path keeps whole 128-row query tiles around shared outputs
+when a previously mixed group is split. Extra rows are discarded, never
+written over the speech results. This preserves the original 64/128-row
+query neighborhoods. It does not guarantee identical results in later
+layers or on other quantization layouts.

@@ -117,7 +117,7 @@ class SamplingDiagnostics:
             current[1][reason] += 1
 
     def block(self, layout, windows, index, backend, head_tile, reference_roles=("A", "B"),
-              voice_weights=(1, 1)):
+              voice_weights=(1, 1), separate_turns=False):
         current = self.current.get()
         if current is None:
             return None
@@ -132,6 +132,7 @@ class SamplingDiagnostics:
             weighted = voice_weights != (1, 1)
             weights = dict(zip(reference_roles, voice_weights))
             state[key] = {
+                **({"generated_dialogue": "same_speaker_v1"} if separate_turns else {}),
                 **({"weight_mode": "speaker_kv_v1"} if weighted else {}),
                 "references": {
                     role: {"audio_slot": slot, "packed_keys": span}

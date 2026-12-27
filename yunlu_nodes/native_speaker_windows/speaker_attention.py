@@ -64,10 +64,62 @@ def _owner_read_rows(layout, rows):
         yield cursor, layout.seq_len, refs
 
 
+def _preserve_shared(route, layout, windows, roles):
+    """Preserve original 64/128-row Q quantization neighborhoods for shared outputs.
+
+    Removing another speaker from a mixed group can shift the tile boundary
+    of all following video queries. Gather the old whole tiles touching shared
+    outputs, but only scatter the shared rows from this pass.
+    """
+    shared = tuple((a, b) for a, b, kind in layout.segments if kind == "ref_audio")
+    if len(roles) == 2:
+        return
+    if roles:
+        old = build_speaker_attention(layout, windows, roles, owner_reads_only=True)
+        original = old.queries[shared]
+    else:
+        original = [PackedRange(0, layout.seq_len, ())]
+    targets = route.queries.get(shared, ())
+    if not targets:
+        return
+    source = []
+    size = 0
+    for item in original:
+        source.append((item.start, item.stop, size))
+        size += item.stop - item.start
+    tiles, offsets = [], []
+    for item in targets:
+        start, = [offset + item.start - a for a, b, offset in source
+                  if a <= item.start < item.stop <= b]
+        lo = (start // 128) * 128
+        hi = min(size, ((start + item.stop - item.start + 127) // 128) * 128)
+        if not tiles or lo > tiles[-1][1]:
+            tiles.append([lo, hi])
+        else:
+            tiles[-1][1] = max(tiles[-1][1], hi)
+        offsets.append(sum(b - a for a, b in tiles[:-1]) + start - tiles[-1][0])
+    parts = []
+    for lo, hi in tiles:
+        for a, b, offset in source:
+            left = max(a, a + lo - offset)
+            right = min(b, a + hi - offset)
+            if left < right:
+                if parts and parts[-1][1] == left:
+                    parts[-1] = (parts[-1][0], right)
+                else:
+                    parts.append((left, right))
+    route.shared_gather[shared] = (parts, offsets)
+
+
 def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_tile=4, seal_references=False,
-                            voice_weights=(1, 1), owner_reads_only=False):
+                            voice_weights=(1, 1), owner_reads_only=False, separate_turns=False):
     audio_times = layout.signature[-1]
-    blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles)
+    if separate_turns and (seal_references or bool(ordered_reference_roles) != owner_reads_only):
+        raise ValueError("Separate turns need owner-only reads for each supplied reference")
+    if separate_turns and not ordered_reference_roles and voice_weights != (1, 1):
+        raise ValueError("Cannot weight absent references")
+    blocked_rows = speaker_rows(layout.segments, audio_times, windows, ordered_reference_roles,
+                                separate_turns=separate_turns)
     if owner_reads_only:
         if seal_references:
             raise ValueError("Choose only one reference control")
@@ -87,6 +139,7 @@ def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_ti
         spans.append(PackedRange(cursor, matrix_end, unrestricted))
 
     route = SpeakerAttention(spans, layout, head_tile)
+    route.separate_turns = separate_turns
     for span in spans:
         excluded = span.scope
         route.queries.setdefault(excluded, []).append(span)
@@ -101,8 +154,22 @@ def build_speaker_attention(layout, windows, ordered_reference_roles, *, head_ti
         if cursor < matrix_end:
             allowed.append((cursor, matrix_end))
         route.allowed[excluded] = allowed
+    if separate_turns:
+        _preserve_shared(route, layout, windows, ordered_reference_roles)
     if voice_weights != (1, 1):
         refs = [(lo, hi) for lo, hi, kind in layout.segments if kind == "ref_audio"]
+        if separate_turns:
+            # Derive the weighted scope from the actual audio query, including
+            # the additional forbidden intervals. Never weight text or gaps.
+            for idx, role in enumerate(ordered_reference_roles):
+                scopes = {scope for _, _, scope in speaker_rows(
+                    layout.segments, audio_times, windows, ordered_reference_roles, separate_turns=True)
+                          if refs[idx] not in scope}
+                if len(scopes) != 1:
+                    raise ValueError("Missing or ambiguous owner scope")
+                scope, = scopes
+                route.allowed[scope].extend([refs[idx]] * (voice_weights[idx] - 1))
+            return route
         if len(refs) == 1:
             # Owner-only routing is essential here. Otherwise text and video
             # also share the unrestricted scope and would inherit the boost.
@@ -155,6 +222,23 @@ def minimax_sage_adapter(forward):
     return invoke
 
 
+def _gather_rows(x, parts, tile):
+    # In NHD tensors a partial head tile is strided. For wide multi-head
+    # input a direct row copy uses one contiguous destination. Always own
+    # the resulting buffer, even for the caller that mutates K in place.
+    batch, _, heads, width = x.shape
+    count = min(tile.stop, heads) - tile.start
+    if not x.is_cuda or count == heads or width < 64:
+        return torch.cat([x[:, a:b, tile] for a, b in parts], dim=1)
+    dst = x.new_empty((batch, sum(b - a for a, b in parts), count, width))
+    cursor = 0
+    for a, b in parts:
+        end = cursor + b - a
+        dst[:, cursor:end].copy_(x[:, a:b, tile])
+        cursor = end
+    return dst
+
+
 class SpeakerAttention:
     def __init__(self, spans, layout, head_tile):
         self.ranges = spans
@@ -162,6 +246,7 @@ class SpeakerAttention:
         self.queries = {}
         self.allowed = {}
         self.head_tile = head_tile
+        self.shared_gather = {}
 
     def __call__(self, _native, q, k, v, heads, *, mask=None, skip_reshape=False, kernel=None, **_):
         if (mask is not None or not skip_reshape or q.ndim != 4 or q.shape != k.shape
@@ -203,6 +288,35 @@ class SpeakerAttention:
             raise RuntimeError("The active H3 attention implementation bypassed the voice route")
         return result
 
+    def _packed_sage(self, kernel, qkv, dtype):
+        """Gather directly in NHD order. Never let a consuming kernel mutate the source K."""
+        q, k, v = qkv
+        qkv.clear()
+        if q.ndim != 4 or q.shape != k.shape or q.shape != v.shape or q.shape[1] != self.ranges[-1].stop:
+            raise ValueError("Incompatible packed QKV")
+        out = torch.empty_like(q, memory_format=torch.contiguous_format)
+        for head in range(0, q.shape[2], self.head_tile):
+            tile = slice(head, head + self.head_tile)
+            for scope, group in self.queries.items():
+                keys = self.allowed[scope]
+                plan = self.shared_gather.get(scope)
+                parts = plan[0] if plan else [(item.start, item.stop) for item in group]
+                packed = [_gather_rows(q, parts, tile)]
+                packed.extend(_gather_rows(x, keys, tile) for x in (k, v))
+                shape = packed[0].shape
+                result = kernel(packed, dtype)
+                if result.shape != shape:
+                    raise ValueError("Packed attention changed head geometry")
+                cursor = 0
+                for i, item in enumerate(group):
+                    if plan:
+                        cursor = plan[1][i]
+                    end = cursor + item.stop - item.start
+                    out[:, item.start:item.stop, tile] = result[:, cursor:end]
+                    cursor = end
+                del result, packed
+        return out
+
     def run_sage_block(self, arguments, callbacks, sage, *, on_routed=None):
         layout = arguments["layout"]
         if (layout.signature, tuple(layout.segments)) != self.packed_signature:
@@ -216,6 +330,12 @@ class SpeakerAttention:
 
         def group_kernel(kernel, qkv, dtype):
             nonlocal calls
+            if getattr(self, "separate_turns", False):
+                result = self._packed_sage(kernel, qkv, dtype)
+                calls += 1
+                if on_routed is not None:
+                    on_routed()
+                return result
             q, k, v = (tensor.transpose(1, 2) for tensor in qkv)
             qkv.clear()
 

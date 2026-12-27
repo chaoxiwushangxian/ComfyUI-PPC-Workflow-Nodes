@@ -99,17 +99,21 @@ class PPCNativeSpeakerWindows:
         return self._apply(model, prompt, diagnose_sampling, single_reference_role=single_reference_role)
 
     def _apply(self, model, prompt, diagnose_sampling=False, report=None, head_tile=4,
-               single_reference_role="disabled", seal_references=False, voice_weights=(1, 1), owner_reads_only=False):
+               single_reference_role="disabled", seal_references=False, voice_weights=(1, 1), owner_reads_only=False, dialogue_context="unchanged"):
+        separate = dialogue_context != "unchanged"
+        unbound = dialogue_context == "same_speaker_no_refs"
         weighted = voice_weights != (1, 1)
         if single_reference_role not in ("disabled", "A", "B"):
             raise ValueError("Invalid single reference role")
         reference_roles = ("A", "B") if single_reference_role == "disabled" else (single_reference_role,)
+        if unbound:
+            reference_roles = ()
         try:
             turns = (parse_turns(prompt) if len(reference_roles) == 2
-                     else parse_single_reference_turns(prompt, single_reference_role))
+                     else parse_single_reference_turns(prompt, None if unbound else single_reference_role))
         except ValueError:
             turns = None
-        if (owner_reads_only or seal_references or weighted) and turns is None:
+        if (owner_reads_only or seal_references or weighted or separate) and turns is None:
             raise ValueError("Reference controls require complete A/B timing")
         if turns is None:
             logging.getLogger(__name__).info("Native voice routing retained: incomplete A/B timing")
@@ -141,12 +145,13 @@ class PPCNativeSpeakerWindows:
             elif 1 in flags:
                 reason = "mixed_conditions"
             elif ref_count != len(reference_roles):
-                reason = ("positive_without_two_audio_references" if len(reference_roles) == 2
+                reason = ("unexpected_reference" if unbound else
+                          "positive_without_two_audio_references" if len(reference_roles) == 2
                           else "positive_without_one_audio_reference")
             if reason is not None:
                 if diagnostics is not None:
                     diagnostics.bypass(reason)
-                if (owner_reads_only or seal_references or weighted) and reason != "negative_condition":
+                if (owner_reads_only or seal_references or weighted or separate) and reason != "negative_condition":
                     raise ValueError("Cannot route references: " + reason)
                 # The host callback already owns the current attention
                 # implementation. Keep its arguments and overrides intact.
@@ -156,13 +161,14 @@ class PPCNativeSpeakerWindows:
                 windows = windows_for(turns, layout.signature[-1])
                 routes[key] = build_speaker_attention(
                     layout, windows, reference_roles, head_tile=head_tile,
-                    seal_references=seal_references, voice_weights=voice_weights, owner_reads_only=owner_reads_only
+                    seal_references=seal_references, voice_weights=voice_weights, owner_reads_only=owner_reads_only,
+                    separate_turns=separate
                 ), windows
             route, windows = routes[key]
             on_routed = None
             if diagnostics is not None:
                 on_routed = diagnostics.block(layout, windows, index, "sage" if sage is not None else "native",
-                                              route.head_tile, reference_roles, voice_weights)
+                                              route.head_tile, reference_roles, voice_weights, separate)
             if sage is not None:
                 return route.run_sage_block(args, callbacks, sage, on_routed=on_routed)
             return route.run_block(args, callbacks, on_routed=on_routed)
@@ -198,6 +204,10 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
             "default": False,
             "tooltip": "Restrict direct voice reference reads while retaining generated audio and video links.",
         })
+        inputs["optional"]["dialogue_context"] = (
+            ["unchanged", "same_speaker", "same_speaker_no_refs"],
+            {"default": "unchanged", "tooltip": "Limit generated speech reads to this speaker and shared pauses."},
+        )
         return inputs
 
     @classmethod
@@ -207,7 +217,7 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
 
     def capture(self, model, prompt, diagnose_sampling=False, head_tile=4,
                 single_reference_role="disabled", seal_references=False,
-                voice_weight_1=1, voice_weight_2=1, owner_reads_only=False):
+                voice_weight_1=1, voice_weight_2=1, owner_reads_only=False, dialogue_context="unchanged"):
         from .speaker_diagnostics import SamplingReport
 
         if type(head_tile) is not int or head_tile not in (4, 8):
@@ -217,6 +227,13 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
         if type(owner_reads_only) is not bool or (owner_reads_only and seal_references):
             raise ValueError("Owner-only reads and sealed streams are mutually exclusive")
         weights = (voice_weight_1, voice_weight_2)
+        if dialogue_context not in ("unchanged", "same_speaker", "same_speaker_no_refs"):
+            raise ValueError("Unknown dialogue context")
+        if dialogue_context == "same_speaker" and not owner_reads_only:
+            raise ValueError("Use owner-only reads with supplied voices")
+        if dialogue_context == "same_speaker_no_refs" and (
+                seal_references or owner_reads_only or weights != (1, 1) or single_reference_role != "disabled"):
+            raise ValueError("No reference settings allowed without references")
         if any(type(w) is not int or not 1 <= w <= 4 for w in weights):
             raise ValueError("Voice weights must be integers from 1 to 4")
         if weights != (1, 1):
@@ -229,7 +246,8 @@ class PPCNativeSpeakerCapture(PPCNativeSpeakerWindows):
         report.owner_reads_only = owner_reads_only
         routed, = self._apply(model, prompt, diagnose_sampling, report, head_tile=head_tile,
                               single_reference_role=single_reference_role, seal_references=seal_references,
-                              voice_weights=weights, owner_reads_only=owner_reads_only)
+                              voice_weights=weights, owner_reads_only=owner_reads_only,
+                              dialogue_context=dialogue_context)
         return routed, report
 
 

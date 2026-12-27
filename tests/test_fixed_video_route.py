@@ -2533,8 +2533,8 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(items, [route._EARLY_PAIR_ANCHORED_SHA256, route._ISOLATED_EARLY_PAIR_SHA256,
                                  route._COMPACT_WINDOW_PAIR_SHA256, route._SCOPED_FRAMING_PAIR_SHA256,
                                  route._CONTACT_FRAMING_PAIR_SHA256, route._COMPACT_SELECTION_PAIR_SHA256,
-                                 route._DIRECT_SELECTION_PAIR_SHA256, route._LEAN_ORDINARY_PAIR_SHA256, route._OUTSIDE_TRIPLE_PAIR_SHA256])
-        self.assertEqual(len(set(items)), 9)
+                                 route._DIRECT_SELECTION_PAIR_SHA256, route._LEAN_ORDINARY_PAIR_SHA256, route._OUTSIDE_TRIPLE_PAIR_SHA256, route._PRODUCT_SCOPE_PAIR_SHA256])
+        self.assertEqual(len(set(items)), 10)
         for value in items:
             self.assertRegex(value, r"^[0-9a-f]{64}$")
         with patch.object(route.PPCFixedVideoRoute, "DESCRIPTION", digest(self.plan)):
@@ -2689,6 +2689,42 @@ class RouteTest(unittest.TestCase):
             for txt, eligible in [
                 ("",False), ("  ",False), ("[Shot 1]",True), ("[Shot 3]",False),
                 ("[ſhot 3]",False), ("[SHOT 3] [sHoT 4]",True), ("a"*160001,False),
+            ]:
+                self.outer["232"]["inputs"]["value"] = txt
+                for mask in (*range(64),0,1,0):
+                    flags = {f"flag{i}": bool(mask & (32 >> i)) for i in range(6)}
+                    nodes = self.obj.assemble(wire, self.outer, "x", **flags)["expand"]
+                    port = ["local.a",1] if mask==1 else ["local.a",0] if mask==0 and eligible else ["local.b",0]
+                    self.assertEqual(nodes["c"].inputs["image"], port)
+                    self.assertEqual("b" in nodes, port[0]=="local.b")
+            for v in [None, False, 1, ["other",0]]:
+                self.outer["232"]["inputs"]["value"] = v
+                with self.assertRaises(ValueError):
+                    self.obj.assemble(wire, self.outer, "x", **self.flags)
+            self.outer["232"]["inputs"]["value"] = "one shot"
+            for j in range(6):
+                for val in (None, 1, 0, "False"):
+                    with self.assertRaises(ValueError):
+                        self.obj.assemble(wire, self.outer, "x", **{**self.flags,f"flag{j}":val})
+            spec["outside_triple"]["order"].append("b")
+            changed = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(changed, self.outer, "x", **self.flags)
+
+    def test_product_scope_pair_preserves_non_target_branches(self):
+        spec = json.loads(self.plan)
+        self.outer["232"] = {"class_type": "PrimitiveStringMultiline", "inputs": {"value": ""}}
+        spec["fields"] = {"232": "value"}
+        clean = {"x": ["Fixture", {"plan": ""}], "232": ["PrimitiveStringMultiline", {"value": None}]}
+        spec["outer"] = digest(json.dumps(clean, sort_keys=True, separators=(",", ":")))
+        spec["outside_triple"] = {"order": ["a","c"], "links":{"c":{"image":["a",0]}}, "end":["c",0]}
+        wire = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(wire, self.outer, "x", **self.flags)
+        with patch.object(route, "_PRODUCT_SCOPE_PAIR_SHA256", digest(wire)):
+            for txt, eligible in [
+                ("",False), ("  ",False), ("[Shot 1]",True), ("[Shot 3]",False),
+                ("[ſhot 3]",False), ("[SHOT 3] [sHoT 4]",True), ("a"*160000,True), ("a"*160001,False), ("[Shot 3] [Shot 4]",True), ("[sHOT 3]",False),
             ]:
                 self.outer["232"]["inputs"]["value"] = txt
                 for mask in (*range(64),0,1,0):

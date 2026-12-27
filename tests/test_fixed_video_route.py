@@ -2533,8 +2533,8 @@ class RouteTest(unittest.TestCase):
         self.assertEqual(items, [route._EARLY_PAIR_ANCHORED_SHA256, route._ISOLATED_EARLY_PAIR_SHA256,
                                  route._COMPACT_WINDOW_PAIR_SHA256, route._SCOPED_FRAMING_PAIR_SHA256,
                                  route._CONTACT_FRAMING_PAIR_SHA256, route._COMPACT_SELECTION_PAIR_SHA256,
-                                 route._DIRECT_SELECTION_PAIR_SHA256, route._LEAN_ORDINARY_PAIR_SHA256, route._OUTSIDE_TRIPLE_PAIR_SHA256, route._PRODUCT_SCOPE_PAIR_SHA256, route._QUIET_SCENE_PAIR_SHA256])
-        self.assertEqual(len(set(items)), 11)
+                                 route._DIRECT_SELECTION_PAIR_SHA256, route._LEAN_ORDINARY_PAIR_SHA256, route._OUTSIDE_TRIPLE_PAIR_SHA256, route._PRODUCT_SCOPE_PAIR_SHA256, route._QUIET_SCENE_PAIR_SHA256, route._CARRIED_SCENE_PAIR_SHA256])
+        self.assertEqual(len(set(items)), 12)
         for value in items:
             self.assertRegex(value, r"^[0-9a-f]{64}$")
         with patch.object(route.PPCFixedVideoRoute, "DESCRIPTION", digest(self.plan)):
@@ -2748,6 +2748,12 @@ class RouteTest(unittest.TestCase):
                 self.obj.assemble(changed, self.outer, "x", **self.flags)
 
     def test_quiet_scene_pair_preserves_other_branches_and_strict_guards(self):
+        self._check_scoped_scene_routes("_QUIET_SCENE_PAIR_SHA256")
+
+    def test_carried_scene_pair_preserves_other_branches_and_strict_guards(self):
+        self._check_scoped_scene_routes("_CARRIED_SCENE_PAIR_SHA256")
+
+    def _check_scoped_scene_routes(self, identity):
         spec = json.loads(self.plan)
         self.outer["232"] = {"class_type": "PrimitiveStringMultiline", "inputs": {"value": ""}}
         spec["fields"] = {"232": "value"}
@@ -2757,7 +2763,7 @@ class RouteTest(unittest.TestCase):
         wire = self.outer["x"]["inputs"]["plan"] = json.dumps(spec)
         with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
             self.obj.assemble(wire, self.outer, "x", **self.flags)
-        with patch.object(route, "_QUIET_SCENE_PAIR_SHA256", digest(wire)):
+        with patch.object(route, identity, digest(wire)):
             for txt, eligible in [
                 ("",False), ("  ",False), ("[Shot 1]",True), ("[Shot 3]",False),
                 ("[ſhot 3]",False), ("[SHOT 3] [sHoT 4]",True), ("a"*160000,True), ("a"*160001,False), ("[Shot 3] [Shot 4]",True), ("[sHOT 3]",False), ("[Shot 3] [Shot 4] [Shot 7]",True), ("[Shot 2] [Shot 3]",False),

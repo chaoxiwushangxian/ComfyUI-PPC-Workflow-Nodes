@@ -3186,3 +3186,83 @@ class BoundedSelectionTests(unittest.TestCase):
                 flags[index] = True
                 self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing),
                                                          "|".join(map(str, flags))), "routes")
+
+    def scene_parent(self, voice, direct):
+        spec, graph, timing = self.sample(voice)
+        graph["menu"]["inputs"].update(value0="a", value1="b", index=int(direct))
+        for key in ("menu", "speech", "picture"):
+            graph[key]["class_type"] = key.title()
+        graph["parent"] = {"class_type": "PPCFixedVideoRoute", "inputs": {"plan": ""}}
+        clean = {k: [v["class_type"], dict(v["inputs"])] for k, v in graph.items()}
+        for k, field in spec["fields"].items():
+            clean[k][1][field] = None
+        spec["outer"] = digest(json.dumps(clean, sort_keys=True, separators=(",", ":")))
+        spec["base"] = {"a": ["A", {}], "c": ["C", {"text": ["a", 0]}], "d": ["D", {}]}
+        spec["default"] = ["d", 0]
+        spec["partition"] = dict(timing="a", context="b", selectors=["000000", "000010"], child="next")
+        for section in ("routes", "plain", "voiced"):
+            spec[section] = {"000000": dict(order=["a", "c", "b"], end=["c", 0],
+                                               links={"c": {"branch": section}}, extra={"b": ["B", {}]})}
+        spec["routes"]["000010"] = dict(order=["a", "c", "d", "b"], end=["d", 0],
+                                        links={}, extra={"b": ["B", {}]})
+        plan = json.dumps(spec)
+        graph["parent"]["inputs"]["plan"] = plan
+        return plan, graph, json.dumps(timing)
+
+    def test_early_scene_direct_and_partition(self):
+        env = SimpleNamespace(GraphBuilder=Graph, is_link=lambda v: isinstance(v, list))
+        parent, child = route.PPCFixedVideoRoute(), route.PPCFixedVideoContinuation()
+        for voice in (False, True):
+            for direct in (False, True):
+                plan, graph, timing = self.scene_parent(voice, direct)
+                with patch.dict(sys.modules, {"comfy_execution.graph_utils": env}), \
+                        patch.object(route, "_EARLY_SCENE_GATE_SHA256", digest(plan)):
+                    for number in range(64):
+                        bits = {"flag" + str(i): bool(number & (32 >> i)) for i in range(6)}
+                        if number not in (0, 2):
+                            with self.assertRaises(ValueError):
+                                parent.assemble(plan, graph, "parent", **bits)
+                            continue
+                        first = parent.assemble(plan, graph, "parent", **bits)
+                        last = "d" if number else "c"
+                        expected = {"a", "c", "d"} if number else {"a", "c"}
+                        if direct:
+                            self.assertEqual(set(first["expand"]), expected)
+                            self.assertEqual(first["result"][0], ["local." + last, 0])
+                            continue
+                        self.assertEqual(set(first["expand"]), {"a", "b", "next"})
+                        wires = first["expand"]["next"].inputs
+                        dyn = SimpleNamespace(get_original_prompt=lambda: graph, get_parent_node_id=lambda key: "parent",
+                                              get_node=lambda key: dict(class_type="PPCFixedVideoContinuation", inputs=wires))
+                        selector = "000010" if number else "000000"
+                        for gate in (False, True):
+                            context = "|".join(str(x) for x in (False, voice, False, False, gate, False))
+                            args = timing, context, "routes", selector, dyn, "local.next"
+                            if bool(number) != gate:
+                                with self.assertRaises(ValueError):
+                                    child.resume(*args)
+                                continue
+                            result = child.resume(*args)
+                            self.assertEqual(result["result"][0], ["local." + last, 0])
+                            self.assertEqual(set(result["expand"]), expected - {"a"})
+                            if not number:
+                                self.assertEqual(result["expand"]["c"].inputs["branch"], "voiced" if voice else "plain")
+                            for bad in ("", context + "|False", context.replace("False", "0", 1)):
+                                with self.assertRaises(ValueError):
+                                    child.resume(timing, bad, *args[2:])
+
+    def test_early_scene_keeps_prior_parent_and_refuses_foreign_inputs(self):
+        self.assertIn(route._EARLY_SCENE_GATE_SHA256, route.PPCFixedVideoRoute.DESCRIPTION)
+        for voice in (False, True):
+            self.check_bounded_parent("_SHARED_PREPARATION_SHA256", voice)
+        plan, graph, timing = self.scene_parent(True, False)
+        bits = {"flag" + str(i): False for i in range(6)}
+        with patch.object(route, "_EARLY_SCENE_GATE_SHA256", digest(plan)):
+            for invalid in (0, 1, "True", None, []):
+                with self.assertRaises(ValueError):
+                    route.PPCFixedVideoRoute().assemble(plan, graph, "parent", **{**bits, "flag4": invalid})
+            with self.assertRaises(ValueError):
+                route.PPCFixedVideoRoute().assemble(plan, graph, "parent", continuous_dialogue=False, **bits)
+            graph["menu"]["inputs"]["value1"] = "changed"
+            with self.assertRaises(ValueError):
+                route.PPCFixedVideoRoute().assemble(plan, graph, "parent", **bits)

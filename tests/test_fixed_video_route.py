@@ -3169,3 +3169,20 @@ class BoundedSelectionTests(unittest.TestCase):
                     graph[k]["inputs"][field] = v
                     self.assertFalse(route._ordinary_entry(spec, graph))
                 graph[k]["inputs"][field] = original
+
+    def test_preparation_routes_retain_old_and_new_parent(self):
+        names = ("_SHARED_PREPARATION_SHA256", "_COMPACT_FALLBACK_SHA256")
+        self.assertNotEqual(*(getattr(route, name) for name in names))
+        for name in names:
+            self.assertRegex(getattr(route, name), r"^[a-f0-9]{64}$")
+            for voice in (False, True):
+                self.check_bounded_parent(name, voice)
+
+    def test_preparation_special_voice_path_keeps_fallback(self):
+        for voice in (False, True):
+            spec, graph, timing = self.sample(voice)
+            for index in (0, 2, 3, 4, 5):
+                flags = [False, voice, False, False, False, False]
+                flags[index] = True
+                self.assertEqual(route._ordinary_section(spec, graph, json.dumps(timing),
+                                                         "|".join(map(str, flags))), "routes")

@@ -3143,3 +3143,29 @@ class BoundedSelectionTests(unittest.TestCase):
         for size in (6400, 6401, 8192, 8193):
             text["value"] = original.ljust(size, "a")
             self.assertEqual(route._ordinary_entry(spec, graph), size <= 6400)
+
+    def test_compact_fallback_retains_prior_controls(self):
+        names = ("_COMPACT_FALLBACK_SHA256", "_CHECKED_PRESENTATION_SHA256")
+        self.assertNotEqual(*(getattr(route, name) for name in names))
+        for name in names:
+            self.assertRegex(getattr(route, name), r"^[a-f0-9]{64}$")
+            for voice in (False, True):
+                self.check_bounded_parent(name, voice)
+
+    def test_compact_fallback_does_not_relax_menu_or_count(self):
+        for voice in (False, True):
+            spec, graph, _ = self.sample(voice)
+            self.assertTrue(route._ordinary_entry(spec, graph))
+            before = graph["232"]["inputs"]["value"]
+            for more in ("\n[Shot 3]", "\n[Shot 1]", "\n[Shot 49]"):
+                graph["232"]["inputs"]["value"] = before + more
+                self.assertFalse(route._ordinary_entry(spec, graph))
+            graph["232"]["inputs"]["value"] = before
+            for k, field in spec["fields"].items():
+                if field != "index":
+                    continue
+                original = graph[k]["inputs"][field]
+                for v in (False, True, 1, 0.0, "0", None):
+                    graph[k]["inputs"][field] = v
+                    self.assertFalse(route._ordinary_entry(spec, graph))
+                graph[k]["inputs"][field] = original

@@ -265,7 +265,11 @@ class PPCNativeSpeakerReport:
         return (capture.to_json(),)
 
 
+from .turn_isolation import PPCRefineTurnIsolation, PPCRefineTurnReport
+
 NODE_CLASS_MAPPINGS = {
+    "PPCRefineTurnIsolation": PPCRefineTurnIsolation,
+    "PPCRefineTurnReport": PPCRefineTurnReport,
     "PPCNativeSpeakerWindows": PPCNativeSpeakerWindows,
     "PPCH3TimedSpeakerPlan": PPCH3TimedSpeakerPlan,
     "PPCNativeSpeakerCapture": PPCNativeSpeakerCapture,

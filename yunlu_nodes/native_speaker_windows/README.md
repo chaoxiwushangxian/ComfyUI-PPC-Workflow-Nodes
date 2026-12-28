@@ -164,3 +164,26 @@ when a previously mixed group is split. Extra rows are discarded, never
 written over the speech results. This preserves the original 64/128-row
 query neighborhoods. It does not guarantee identical results in later
 layers or on other quantization layouts.
+
+### Experimental refinement-only turn isolation
+
+Connect PPCRefineTurnIsolation to the sparse H3 refinement model, the
+applied Relay model, its exact routed plan and its paired positive
+conditioning. Use the returned model only on the refinement path. The
+normal low-resolution path remains unchanged. Connect PPCRefineTurnReport
+to the trace and the completed sampler latent. Retain the report and
+compare observed passes with the intended refinement schedule.
+
+This initial adapter expects Chinese Ref2VA events at 24 fps with one or
+two standalone references ordered by first speaker. One spoken turn per
+event. Supply an explicit speaker and reference tag on each dual-voice
+turn and an explicit speaker on each single-voice turn. Put speech in
+local events only. Do not put dialogue in shared scene descriptions.
+The filter preserves shared text, allows only the current event's text
+and stereo target audio, and admits its owner's reference only during
+speech. It excludes visual keys from the recomputed audio rows. The
+existing sparse producer still computes non-audio rows. Hidden states,
+previous denoising steps and later cross-modal interaction can carry
+indirect information. This is not a transcript or identity guarantee.
+Host validation is required for memory, runtime, routing and quality.
+Restore the original refinement input and remove both nodes to revert.

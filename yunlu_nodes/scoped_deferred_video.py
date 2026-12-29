@@ -170,22 +170,26 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
         fields = {k: ('STRING', {'multiline': True, 'dynamicPrompts': False})
                   for k in ('room_plan', 'hold_plan')}
         optional = {**schema.get("optional", {}), "pack_references": ("BOOLEAN", {"default": False}), "pack_fields": ("BOOLEAN", {"default": False}), "reuse_strict_dual": ("BOOLEAN", {"default":False})}
+        optional["reuse_dual_decode"] = ("BOOLEAN", {"default": False})
         return {**schema, 'required': {**schema['required'], **fields}, 'optional': optional}
 
-    def expand(self, merged, plan, room_plan, hold_plan, reuse_strict_dual=False, pack_references=False, pack_fields=False, **flags):
+    def expand(self, merged, plan, room_plan, hold_plan, reuse_strict_dual=False, pack_references=False, pack_fields=False,
+               reuse_dual_decode=False, **flags):
         result = super().expand(merged, plan, **flags)
         protected = {v[0] for v in result['result'] if _link(v)}
         selected = _delay(result['expand'], protected, room_plan, room, room.PPCDeferredRoomMix)
         selected = _delay(selected, protected, hold_plan, hold, hold.PPCDeferredHoldPlan)
         if reuse_strict_dual is True:
             selected = _reuse_visual(selected)
+        elif reuse_dual_decode is True:
+            selected = _reuse_visual(selected, decode_only=True)
         if pack_references is True:
             selected = _pack_literals(selected, protected, typed=pack_fields is True)
         return {**result, 'expand': selected}
 
 
-def _reuse_visual(graph):
-    # Optional only on verified dual-asset fixed-camera holds.
+def _reuse_visual(graph, *, decode_only=False):
+    # Keep the existing visual role route separate from exact decode reuse.
     keys = [k for k,n in graph.items() if n['class_type'] == 'PPCRefModMultiWindow']
     if len(keys) != 1:
         return graph
@@ -195,7 +199,8 @@ def _reuse_visual(graph):
     if not all(_link(ins.get(f)) for f in ('authored_prompt', 'use_character', 'use_product',
                                               'window_count', 'plan_json', 'vae', 'empty_image_sentinel')):
         return graph
-    return {**graph, k: {**original, 'class_type': 'PPCRefModVisualReuseV2'}}
+    kind = 'PPCRefModDualReuseV1' if decode_only else 'PPCRefModVisualReuseV2'
+    return {**graph, k: {**original, 'class_type': kind}}
 
 
 

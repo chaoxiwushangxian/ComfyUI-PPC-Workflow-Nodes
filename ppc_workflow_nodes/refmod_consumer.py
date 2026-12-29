@@ -1663,3 +1663,17 @@ class PPCRefModShotScopeV1(PPCRefModPersonReuseV1):
     """Only prune images on verified independent cuts with explicit picture roles."""
     _entry_call = staticmethod(_shot_scope_call)
     DESCRIPTION = "Scoped scene and held-object references for explicit per-shot assignments v1."
+
+
+class PPCRefModDualReuseV1(PPCRefModMultiWindow):
+    """Use the original shot routing with exact, per-call joint asset decode reuse."""
+    DESCRIPTION = "Exact joint asset decode reuse v1. Original shot and dialogue routing."
+
+    def run(self, **inputs):
+        count = inputs.get("window_count")
+        vae = inputs.get("vae")
+        if (inputs.get("use_character") is True and inputs.get("use_product") is True
+                and type(count) is int and 2 <= count <= 10
+                and vae is not None and not isinstance(vae, _WindowVAE)):
+            inputs["vae"] = _WindowVAE(vae)
+        return super().run(**inputs)

@@ -198,14 +198,16 @@ class PPCShotReferenceSceneRoute:
                             'scope_spoken_hands':('BOOLEAN',{'default':False}),
                             'scope_continued_presenter':('BOOLEAN',{'default':False}),
                             'scope_outfit_slots':('BOOLEAN',{'default':False}),
-                            'label_active_sheet':('BOOLEAN',{'default':False})}}
-    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False,restore_visible_identity=False,separate_speaker_scene=False,preserve_separate_detail=False,scope_spoken_hands=False,scope_continued_presenter=False,scope_outfit_slots=False,label_active_sheet=False):
+                            'label_active_sheet':('BOOLEAN',{'default':False}),
+                            'separate_overhead_cast':('BOOLEAN',{'default':False})}}
+    def apply(self,plan,source,metadata,inventory,scene_condition_contract=False,spoken_action_timing=False,scope_texture_labels=False,restore_scoped_wardrobe=False,scope_still_intent=False,preserve_scene_detail=False,restore_visible_wardrobe=False,scope_silent_references=False,restore_visible_identity=False,separate_speaker_scene=False,preserve_separate_detail=False,scope_spoken_hands=False,scope_continued_presenter=False,scope_outfit_slots=False,label_active_sheet=False,separate_overhead_cast=False):
         result=route(plan,source,metadata,inventory)
         if scene_condition_contract:
             from .shot_scene_conditions import contract
             scoped=result
             result=contract(result,source,metadata,inventory,scope_still_intent=scope_still_intent,
-                            separate_speaker_scene=separate_speaker_scene)
+                            separate_speaker_scene=separate_speaker_scene,
+                            separate_overhead_cast=(scene_condition_contract is True and separate_overhead_cast is True))
             if (scene_condition_contract is True and separate_speaker_scene is True
                     and preserve_separate_detail is True):
                 from .separate_detail import restore

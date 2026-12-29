@@ -341,7 +341,7 @@ def isolate_planned_silent_scene(plan, source, meta, inventory):
     return isolate_silent_scene(plan, body, available)
 
 
-def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False,separate_speaker_scene=False):
+def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False,separate_speaker_scene=False,separate_overhead_cast=False):
     plan=json.loads(plan_text)
     meta=json.loads(meta_text)
     def finish(p,scene=0,composed=(),plate=0,labels=None):
@@ -448,6 +448,10 @@ def contract(plan_text,source,meta_text,inventory,*,scope_still_intent=False,sep
         if (scene in available and actors.issubset(foreground) and set(old)<=available
                 and not ((set(foreground)&locations)-{scene})
                 and not any(plan.get(f"crop_{j}") for j in range(1,len(old)+1))):
+            if separate_overhead_cast is True and not unused and len(actors) == 2:
+                from .overhead_cast import eligible
+                if eligible(source, meta, plan, scene, actors, unused, enabled=True):
+                    return finish(plan)
             if separate_speaker_scene is True and not unused:
                 from .speaker_scene import keep_separate, _single_identity_line
                 if keep_separate(source, meta, plan, (scene, sorted(actors), None), location=True):

@@ -46,6 +46,10 @@ class PPCDeferredSlotImageV1(_PinnedBranch):
 class PPCDeferredShotLoopV1(_PinnedBranch):
     RETURN_TYPES=('VIDEO',)
     _width=86
-    _pins=frozenset(('6bc5db03f2a6c8b3b73c8a085c60931d9491a75bd5795285d7b5b449d015d291',))
+    _pins = frozenset((
+        '6bc5db03f2a6c8b3b73c8a085c60931d9491a75bd5795285d7b5b449d015d291',
+        'fa6663792191e7b9d0aa5f7c431e8b75e7b070443b0832d1b2346e9c23383e7a',
+        'bd58b31bc166087b39e1a711bc002de23738a3b9ffdbf0636a0b83e0752440b1',
+    ))
 
 NODE_CLASS_MAPPINGS={c.__name__:c for c in (PPCDeferredSlotImageV1,PPCDeferredShotLoopV1)}

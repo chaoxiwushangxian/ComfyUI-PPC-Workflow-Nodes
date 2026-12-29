@@ -57,6 +57,19 @@ class BranchTests(unittest.TestCase):
                     self.assertRaises(ValueError, Synthetic().expand, plan, "b", env)
                     self.assertRaises(ValueError, Synthetic().expand, plan, "b", types.SimpleNamespace(has_node=lambda _:False), **fields)
 
+    def test_pinned_video_plans_remain_explicit_and_isolated(self):
+        supported = {
+            '6bc5db03f2a6c8b3b73c8a085c60931d9491a75bd5795285d7b5b449d015d291',
+            'fa6663792191e7b9d0aa5f7c431e8b75e7b070443b0832d1b2346e9c23383e7a',
+            'bd58b31bc166087b39e1a711bc002de23738a3b9ffdbf0636a0b83e0752440b1',
+        }
+        self.assertTrue(supported.issubset(PPCDeferredShotLoopV1._pins))
+        self.assertTrue(supported.isdisjoint(PPCDeferredSlotImageV1._pins))
+        for digest in supported:
+            self.assertRegex(digest, r"^[a-f0-9]{64}$")
+            with self.assertRaisesRegex(ValueError, "UNVERIFIED_BRANCH"):
+                PPCDeferredShotLoopV1().expand(digest, "b", None)
+
     def test_original_gate_and_defaults(self):
         node = PPCScopedDeferredVideoV1()
         for key in ("reuse_strict_dual", "pack_fields", "pack_references"):

@@ -30,6 +30,12 @@ def build_clock_windows(timeline_text: str, plan_text: str):
         assert item["source_block"] == index and all(
             item[key] == row[key] for key in ("shot", "subject", "voice", "text")
         ), "dialogue_changed"
+    # The mixed route binds one source block to each rendered turn.
+    # Do not merge adjacent lines after their individual timing was verified.
+    mixed = "_explicit_mixed_v1" in plan
+    if mixed:
+        from .mixed_turns import checked
+        checked(plan)
     windows = []
     for shot in plan["shots"]:
         if shot["visual_only"]:
@@ -46,7 +52,7 @@ def build_clock_windows(timeline_text: str, plan_text: str):
                 "single_dialogue_block_over30"
             )
             previous = windows[-1] if windows else None
-            merge = bool(previous and previous["shot"] == shot["shot"] and previous["source_blocks"])
+            merge = bool(not mixed and previous and previous["shot"] == shot["shot"] and previous["source_blocks"])
             limit = 720
             if merge:
                 left = plan["rows"][previous["source_blocks"][-1]]
@@ -442,6 +448,14 @@ class PPCMeasuredDialogueBind(_RunnerNode):
     DESCRIPTION = "Bind a finished measurement queue back onto the storyboard. Does not accept code."
 
     def run(self, input_text, input_json):
+        if isinstance(input_json,str) and '"_explicit_mixed_v1"' in input_json:
+            try:
+                plan=json.loads(input_json)
+                if "_explicit_mixed_v1" in plan:
+                    from .mixed_turns import bind
+                    return pack_success(bind(json.loads(input_text),plan))
+            except Exception as exc:
+                return pack_error(exc)
         return run_measured_bind(input_text, input_json)
 
 

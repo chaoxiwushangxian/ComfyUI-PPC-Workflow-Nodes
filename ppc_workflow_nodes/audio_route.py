@@ -220,7 +220,7 @@ def isolate_visual_voice_slots(payload, context, uploaded):
 
 
 def route_single_speaker(input_text, input_json="", isolate_authored_voice=False,
-                         isolate_visual_voice_references=False):
+                         isolate_visual_voice_references=False, mixed_source=None):
     result = ""
     try:
         result=json.loads(input_text)
@@ -230,6 +230,11 @@ def route_single_speaker(input_text, input_json="", isolate_authored_voice=False
             any(not isinstance(slot,int) or isinstance(slot,bool) or slot not in (1,2,3) for slot in uploaded_audio_slots)):
             raise ValueError('invalid_audio_inventory')
         segment = route_context.get("segment", {})
+        if "_explicit_mixed_v1" in segment or (type(mixed_source) is str and
+                "_explicit_mixed_v1" in json.loads(mixed_source)):
+            from .mixed_turns import deliver, confirm
+            confirm(mixed_source,segment,uploaded_audio_slots)
+            return pack_success(deliver(segment,result,uploaded_audio_slots))
         if "confirmed_group_voice_slots" in segment:
             return pack_success(grouped_voice_route(result, segment, uploaded_audio_slots))
         if isolate_visual_voice_references:
@@ -332,8 +337,10 @@ class PPCFixed7801602:
                 "input_text": ("STRING", {"forceInput": True}),
                 "input_json": ("STRING", {"forceInput": True}),
             },
-            "optional": {key: ("BOOLEAN", {"default": False}) for key in (
-                "isolate_authored_voice", "isolate_visual_voice_references")},
+            "optional": {
+                "isolate_authored_voice": ("BOOLEAN", {"default": False}),
+                "isolate_visual_voice_references": ("BOOLEAN", {"default": False}),
+                "mixed_source": ("STRING", {"forceInput": True})},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
@@ -342,5 +349,5 @@ class PPCFixed7801602:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Route one dense reference voice onto Audio 1 without rewriting <d> lines."
 
-    def run(self, input_text, input_json, isolate_authored_voice=False, isolate_visual_voice_references=False):
-        return route_single_speaker(input_text, input_json, isolate_authored_voice, isolate_visual_voice_references)
+    def run(self, input_text, input_json, isolate_authored_voice=False, isolate_visual_voice_references=False, mixed_source=None):
+        return route_single_speaker(input_text, input_json, isolate_authored_voice, isolate_visual_voice_references, mixed_source)

@@ -115,7 +115,7 @@ _NARRATOR_RECAP = re.compile(
     rf"\b{_NARRATOR_ROLE}(?:'s)? voice identity from <Audio ([1-9]\d*)>(?=[.,;]|$)", re.I)
 
 
-def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False):
+def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False, *, _native_subjects=()):
     parsed = json.loads(input_text)
     source = parsed.get("prompt", "")
     assert source.strip() and len(source) <= 24000, "prompt_invalid"
@@ -238,7 +238,10 @@ def build_parser_result(input_text: str, scene_scope_contract=False, bind_offscr
             if (voice is None and len(voice_candidates) == 1 and len(subject_defs) <= 1
                     and voice_candidates[0] not in excluded_voices.get(sid, ())):
                 voice = voice_candidates[0]
-            if voice_candidates:
+            if sid in _native_subjects:
+                if voice is not None or participants or local_audio:
+                    raise ValueError("conflicting_native_source")
+            elif voice_candidates:
                 assert sid is not None and voice in voice_candidates, (
                     "ambiguous_voice_ownership"
                 )
@@ -304,7 +307,8 @@ class PPCStoryboardParser:
         return {"required": {"input_text": ("STRING", {"forceInput": True})},
                 "optional": {"scene_scope_contract": ("BOOLEAN", {"default": False}),
                              "bind_offscreen_narrator": ("BOOLEAN", {"default": False}),
-                             "external_character_asset": ("BOOLEAN", {"default": False, "forceInput": True})}}
+                             "external_character_asset": ("BOOLEAN", {"default": False, "forceInput": True}),
+                             "mixed_auto_options": ("STRING", {"forceInput": True})}}
 
     RETURN_TYPES = ("STRING", "STRING", "BOOLEAN")
     RETURN_NAMES = ("result_text", "result_json", "has_error")
@@ -312,5 +316,14 @@ class PPCStoryboardParser:
     CATEGORY = "PPC/Workflow"
     DESCRIPTION = "Parse a prepared storyboard JSON object. Does not accept code."
 
-    def run(self, input_text, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False):
-        return run_parser(input_text, scene_scope_contract, bind_offscreen_narrator, external_character_asset)
+    def run(self, input_text, scene_scope_contract=False, bind_offscreen_narrator=False, external_character_asset=False, mixed_auto_options=None):
+        original=run_parser(input_text, scene_scope_contract, bind_offscreen_narrator, external_character_asset)
+        if (type(mixed_auto_options) is str and scene_scope_contract is True and
+                bind_offscreen_narrator is False and external_character_asset is False and
+                original[2] and original[0]=="AssertionError: ambiguous_voice_ownership"):
+            try:
+                from .mixed_turns import start
+                return pack_success(start(input_text,mixed_auto_options))
+            except (ValueError,TypeError,KeyError,AssertionError,IndexError):
+                pass
+        return original

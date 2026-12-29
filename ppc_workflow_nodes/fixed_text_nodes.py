@@ -1774,6 +1774,9 @@ def _fixed_500042(input_text, input_json="", scene_scope_contract=False, visibil
             s['identity_subjects']=people;s['declared_subjects']=subjects
             s['subject_roles']={sid:roles.get(sid,'reference') for sid in subjects}
             s['speaker_units']=[dict(source_block=i,subject=p['rows'][i]['subject'],voice=p['rows'][i]['voice']) for i in s['source_blocks']]
+            if "_explicit_mixed_v1" in p:
+                from .mixed_turns import stamp
+                stamp(p,s)
             for unit in s['speaker_units']:
                 row = p['rows'][unit['source_block']]
                 if 'participants' in row:
@@ -8914,6 +8917,9 @@ def _fixed_7801685(input_text, input_json=""):
             assert DP.split(pr)[1::2]==DP.split(before)[1::2],'G1_SCRIPT_CHANGED'
             assert pr.count('<Audio')==before.count('<Audio'),'G1_AUDIO_BINDING_CHANGED'
             result=dict(s,prompt=pr,head_trim=dict(ht,render_setup=setup,audio_setup=sound,g1_warnings=warn,contract='g1_deliverable_opening_beat'))
+        if "_explicit_mixed_v1" in result:
+            from .mixed_turns import finish_prompt
+            finish_prompt(result)
         return pack_success(result)
     except UnboundLocalError as exc:
         return _pack_unbound(exc)

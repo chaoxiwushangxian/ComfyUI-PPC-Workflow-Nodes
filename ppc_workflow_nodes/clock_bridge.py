@@ -58,6 +58,9 @@ def run_clock_bridge(input_text, input_json=None):
     del input_json
     text = "" if input_text is None else input_text
     try:
+        if '"_explicit_mixed_v1"' in text and "_explicit_mixed_v1" in (plan:=json.loads(text)):
+            from .mixed_turns import checked
+            return pack_success(checked(plan)[1][0])
         return pack_success(build_clock_bridge(text))
     except Exception as exc:
         return pack_error(exc)

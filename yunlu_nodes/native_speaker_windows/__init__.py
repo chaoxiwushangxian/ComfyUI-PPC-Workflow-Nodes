@@ -267,7 +267,11 @@ class PPCNativeSpeakerReport:
 
 from .turn_isolation import PPCRefineTurnIsolation, PPCRefineTurnReport
 
+from .pause_anchor import PPCNativePauseAnchor, PPCNativePauseReport
+
 NODE_CLASS_MAPPINGS = {
+    "PPCNativePauseAnchor": PPCNativePauseAnchor,
+    "PPCNativePauseReport": PPCNativePauseReport,
     "PPCRefineTurnIsolation": PPCRefineTurnIsolation,
     "PPCRefineTurnReport": PPCRefineTurnReport,
     "PPCNativeSpeakerWindows": PPCNativeSpeakerWindows,

@@ -12,6 +12,7 @@ import ppc_workflow_nodes
 from .yunlu_nodes import (
     h3_pause_guard,
     audio_peak_limiter,
+    quiet_insert_balance,
     closed_lip_cut,
     oral_lip_batch,
     single_speaker_pause,
@@ -130,6 +131,7 @@ for group in (
     submitted_take_plan,
     h3_pause_guard,
     audio_peak_limiter,
+    quiet_insert_balance,
     closed_lip_cut,
     oral_lip_batch,
     single_speaker_pause,

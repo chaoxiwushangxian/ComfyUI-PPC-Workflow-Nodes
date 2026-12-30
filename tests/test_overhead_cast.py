@@ -78,5 +78,5 @@ class OverheadSeparationTests(unittest.TestCase):
 
     def test_port(self):
         ports = PPCShotReferenceSceneRoute.INPUT_TYPES()["optional"]
-        self.assertEqual(list(ports)[-1], "separate_overhead_cast")
+        self.assertEqual(list(ports)[-2:], ["separate_overhead_cast", "isolate_hands_voiceover"])
         self.assertIs(ports["separate_overhead_cast"][1]["default"],False)

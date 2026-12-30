@@ -72,6 +72,37 @@ class RouteTest(unittest.TestCase):
         with patch.object(route, "_PLAN_SHA256", digest(self.plan)):
             return self.obj.assemble(self.plan, self.outer, "x", **self.flags)
 
+    def test_scoped_output_boundary_keeps_final_consumer_outside_expansion(self):
+        pin = route._SCOPED_OUTPUT_BOUNDARY_SHA256
+        self.assertEqual(pin, "76301f9a8350ffbdcb97ac548a1c890535acb16587beac0a267c10ebe68a20a5")
+        self.assertIn(pin, self.obj.DESCRIPTION)
+        self.assertNotEqual(pin, route._SCOPED_INPUT_ROUTES_SHA256)
+        outer = {
+            "x": {"class_type": "Fixture", "inputs": {"plan": ""}},
+            "relay": {"class_type": "Relay", "inputs": {"value": ["x", 0]}},
+            "sink": {"class_type": "Store", "inputs": {"result": ["relay", 0]}},
+        }
+        spec = json.loads(self.plan)
+        normalized = {k: [n["class_type"], n["inputs"]] for k, n in outer.items()}
+        spec["outer"] = digest(json.dumps(normalized, sort_keys=True, separators=(",", ":")))
+        plan = json.dumps(spec)
+        outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(plan, outer, "x", **self.flags)
+        with patch.object(route, "_SCOPED_OUTPUT_BOUNDARY_SHA256", digest(plan)):
+            for index in range(64):
+                flags = {f"flag{i}": bit == "1" for i, bit in enumerate(format(index, "06b"))}
+                result = self.obj.assemble(plan, outer, "x", **flags)
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertNotIn("relay", result["expand"])
+                self.assertNotIn("sink", result["expand"])
+                self.assertEqual(result["expand"]["c"].inputs["image"],
+                                 ["local.a", 1] if index == 1 else ["local.b", 0])
+            for end in (["x", 0], ["relay", 1], ["relay", False]):
+                outer["sink"]["inputs"]["result"] = end
+                with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
+                    self.obj.assemble(plan, outer, "x", **self.flags)
+
     def test_scoped_input_routes_are_pinned_and_keep_all_six_flags(self):
         pin = route._SCOPED_INPUT_ROUTES_SHA256
         self.assertEqual(pin, "aaa8e135691bbbee6a845a32cd18f312c093429fee013ffad04ca7575f9ec74c")

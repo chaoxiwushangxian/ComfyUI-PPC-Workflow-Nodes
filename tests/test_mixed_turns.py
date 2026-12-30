@@ -46,6 +46,68 @@ class ExplicitMixedTurns(unittest.TestCase):
             queue = self.ok(PPCFixed400289().run("1.4\n" + queue, measurement))["clock_queue"]
         return parent, queue
 
+    def test_unassigned_upload_is_never_routed(self):
+        # All active roles have explicit bindings. Never assign leftover files by position.
+        for roles in ((1,), (2,), (3,), (1, 2), (1, 3), (2, 3)):
+            for order in itertools.permutations((1, 2, 3)):
+                doc = json.loads(sample(order, slots=roles))
+                doc["audios"] = [1, 2, 3]
+                raw = dump(doc)
+                self.assertTrue(PPCStoryboardParser().run(raw, True)[2])
+                parent, queue = self.clock(raw)
+                p = json.loads(parent)
+                bound = self.ok(PPCMeasuredDialogueBind().run(queue, parent))
+                self.assertEqual(len(json.loads(queue)["accepted"]), len(roles))
+                windows = build_clock_windows(bound["timeline"], parent)
+                segments = self.ok(PPCDurationPlan().run(parent, dump(windows)))["segments"]
+                self.assertEqual(len(segments), 3)
+                for i, seg in enumerate(segments):
+                    stamp(p, seg)
+                    row = p["rows"][i]
+                    text = (p["header"] + "\ndetailed_description:\n[Shot 1]\n"
+                            + row["action"] + row["raw_dialogue"] + "\n" + TEMPLATE)
+                    seg.update(prompt=text, source_metadata=dict(header=p["header"]),
+                               speaker_units=[dict(subject=str(order[i]), voice=row["voice"], source_block=i)])
+                    seg = self.ok(PPCFixed7801685().run(dump(seg), "{}"))
+                    ctx = dump(dict(segment=seg, env=dict(inventory=p["inventory"])))
+                    route = PPCFixed7801602().run
+                    got = self.ok(route(dump(dict(prompt=text)), ctx, mixed_source=parent))
+                    expected = order[i] if order[i] in roles else 0
+                    self.assertEqual([got[f"route_audio_slot_{k}"] for k in (1, 2, 3)], [expected, 0, 0])
+                    self.assertEqual(got["prompt"].count("<Audio "), int(bool(expected)))
+                    self.assertIn(row["raw_dialogue"], got["prompt"])
+                    self.assertTrue(route(dump(dict(prompt=text)), ctx, mixed_source=sample(order, slots=roles))[2])
+
+    def test_spare_upload_preserves_ambiguous_failures(self):
+        original = json.loads(sample())
+        for cue in ("", "音色待定。", "Use another voice.", "禁止系统自动配音。"):
+            doc = dict(original, audios=[1, 2, 3], prompt=original["prompt"].replace(NATIVE, cue))
+            self.assertTrue(self.parse(dump(doc))[2])
+        for inventory in ([1, 2, True], [True, 2, 3], [1, 2, 2], [1, 2, 0], [1, 2, 4], [1, 3]):
+            self.assertTrue(self.parse(dump(dict(original, audios=inventory)))[2])
+        doc = dict(original, audios=[1, 2, 3])
+        self.assertTrue(self.parse(dump(doc), AUTO.replace("自动时长", "自定义时长"))[2])
+        doc["prompt"] = doc["prompt"].replace("A short scene.", "S3 must remain silent.")
+        self.assertTrue(self.parse(dump(doc))[2])
+        doc = json.loads(sample((1, 3, 1)))
+        doc["audios"] = [1, 2, 3]
+        self.assertTrue(self.parse(dump(doc))[2])
+
+
+    def test_spare_upload_rejects_dialogue_references_before_timing(self):
+        for tag in ("<Audio 3>", "@音频3", "@参考音色 3", "<Audio 1>"):
+            for position in range(3):
+                doc = json.loads(sample())
+                doc["audios"] = [1, 2, 3]
+                parts = doc["prompt"].split("请看这边。")
+                parts[position] += tag
+                doc["prompt"] = "请看这边。".join(parts)
+                raw = dump(doc)
+                original = PPCStoryboardParser().run(raw, True)
+                self.assertTrue(original[2])
+                self.assertEqual(original[0], "AssertionError: ambiguous_voice_ownership")
+                self.assertEqual(self.parse(raw), original)
+
     def test_opt_in_only(self):
         raw = sample()
         old = PPCStoryboardParser().run(raw, True)

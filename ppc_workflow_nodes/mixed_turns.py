@@ -597,7 +597,11 @@ def eligible(doc):
                 same(row["voice"],roles.get(sid,"unknown")) and same(row["source_block"],i),
                 "conflicting_speaker")
         active.add(sid)
-    require({roles[s] for s in active}==set(slots)|{None} and
+    assigned={roles[s] for s in active}
+    exact=assigned==set(slots)|{None}
+    spare=(None in assigned and len(assigned)>1 and assigned-{None}<set(slots)
+           and set(roles)==active and not AUDIO.search(rest))
+    require((exact or spare) and
             all(not shot["visual_only"] for shot in plan["shots"]), "unsupported_turn")
     return plan
 

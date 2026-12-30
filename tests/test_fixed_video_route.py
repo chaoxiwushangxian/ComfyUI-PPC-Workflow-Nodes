@@ -72,6 +72,39 @@ class RouteTest(unittest.TestCase):
         with patch.object(route, "_PLAN_SHA256", digest(self.plan)):
             return self.obj.assemble(self.plan, self.outer, "x", **self.flags)
 
+    def test_scoped_input_routes_are_pinned_and_keep_all_six_flags(self):
+        pin = route._SCOPED_INPUT_ROUTES_SHA256
+        self.assertEqual(pin, "aaa8e135691bbbee6a845a32cd18f312c093429fee013ffad04ca7575f9ec74c")
+        self.assertIn(pin, self.obj.DESCRIPTION)
+        spec = json.loads(self.plan)
+        for number in range(64):
+            bits = format(number, "06b")
+            spec["routes"][bits] = {
+                "order": ["a", "c"],
+                "links": {"c": {"image": ["a", 0], "marker": bits}},
+                "end": ["c", 0],
+            }
+        plan = json.dumps(spec)
+        self.outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(plan, self.outer, "x", **self.flags)
+        with patch.object(route, "_SCOPED_INPUT_ROUTES_SHA256", digest(plan)):
+            for bits in spec["routes"]:
+                flags = {f"flag{i}": bit == "1" for i, bit in enumerate(bits)}
+                out = self.obj.assemble(plan, self.outer, "x", **flags)
+                self.assertEqual(set(out["expand"]), {"a", "c"})
+                self.assertEqual(out["expand"]["c"].inputs, {"image": ["local.a", 0], "marker": bits})
+                self.assertEqual(out["result"], (["local.c", 0],))
+            for k in self.flags:
+                for bad in (0, 1, "false", "true", None, [], {}):
+                    with self.assertRaisesRegex(ValueError, "Non-boolean route"):
+                        self.obj.assemble(plan, self.outer, "x", **{**self.flags, k: bad})
+            with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+                self.obj.assemble(plan + " ", self.outer, "x", **self.flags)
+            self.outer["x"]["inputs"]["extra"] = 0
+            with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
+                self.obj.assemble(plan, self.outer, "x", **self.flags)
+
     def test_bound_single_source_menu_is_copied_only_for_eligible_form(self):
         self._check_bound_source_menu("_BOUND_SINGLE_SOURCE_SHA256")
 

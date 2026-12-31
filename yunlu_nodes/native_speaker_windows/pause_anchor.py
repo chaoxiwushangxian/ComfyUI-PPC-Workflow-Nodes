@@ -64,21 +64,29 @@ class PPCNativePauseAnchor:
             "latent":("LATENT",),"audio_vae":("VAE",),
             "transition_step":("INT",{"default":9,"min":1,"max":1000}),
             "mode":(["observe","both","low","high"],),
-            "protected_seconds":("STRING",{"default":"[]"})}}
+            "protected_seconds":("STRING",{"default":"[]"})},
+            "optional":{"feedback_mode":(["off","dual_gaps_v1","solo_end_v1"],),
+                        "feedback_text":("STRING",{"default":""}),
+                        "plan_padding_seconds":("STRING",{"default":"[]"})}}
 
-    def apply(self, low, high, plan, latent, audio_vae, mode, protected_seconds, transition_step=9):
+    def apply(self, low, high, plan, latent, audio_vae, mode, protected_seconds, transition_step=9,
+              feedback_mode="off", feedback_text="", plan_padding_seconds="[]"):
         import torch
         att = low.get_attachment("t8_prompt_relay_v1")
         require(low is not high and att and att["binding_hash"] == att["binding"]["binding_hash"],
                 "separate models and bound relay required")
-        compile_events(plan,att["binding"])
+        spec = compile_events(plan,att["binding"])
         require(mode in ("observe","low","high","both"),"invalid stage")
         samples = latent["samples"]
         require(samples.is_nested and len(samples.unbind()) == 2,"need native AV")
         shape = tuple(samples.unbind()[1].shape)
         require(len(shape)==4 and shape[0]==1 and shape[2]==2,"single stereo AV only")
         n = shape[-1]
-        mask = weights(plan["events"],plan["fps"],n,json.loads(protected_seconds),torch)
+        # Explicit user protection always wins. Estimated timing padding
+        # affects the static mask only, and can be refined with feedback.
+        protected = json.loads(protected_seconds)
+        padding = json.loads(plan_padding_seconds)
+        mask = weights(plan["events"],plan["fps"],n,protected + padding,torch)
         require(bool(mask.any()),"no explicit usable pauses")
         trace = dict(version="pause-v1",transition=transition_step,plan=plan["plan_hash"],mode=mode,low=0,high=0,
                      mask40Hz=mask.tolist(),snapshots={})
@@ -93,6 +101,7 @@ class PPCNativePauseAnchor:
                 off = (silence.shape[-1]-n)//2
                 silence = silence[...,off:off+n].detach().clone()
                 require(bool(torch.isfinite(silence).all()),"invalid silence")
+        active = {"low":mask, "high":mask}
         def install(model, stage):
             clone = model.clone()
             cached = {}
@@ -114,13 +123,18 @@ class PPCNativePauseAnchor:
                     z = torch.zeros_like(x)
                     z[..., -math.prod(shape):].reshape(shape).copy_(silence)
                     target = net.process_latent_in(z)[..., -math.prod(shape):].reshape(shape)
-                    cached.update(target=target.to(x).clone(),w=mask.to(x))
+                    cached.update(target=target.to(x).clone(),w=active[stage].to(x))
                 out = x.clone()
                 out[..., -math.prod(shape):].reshape(shape).copy_(torch.lerp(y,cached["target"],cached["w"]))
                 return out
             clone.set_model_sampler_post_cfg_function(hook)
             return clone
-        return install(low,"low"),install(high,"high"),trace
+        low_model, high_model = install(low,"low"), install(high,"high")
+        if feedback_mode != "off":
+            from .pause_feedback import register
+            register(high_model, trace, spec, plan, audio_vae, feedback_mode,
+                     protected, active, feedback_text)
+        return low_model, high_model, trace
 
 
 class PPCNativePauseReport:
@@ -134,6 +148,10 @@ class PPCNativePauseReport:
 
     def report(self, trace, sampled_latent):
         require(trace["low"]==trace["transition"] and trace["high"] and "preview" in trace,"missing stage")
+        if "feedback" in trace:
+            require(trace["feedback"]["probes"] == 1 and trace["high"] == 3
+                    and trace["feedback"]["state"] in ("applied", "unchanged"),
+                    "feedback not executed")
         doc = {k:v for k,v in trace.items() if k not in ("snapshots","preview")}
         # Diagnostic magnitudes only. Never interpret latent norms as speech.
         for stage,x in trace["snapshots"].items():

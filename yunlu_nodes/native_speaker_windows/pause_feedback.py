@@ -20,16 +20,29 @@ def _runs(db, threshold, gap=22):
     return [(a, b) for a, b, count in rows if count >= 4]
 
 
+def _valid_owners(owners, dual):
+    # compile_events already binds each reference in first-speaker order.
+    if any(type(v) is not int or v not in (0, 1, 2) for v in owners):
+        return False
+    turns = [v for v in owners if v]
+    return bool(turns) and turns[0] == 1 and set(turns) == ({1, 2} if dual else {1})
+
+
+def _explicit_pause(event):
+    return bool(re.search(r'^(?:silence[.!]|silence until the end[.!]|silent (?:hold|eye contact)[.!])|\bin silence[.!]?$',
+                          event["local_prompt"].strip(), re.I))
+
+
 def _gaps(db, owners, edges):
-    if (len(db) != 800 or not all(map(math.isfinite, db)) or len(edges) != 10
+    if (len(db) != 800 or not all(map(math.isfinite, db)) or len(edges) != len(owners) + 1
             or edges[0] != 0 or not 800 <= edges[-1] <= 803
             or any(a >= b for a, b in zip(edges, edges[1:]))):
         return None
     speech = [i for i, owner in enumerate(owners) if owner]
-    if owners != [0, 1, 0, 2, 0, 1, 0, 2, 0]:
+    if not _valid_owners(owners, True):
         return None
     observed = [_runs(db, threshold) for threshold in (-40, -37, -34)]
-    if any(len(rows) != 4 for rows in observed):
+    if any(len(rows) != len(speech) for rows in observed):
         return None
     spans = []
     for j, i in enumerate(speech):
@@ -42,8 +55,14 @@ def _gaps(db, owners, edges):
         spans.append((a, b))
     intervals = []
     for j, (_, b) in enumerate(spans):
-        start = max(b + 10, edges[speech[j] + 1] - 5)
-        stop = spans[j + 1][0] - 5 if j + 1 < len(spans) else edges[-1]
+        # Never infer a pause between adjacent authored speech events.
+        gap = speech[j] + 1
+        if gap >= len(owners) or owners[gap]:
+            continue
+        # 40 Hz. Retain 300 ms after activity and 250 ms before the next onset.
+        # Do not infer that the first loud sample is the first phoneme.
+        start = max(b + 12, edges[gap] - 5)
+        stop = spans[j + 1][0] - 10 if j + 1 < len(spans) else edges[-1]
         if stop - start >= 10:
             intervals.append((start, stop))
     return intervals, spans
@@ -81,6 +100,23 @@ def _aligned(script, text):
         return SequenceMatcher(None, a, b, autojunk=False).ratio()
     return (script[-2:] == text[-2:] and sim(script, text) >= .88
             and sim(script[-7:], text[-7:]) >= .80)
+
+
+def _complete_ending(script, text):
+    """A full reading must be more plausible than an earlier ending with the same suffix."""
+    if not _aligned(script, text):
+        return False
+    if text == script:
+        return True
+    # Short ASR deletions can hide a deliberately repeated final phrase.
+    # A tie means uncertainty. Leave the existing mask alone and try a later pause.
+    full = SequenceMatcher(None, script, text, autojunk=False).ratio()
+    for t in range(max(2, math.floor(.87 * len(script))), len(script)):
+        if script[t-2:t] != script[-2:]:
+            continue
+        if SequenceMatcher(None, script[:t], text, autojunk=False).ratio() >= full:
+            return False
+    return True
 
 
 def _reference(value, words):
@@ -179,7 +215,7 @@ def _solo(db, mono, reference, ticks, reader_factory):
             result = model.transcribe(wave.copy(), language='zh', initial_prompt=None,
                                       temperature=0, fp16=False, verbose=None,
                                       condition_on_previous_text=False)
-            if not _aligned(script, _normal(result['text']).translate(mapping)):
+            if not _complete_ending(script, _normal(result['text']).translate(mapping)):
                 break
             checks.append(True)
         if len(checks) == 2:
@@ -236,16 +272,22 @@ def register(high, trace, spec, plan, vae, mode, protected, active, reference):
             or plan['frame_count'] != 481 or len(trace['mask40Hz']) not in (801, 802, 803)):
         raise ValueError('feedback requires a 20s 9+3 native AV plan')
     if mode == 'dual_gaps_v1':
-        if owners != [0, 1, 0, 2, 0, 1, 0, 2, 0] or reference:
-            raise ValueError('requires four alternating turns')
+        if not _valid_owners(owners, True) or reference:
+            raise ValueError('requires two bound speakers')
     elif mode == 'solo_end_v1':
-        if owners not in ([0, 1, 0], [0, 1, 1, 1, 1, 0]):
+        if not _valid_owners(owners, False):
             raise ValueError('requires one speaker')
         words = ''.join(re.findall(r'<d>\[Chinese\]([^<>]+)</d>', e['local_prompt'])[0]
                         for owner, e in zip(owners, plan['events']) if owner)
         reference = _reference(reference, _normal(words))
     else:
         raise ValueError('unknown feedback policy')
+    # Protect action-only intervals and any authored non-speech sound.
+    protected = list(protected) + [
+        (event['start_frame'] / plan['fps'], event['end_frame_exclusive'] / plan['fps'])
+        for owner, event in zip(owners, plan['events'])
+        if not owner and not _explicit_pause(event)
+    ]
     detail = dict(version='feedback-v1', mode=mode, state='pending', probes=0)
     started_at = time.monotonic()
     detail['solo_preflight'] = _preflight(mode == 'solo_end_v1')

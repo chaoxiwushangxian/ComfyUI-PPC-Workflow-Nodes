@@ -47,6 +47,28 @@ def weights(events, fps, length, protected, torch):
     return w
 
 
+def _video_probe(net, packed, video_shape, frames):
+    """Read the video prediction at the pause hook, preserving the native SelfLift path."""
+    import torch
+    video_shape = tuple(video_shape)
+    require(len(video_shape) == 5 and video_shape[:2] == (1, 24) and
+            5 <= frames and (frames - 5) % 17 == 0 and
+            video_shape[2] == (frames - 5) // 17 * 5 + 2 and
+            all(k > 0 and k % 2 == 0 for k in video_shape[-2:]), "unexpected H3 video clock or shape")
+    size = math.prod(video_shape)
+    require(size <= 32 * 1024 * 1024, "video probe over memory budget")
+    # Never hand a view of the sampler state to a potentially in-place converter.
+    # The video stream is first. Mirror the learned-lift input in the native sampler.
+    with torch.inference_mode(), torch.random.fork_rng(
+            devices=[packed.device.index] if packed.is_cuda else []):
+        v = packed[..., :size].detach().reshape(video_shape).to(dtype=torch.float32, copy=True)
+        out = net.latent_format.process_out(v)
+        require(tuple(out.shape) == video_shape, "probe conversion changed shape")
+        cpu = out.detach().to(device="cpu", copy=True)
+        require(bool(torch.isfinite(cpu).all()), "nonfinite predicted video")
+        return cpu
+
+
 class PPCNativePauseAnchor:
     CATEGORY = "PPC/H3"
     FUNCTION = "apply"
@@ -63,7 +85,7 @@ class PPCNativePauseAnchor:
             "low":("MODEL",),"high":("MODEL",),"plan":("H3_T8_PROMPT_RELAY_PLAN",),
             "latent":("LATENT",),"audio_vae":("VAE",),
             "transition_step":("INT",{"default":9,"min":1,"max":1000}),
-            "mode":(["observe","both","low","high"],),
+            "mode":(["observe","both","low","high","both_av_probe"],),
             "protected_seconds":("STRING",{"default":"[]"})},
             "optional":{"feedback_mode":(["off","dual_gaps_v1","solo_end_v1"],),
                         "feedback_text":("STRING",{"default":""}),
@@ -76,6 +98,9 @@ class PPCNativePauseAnchor:
         require(low is not high and att and att["binding_hash"] == att["binding"]["binding_hash"],
                 "separate models and bound relay required")
         spec = compile_events(plan,att["binding"])
+        probe = mode == "both_av_probe"
+        if probe:
+            mode = "both"
         require(mode in ("observe","low","high","both"),"invalid stage")
         samples = latent["samples"]
         require(samples.is_nested and len(samples.unbind()) == 2,"need native AV")
@@ -115,6 +140,12 @@ class PPCNativePauseAnchor:
                 trace["snapshots"][stage] = y.detach().clone()
                 if stage == "low" and trace[stage] == transition_step:
                     # Capture the pre-hook x0 prediction, not the still noisy Euler state.
+                    if probe:
+                        video = _video_probe(net, x, shapes[0], plan["frame_count"])
+                        trace["video_preview"] = video
+                        trace["observation"] = dict(stage="pre_anchor_x0", step=transition_step,
+                                                    shape=list(video.shape), fps=plan["fps"],
+                                                    frames=plan["frame_count"])
                     raw = net.process_latent_out(x.clone())
                     trace["preview"] = {"samples":raw[..., -math.prod(shape):].reshape(shape).detach().clone()}
                 if mode not in ("both",stage):
@@ -152,8 +183,20 @@ class PPCNativePauseReport:
             require(trace["feedback"]["probes"] == 1 and trace["high"] == 3
                     and trace["feedback"]["state"] in ("applied", "unchanged"),
                     "feedback not executed")
-        doc = {k:v for k,v in trace.items() if k not in ("snapshots","preview")}
+        preview = trace["preview"]
+        if "observation" in trace:
+            from comfy.nested_tensor import NestedTensor
+            observation = trace["observation"]
+            require("video_preview" in trace and observation["step"] == trace["low"] and
+                    list(trace["video_preview"].shape) == observation["shape"], "incomplete AV probe")
+            video = trace["video_preview"]
+            sound = preview["samples"].detach().to(device="cpu", copy=True)
+            require(abs(sound.shape[-1] - observation["frames"] * 40 / observation["fps"]) <= 3,
+                    "probe AV clock mismatch")
+            # Existing audio decoder unwraps the final stream. VAEDecode uses the first.
+            preview = {"samples": NestedTensor([video, sound])}
+        doc = {k:v for k,v in trace.items() if k not in ("snapshots","preview","video_preview")}
         # Diagnostic magnitudes only. Never interpret latent norms as speech.
         for stage,x in trace["snapshots"].items():
             doc[stage+"_last_pre_rms"] = x.float().square().mean((0,1,2)).sqrt().tolist()
-        return (json.dumps(doc,allow_nan=False),trace["preview"])
+        return (json.dumps(doc,allow_nan=False),preview)

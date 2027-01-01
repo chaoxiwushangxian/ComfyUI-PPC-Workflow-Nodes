@@ -163,7 +163,14 @@ class PPCSingleSpeakerPauseContact:
                 "face_landmarks": ("FACE_LANDMARKS",),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0}),
             },
-            "optional": {"pause_only": ("BOOLEAN", {"default": False})},
+            "optional": {
+                "pause_only": ("BOOLEAN", {"default": False}),
+                "measured_hold_v1": ("BOOLEAN", {"default": False}),
+                "window": ("INT", {"forceInput": True}),
+                "queue": ("STRING", {"forceInput": True}),
+                "plan": ("STRING", {"forceInput": True}),
+                "authored": ("STRING", {"forceInput": True}),
+            },
         }
 
     FUNCTION = "apply"
@@ -171,7 +178,16 @@ class PPCSingleSpeakerPauseContact:
     RETURN_NAMES = ("images", "modified_frames")
     CATEGORY = "PPC/Video"
 
-    def apply(self, images, audio, face_landmarks, fps, pause_only=False):
+    def apply(self, images, audio, face_landmarks, fps, pause_only=False,
+              measured_hold_v1=False, window=None, queue=None, plan=None, authored=None):
+        if measured_hold_v1 is True:
+            if pause_only or fps != 24:
+                return images, 0
+            from .measured_hold import protect
+            return protect(images, audio, face_landmarks, window, queue, plan, authored)
+        return self._original(images, audio, face_landmarks, fps, pause_only)
+
+    def _original(self, images, audio, face_landmarks, fps, pause_only):
         import torch
 
         n, h, w, c = images.shape

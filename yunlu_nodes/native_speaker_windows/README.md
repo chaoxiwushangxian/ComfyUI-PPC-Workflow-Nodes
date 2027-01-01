@@ -187,3 +187,31 @@ previous denoising steps and later cross-modal interaction can carry
 indirect information. This is not a transcript or identity guarantee.
 Host validation is required for memory, runtime, routing and quality.
 Restore the original refinement input and remove both nodes to revert.
+
+### Optional solo guidance at the native refinement boundary
+
+Select `solo_prosody_v2` on PPCNativePauseAnchor only for automatically
+timed, dry Mandarin speech. The standard 20 s, 24 fps, 9+3 configuration
+uses one speaker, two to eight contiguous spoken events followed by an
+explicit silent hold, and the existing canonical `feedback_text`.
+Each event contains 3 to 32 syllables. One tone-marked pinyin syllable in
+place of one character is an optional local pronunciation hint. Keep the
+canonical text unchanged. User-timed performances, music, protected
+sound, and multiple speakers must use their original modes.
+
+A successful original end check takes precedence. An unconfirmed end
+permits one paired check across a natural boundary before the complete
+last sentence. Both readers independently verify both parts and the
+recombined transcript. The final seven characters must match exactly
+for this additional check. Timing decisions do not certify pronunciation.
+Use the host's existing local speech checkpoints and SciPy. No downloads.
+
+After confirmation, periodic nuclei estimated from the predicted audio
+may supply a short pitch-synchronous guide to the high stage. Durations
+can grow into quiet room tone by up to 60 ms per affected phrase. Tone
+indexing estimates positions within a single contiguous run and is not
+forced phoneme alignment. Weak voicing or uncertain phrasing may leave
+some or all controls inactive. The report includes the confirmation
+route, guide windows and refinement pass count. Evaluate the original
+output for speech, lip timing, voice identity, cost and latency.
+To revert, select `solo_end_v1`. The original graph schema remains valid.

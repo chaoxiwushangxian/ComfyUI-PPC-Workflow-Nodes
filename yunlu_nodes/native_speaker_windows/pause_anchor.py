@@ -87,7 +87,7 @@ class PPCNativePauseAnchor:
             "transition_step":("INT",{"default":9,"min":1,"max":1000}),
             "mode":(["observe","both","low","high","both_av_probe"],),
             "protected_seconds":("STRING",{"default":"[]"})},
-            "optional":{"feedback_mode":(["off","dual_gaps_v1","solo_end_v1"],),
+            "optional":{"feedback_mode":(["off","dual_gaps_v1","solo_end_v1","solo_prosody_v2"],),
                         "feedback_text":("STRING",{"default":""}),
                         "plan_padding_seconds":("STRING",{"default":"[]"})}}
 
@@ -155,7 +155,15 @@ class PPCNativePauseAnchor:
                     z[..., -math.prod(shape):].reshape(shape).copy_(silence)
                     target = net.process_latent_in(z)[..., -math.prod(shape):].reshape(shape)
                     cached.update(target=target.to(x).clone(),w=active[stage].to(x))
+                    if stage == "high" and "guide" in active:
+                        guide, strength = active["guide"]
+                        z[..., -math.prod(shape):].reshape(shape).copy_(guide)
+                        goal = net.process_latent_in(z)[..., -math.prod(shape):].reshape(shape)
+                        cached.update(goal=goal.to(x).clone(),strength=strength.to(x))
                 out = x.clone()
+                if "goal" in cached:
+                    y = torch.lerp(y,cached["goal"],cached["strength"])
+                    trace["feedback"]["guide_passes"] += 1
                 out[..., -math.prod(shape):].reshape(shape).copy_(torch.lerp(y,cached["target"],cached["w"]))
                 return out
             clone.set_model_sampler_post_cfg_function(hook)

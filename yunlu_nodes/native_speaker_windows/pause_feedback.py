@@ -249,7 +249,7 @@ def _mask(old, proposal, protected):
     return output, spans
 
 
-def _decode(vae, prediction):
+def _decode(vae, prediction, *, return_stereo=False):
     import torch
     if int(getattr(vae, 'audio_sample_rate_output', vae.audio_sample_rate)) != 32000:
         raise ValueError('requires 32 kHz audio VAE')
@@ -260,7 +260,7 @@ def _decode(vae, prediction):
     stereo = stereo.float()
     # Match the equal-power stereo downmix used for the reference thresholds.
     mono = stereo[0, :640000].sum(1) / (math.sqrt(2.) * (stereo.std() * 5.).clamp_min(1.))
-    return mono.cpu()
+    return (mono.cpu(),stereo) if return_stereo else mono.cpu()
 
 
 def register(high, trace, spec, plan, vae, mode, protected, active, reference):
@@ -271,14 +271,21 @@ def register(high, trace, spec, plan, vae, mode, protected, active, reference):
     if (trace['mode'] != 'both' or trace['transition'] != 9 or plan['fps'] != 24
             or plan['frame_count'] != 481 or len(trace['mask40Hz']) not in (801, 802, 803)):
         raise ValueError('feedback requires a 20s 9+3 native AV plan')
+    prosody = mode == 'solo_prosody_v2'
     if mode == 'dual_gaps_v1':
         if not _valid_owners(owners, True) or reference:
             raise ValueError('requires two bound speakers')
-    elif mode == 'solo_end_v1':
+    elif mode == 'solo_end_v1' or prosody:
         if not _valid_owners(owners, False):
             raise ValueError('requires one speaker')
         words = ''.join(re.findall(r'<d>\[Chinese\]([^<>]+)</d>', e['local_prompt'])[0]
                         for owner, e in zip(owners, plan['events']) if owner)
+        if prosody:
+            from . import solo_prosody
+            if not reference or protected:
+                raise ValueError('automatic unprotected solo plan only')
+            raw_text = reference.splitlines()[0]
+            parts = solo_prosody.parse(plan['events'], owners, _normal(raw_text))
         reference = _reference(reference, _normal(words))
     else:
         raise ValueError('unknown feedback policy')
@@ -290,7 +297,7 @@ def register(high, trace, spec, plan, vae, mode, protected, active, reference):
     ]
     detail = dict(version='feedback-v1', mode=mode, state='pending', probes=0)
     started_at = time.monotonic()
-    detail['solo_preflight'] = _preflight(mode == 'solo_end_v1')
+    detail['solo_preflight'] = _preflight(mode == 'solo_end_v1' or prosody)
     detail['preflight_ms'] = round((time.monotonic() - started_at) * 1000)
     trace['feedback'] = detail
 
@@ -303,17 +310,35 @@ def register(high, trace, spec, plan, vae, mode, protected, active, reference):
         old = trace['mask40Hz']
         with torch.inference_mode(), torch.random.fork_rng(
                 devices=[torch.cuda.current_device()] if torch.cuda.is_initialized() else []):
-            wave = _decode(vae, trace['preview']['samples'])
+            if prosody:
+                wave, stereo = _decode(vae, trace['preview']['samples'], return_stereo=True)
+            else:
+                wave = _decode(vae, trace['preview']['samples'])
             db = (10 * torch.log10(wave.reshape(800, 800).square().mean(1) + 1.e-12)).tolist()
             if mode == 'dual_gaps_v1':
                 proposal, offset = _adaptive_gaps(db, owners, edges)
                 detail['detection_offset_db'] = round(offset, 3)
             else:
                 try:
-                    proposal = _solo(db, wave, reference, len(old), _readers)
+                    if prosody:
+                        readers = _readers()
+                        proposal = _solo(db, wave, reference, len(old), lambda: readers)
+                        detail.update(guide_passes=0, confirmation='full' if proposal else 'none')
+                        if not proposal:
+                            proposal = solo_prosody.recover(db, wave, reference, raw_text, parts, readers, len(old))
+                            if proposal:
+                                detail['confirmation'] = 'paired'
+                        del readers
+                    else:
+                        proposal = _solo(db, wave, reference, len(old), _readers)
                 except (ImportError, AttributeError, KeyError, ValueError, OSError):
                     raise RuntimeError('solo feedback unavailable during sampling') from None
             new, spans = _mask(old, proposal, protected)
+            if prosody:
+                detail['guidance'] = dict(state='unconfirmed', edits=[])
+                if proposal and spans and new != old:
+                    detail['guidance'] = solo_prosody.install_guide(
+                        vae, stereo, trace['preview']['samples'], parts, db, spans[-1][1], new, active)
             active['high'] = torch.tensor(new)
             changes = sum(a != b for a, b in zip(old, new))
             detail.update(state='applied' if changes else 'unchanged', changes=changes,

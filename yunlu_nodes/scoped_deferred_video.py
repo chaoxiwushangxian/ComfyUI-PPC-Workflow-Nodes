@@ -172,10 +172,11 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
         optional = {**schema.get("optional", {}), "pack_references": ("BOOLEAN", {"default": False}), "pack_fields": ("BOOLEAN", {"default": False}), "reuse_strict_dual": ("BOOLEAN", {"default":False})}
         optional["reuse_dual_decode"] = ("BOOLEAN", {"default": False})
         optional['bind_spoken_blocks'] = ('BOOLEAN', {'default': False})
+        optional["isolate_quiet_timbre"] = ("BOOLEAN", {"default": False})
         return {**schema, 'required': {**schema['required'], **fields}, 'optional': optional}
 
     def expand(self, merged, plan, room_plan, hold_plan, reuse_strict_dual=False, pack_references=False, pack_fields=False,
-               reuse_dual_decode=False, **flags):
+               reuse_dual_decode=False, isolate_quiet_timbre=False, **flags):
         result = super().expand(merged, plan, **flags)
         protected = {v[0] for v in result['result'] if _link(v)}
         selected = _delay(result['expand'], protected, room_plan, room, room.PPCDeferredRoomMix)
@@ -186,6 +187,18 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
             selected = _reuse_visual(selected, decode_only=True)
         if pack_references is True:
             selected = _pack_literals(selected, protected, typed=pack_fields is True)
+        if isolate_quiet_timbre is True:
+            # Only tag the immutable native plan builder. Leave subtype schemas,
+            # inherited renderers, and explicit remapped references unchanged.
+            hits = [key for key, n in selected.items() if n["class_type"] == "PPCRefModMultiWindow"]
+            native = [k for k, n in selected.items() if k.rsplit(".",1)[-1] == "982083099" and n["class_type"] == "StringFormat"]
+            if len(hits) == len(native) == 1:
+                key = native[0]
+                n = selected[key]
+                fmt = n["inputs"].get("f_string")
+                if fmt == '{{"count":{a},"segments":[{b}]}}':
+                    tagged = '{{"isolate_quiet_timbre":true,' + fmt[2:]
+                    selected = {**selected, key: {**n, "inputs": dict(n["inputs"], f_string=tagged)}}
         return {**result, 'expand': selected}
 
 

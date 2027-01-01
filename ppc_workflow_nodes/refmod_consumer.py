@@ -573,7 +573,7 @@ class _WindowVAE:
         return out
 
 
-def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=False, guided_host=False):
+def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=False, guided_host=False, quiet_timbre=False):
     import base64
     import hashlib
     import json
@@ -776,6 +776,11 @@ def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=Fal
     if guided_host and g.get("vip_in_multi_window") and use is True and not prod and not wardrobe and scene_slot == 2 and ordinary_images == [1]:
         preface = ("subject_definitions:\n{{character_ref}}: Preserve the same presenter, face, hair and clothing throughout.\n"
                    "<Picture 2>: Use the supplied location for the background and light only. Keep the framing, lens and viewpoint fixed.\n")
+    if quiet_timbre:
+        preface = ("subject_definitions:\n{{character_ref}}: Preserve the supplied identity wherever visible. "
+                   "Follow the described framing and physical actions. No speaking or speech-like lip movement.\n")
+        if scene_slot is not None:
+            preface += "<Picture %d>: supplied location, light and layout only. No additional people.\n" % scene_slot
     values["generation_prompt"] = preface + model_prompt
     if g.get("vip_in_multi_window") and not g.get("vip_authored_wardrobe_only") and wardrobe is None:
         values = _isolated_photo(values,g.get("authored_prompt"),g.get("vip_shot_contract"),scene_slot)
@@ -1314,6 +1319,15 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
         base = seg.get("prompt") or ""
         if type(base) is not str or not base.strip():
             raise ValueError("VIP_MW_WINDOW_PROMPT_EMPTY:%d" % i)
+        quiet_timbre = False
+        if (plan.get("isolate_quiet_timbre") is True and use and not prod and not wardrobe
+                and not visual and not shot_scope and not isolate_scene and not vids and aud_map == {1: 1}
+                and not incoming[i] and not single_take and not g.get("reference_routing_json")
+                and performance is None and scoped is None and reference_context is None):
+            from .quiet_timbre import quiet_prompt
+            silent = quiet_prompt(authored, segs, i)
+            if silent is not None:
+                base, quiet_timbre = silent, True
         frames = int(seg.get("model_frames") or 0)
         if frames < 5:
             raise ValueError("VIP_MW_WINDOW_FRAMES_INVALID:%d:%d" % (i, frames))
@@ -1362,11 +1376,11 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
             appearance = "face, hair, and body" if wardrobe_slots else "face, hair, body and clothing"
             lines.append("The person is exactly the supplied character reference in every window: same " + appearance + "; the person is never replaced.")
             lines.append("Clothing is only worn; it is never held up, hung on a hanger, laid out or presented as an item.")
-            if not role:
+            if not role and not quiet_timbre:
                 lines.append("The lips are closed on the first frame; they open only while a line in this window's dialogue tags is being spoken, close during every pause, and stay closed after the last line until the window ends.")
         if prod:
             lines.append("The product is exactly the supplied product reference in every window: same shape, color, buttons and printed details.")
-        if not role:
+        if not role and not quiet_timbre:
             lines.append("Speak only this window's tagged dialogue lines, verbatim, once, in order; do not add, repeat or invent lines.")
         caption_mode = plan.get("caption_contract") if not visual and not seg.get("raw_passthrough") else None
         caption_rule = _window_caption_rule(caption_mode, base)
@@ -1385,7 +1399,7 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
         for k in range(1, 10):
             g["ref_image_%d" % k] = slot_imgs[k - 1] if k <= len(slot_imgs) else None
         for k in range(1, 4):
-            g["ref_audio_%d" % k] = auds[k - 1][1] if k <= len(auds) else None
+            g["ref_audio_%d" % k] = auds[k - 1][1] if not quiet_timbre and k <= len(auds) else None
             g["ref_video_%d" % k] = vids[k - 1][1] if k <= len(vids) else None
         g["scene_image"] = primary
         g["generation_prompt"] = prompt
@@ -1395,7 +1409,9 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
             g["vip_hand_insert"] = plan.get("hand_contract") == "hands_only_v1"
         g["vip_in_multi_window"] = True
         try:
-            if performance is not None:
+            if quiet_timbre:
+                b = _vip_entry(cache, quiet_timbre=True)
+            elif performance is not None:
                 b = _vip_entry(cache, guided_host=True)
             elif scoped is not None and objects:
                 b = _vip_entry(cache, authored_hold=True)
@@ -1412,6 +1428,8 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
         if type(pos) is str or not isinstance(pos, (list, tuple)) or not pos:
             raise ValueError("VIP_MW_WINDOW_POSITIVE_INVALID:%d:%s" % (i, type(pos).__name__))
         positives.append(pos)
+        if quiet_timbre:
+            rep.setdefault("isolated_timbre_windows", []).append(i)
         rep["windows"].append({"index": i, "frames": frames, "prompt_chars": len(prompt),
                                "scene_primary_label": primary_label, "scene_second_label": second_label,
                                "images": len(slot_imgs) + int(primary is not None),
@@ -1565,7 +1583,7 @@ class PPCRefModMultiWindow:
     RETURN_NAMES = ("result", "continuity")
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
-    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1. Supports guided_host_clock_v1."
+    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1. Supports guided_host_clock_v1 and isolate_quiet_timbre."
 
     def run(self, **inputs):
         import json

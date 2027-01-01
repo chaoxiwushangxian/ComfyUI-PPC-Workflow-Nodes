@@ -48,6 +48,8 @@ class PPCFixedLazyVideo8:
                     'scope_spoken_guide': ('BOOLEAN', {'default': False}),
                     'respect_caption_mode': ('BOOLEAN', {'default': False}),
                     'isolate_hand_inserts': ('BOOLEAN', {'default': False})}
+        if cls is PPCFixedLazyVideo8:
+            optional['bind_spoken_blocks'] = ('BOOLEAN', {'default': False})
         return {'optional': optional, 'required': {'merged': ('BOOLEAN',), 'plan': ('STRING', {'multiline': True}), **{'flag%d' % i: ('BOOLEAN',) for i in range(7)}}}
 
     @classmethod
@@ -86,6 +88,13 @@ class PPCFixedLazyVideo8:
                 if node['class_type'] != 'StringFormat' or not fmt.startswith(('{{"scene_contract":', '{{"caption_contract":')):
                     raise RuntimeError('UNEXPECTED_HAND_FORMAT')
                 node['inputs']['f_string'] = '{{"hand_contract":"hands_only_v1",' + fmt[2:]
+        if self._plan_digest == PIN and flags.get('bind_spoken_blocks') is True and flags.get('flag1') is True:
+            from .spoken_blocks import patch_fallback
+            src = patch_fallback(src)
+            if (all(flags.get('flag%d'%j) is x for j,x in enumerate((True,True,False,True,True,True,False))) and
+                    not any(flags.get(k) for k in ('protect_shot_scene','respect_caption_mode','isolate_hand_inserts','scope_spoken_guide'))):
+                from .spoken_blocks import attach_checked_scene
+                src = attach_checked_scene(src)
         pending = [spec['root']]
         selected = {}
         while pending:

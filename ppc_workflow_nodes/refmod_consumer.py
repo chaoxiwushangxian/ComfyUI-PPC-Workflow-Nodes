@@ -573,7 +573,7 @@ class _WindowVAE:
         return out
 
 
-def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=False):
+def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=False, guided_host=False):
     import base64
     import hashlib
     import json
@@ -773,6 +773,9 @@ def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=Fal
         preface += "画面约束：桌面和画面中不要出现任何道具（包括手机、杯子、文具或其他可拿的物品），双手保持空着，桌面保持空手。\n"
     if scene_slot is not None:
         preface += "<Picture %d>: 本镜场景环境参考，只使用其中的背景、空间、陈设和光线；人物身份与外貌只来自人物一致性文件，不要出现场景图里的任何人物。\n" % scene_slot
+    if guided_host and g.get("vip_in_multi_window") and use is True and not prod and not wardrobe and scene_slot == 2 and ordinary_images == [1]:
+        preface = ("subject_definitions:\n{{character_ref}}: Preserve the same presenter, face, hair and clothing throughout.\n"
+                   "<Picture 2>: Use the supplied location for the background and light only. Keep the framing, lens and viewpoint fixed.\n")
     values["generation_prompt"] = preface + model_prompt
     if g.get("vip_in_multi_window") and not g.get("vip_authored_wardrobe_only") and wardrobe is None:
         values = _isolated_photo(values,g.get("authored_prompt"),g.get("vip_shot_contract"),scene_slot)
@@ -1299,6 +1302,13 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
             and len(imgs) < 9 and len(imgs) + len(auds) + 2 <= 12):
         from .shot_scope import select
         scoped = select(authored, segs, imgs, scenes, _explicit_separate_scene)
+    performance = None
+    if ("guided_host_clock_v1" in plan and use and not prod and not wardrobe and not vids
+            and not visual and not shot_scope and not isolate_scene and not single_take
+            and reference_context is None and not g.get("reference_routing_json")
+            and img_map == {1: 1} and aud_map == {1: 1} and n_scene == 1):
+        from .guided_host import guided_view
+        performance = guided_view(plan, authored)
     positives = []
     for i, seg in enumerate(segs):
         base = seg.get("prompt") or ""
@@ -1368,7 +1378,10 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
             lines.append("No environment reference is supplied: keep the environment consistent with the character reference; do not invent a different room or add furniture, walls or windows that are not shown.")
         if second_label is not None:
             lines.append("<Picture %d>: another angle of the same room, environment reference only (background, layout, lighting); no person from <Picture %d> appears." % (second_label, second_label))
-        prompt = _inject(prompt, " ".join(lines))
+        if performance is not None:
+            prompt = _remap(performance[i], img_map, aud_map, vid_map)
+        else:
+            prompt = _inject(prompt, " ".join(lines))
         for k in range(1, 10):
             g["ref_image_%d" % k] = slot_imgs[k - 1] if k <= len(slot_imgs) else None
         for k in range(1, 4):
@@ -1382,7 +1395,9 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
             g["vip_hand_insert"] = plan.get("hand_contract") == "hands_only_v1"
         g["vip_in_multi_window"] = True
         try:
-            if scoped is not None and objects:
+            if performance is not None:
+                b = _vip_entry(cache, guided_host=True)
+            elif scoped is not None and objects:
                 b = _vip_entry(cache, authored_hold=True)
             else:
                 b = _vip_entry(cache, role, reuse_decode) if visual else _vip_entry(cache)
@@ -1550,7 +1565,7 @@ class PPCRefModMultiWindow:
     RETURN_NAMES = ("result", "continuity")
     FUNCTION = "run"
     CATEGORY = "PPC/Workflow"
-    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1."
+    DESCRIPTION = "Multi-window conditioning with per-call reference pack cache v1. Supports guided_host_clock_v1."
 
     def run(self, **inputs):
         import json

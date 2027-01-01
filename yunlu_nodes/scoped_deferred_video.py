@@ -171,6 +171,7 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
                   for k in ('room_plan', 'hold_plan')}
         optional = {**schema.get("optional", {}), "pack_references": ("BOOLEAN", {"default": False}), "pack_fields": ("BOOLEAN", {"default": False}), "reuse_strict_dual": ("BOOLEAN", {"default":False})}
         optional["reuse_dual_decode"] = ("BOOLEAN", {"default": False})
+        optional['bind_spoken_blocks'] = ('BOOLEAN', {'default': False})
         return {**schema, 'required': {**schema['required'], **fields}, 'optional': optional}
 
     def expand(self, merged, plan, room_plan, hold_plan, reuse_strict_dual=False, pack_references=False, pack_fields=False,

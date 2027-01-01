@@ -215,3 +215,16 @@ some or all controls inactive. The report includes the confirmation
 route, guide windows and refinement pass count. Evaluate the original
 output for speech, lip timing, voice identity, cost and latency.
 To revert, select `solo_end_v1`. The original graph schema remains valid.
+
+### Three numbered voice references
+
+The existing turn isolation and pause anchor share the event compiler.
+One or two reference inputs retain the previous ordering rules. For three
+standalone references, declare each binding exactly once in the global
+prompt as in "S3 speaks only in the timbre of <Audio 3>." Use one numbered
+speaker and its matching audio tag per spoken turn. The order may vary
+and a speaker may return. Use all three speakers. Leave pauses untagged.
+The static pause anchor supports these turns with feedback off. The
+two-speaker feedback mode remains restricted to two speakers. No new
+dependencies or input fields are required. The isolation node description
+includes the compatibility marker numbered_three_v1.

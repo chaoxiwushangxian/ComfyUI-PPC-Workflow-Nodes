@@ -1,4 +1,5 @@
 import hashlib
+import itertools
 import json
 from copy import deepcopy
 from types import SimpleNamespace as NS
@@ -121,3 +122,45 @@ class TestTurnIsolation(unittest.TestCase):
         b["plan_hash"]=seal(p,"plan_hash")["plan_hash"]
         with self.assertRaises(ValueError):
             compile_events(p,seal(b,"binding_hash"))
+
+
+class TestNumberedThree(unittest.TestCase):
+    def make(self, slots, broken=False):
+        global_text=" ".join(f"S{i} speaks only in the timbre of <Audio {i}>." for i in (1,2,3))
+        def local(x):
+            if not x:return "Silence. Quiet room."
+            return f"(S{x}) in the voice of <Audio {2 if broken and x==3 else x}>, <d>[Chinese]晚安。</d>"
+        n=len(slots); size=2*n+3; start=size+12
+        events=[dict(event_index=i+1,start_frame=i*6,end_frame_exclusive=(i+1)*6,local_prompt=local(j)) for i,j in enumerate(slots)]
+        plan=seal(dict(global_prompt=global_text,fps=24,frame_count=6*n,query_route='joint_av_exp',events=events),'plan_hash')
+        layout=NS(signature=(size,1,1,1,10*n),segments=[(0,size,'text'),(size,size+3,'ref_img'),
+            (size+3,size+5,'ref_audio'),(size+5,size+8,'ref_audio'),(size+8,start,'ref_audio'),
+            (start,start+20*n,'audio'),(start+20*n,start+20*n+9,'video')])
+        events=[dict(event_index=i+1,text_key_start=3+i*2,text_key_end=5+i*2) for i in range(n)]
+        binding=seal(dict(task='ref2va',query_route='joint_av_exp',plan_hash=plan['plan_hash'],text_len=size,layout_contract={'segments':layout.segments},events=events),'binding_hash')
+        return layout,compile_events(plan,binding)
+    def test_triples(self):
+        for order in itertools.permutations([1,2,3]):
+            slots=[*order,0,order[0],order[2],0]
+            l,s=self.make(slots)
+            idx,m,start,stop=compact(l,s,'cpu')
+            for j,x in enumerate(slots*2):
+                for k,(_,_,kind) in enumerate(l.segments[2:5],1):
+                    a,b,_=l.segments[k+1]
+                    self.assertTrue((m[10*j:10*j+10,(idx>=a)&(idx<b)]==(x==k)).all())
+            self.assertTrue((m[:,:3]).all())
+    def test_invalid(self):
+        for t,wrong in [([1,2],False),([1,2,3],True),([1,2,4],False)]:
+            with self.assertRaises(ValueError):self.make(t,wrong)
+
+    def test_three_pause_and_stereo(self):
+        from yunlu_nodes.native_speaker_windows.pause_anchor import weights
+        pattern = [1,0,2,0,3,0]
+        layout, spec = self.make(pattern)
+        events = [dict(start_frame=a*8, end_frame_exclusive=b*8,
+                       local_prompt="Silence." if slot == 0 else "<d>[Chinese]Hello</d>")
+                  for a,b,_,_,slot in spec[0]]
+        w = weights(events,24,480,[],torch)
+        for i,slot in enumerate(pattern):
+            self.assertEqual(float(w[i*80+40]), 0.0 if slot else 1.0)
+        self.assertEqual(spec[1], (2,3,4))

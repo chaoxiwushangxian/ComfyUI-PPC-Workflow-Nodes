@@ -33,7 +33,12 @@ def compile_events(plan, binding):
     require(len(plan["events"]) == len(binding["events"]) > 1, "event count")
     layout = binding["layout_contract"]
     refs = [b-a for a,b,k in layout["segments"] if k == "ref_audio"]
-    require(len(refs) in (1, 2), "one or two standalone voices required")
+    require(len(refs) in (1, 2, 3), "one to three standalone voices required")
+    if len(refs) == 3:
+        declared = re.findall(r"\b(S[0-9]+) speaks only in the timbre of <Audio ([0-9]+)>",
+                              plan["global_prompt"])
+        require(sorted(declared) == [("S1", "1"), ("S2", "2"), ("S3", "3")],
+                "three distinct numbered bindings required")
     rows, owners, edge, end_key = [], {}, 0, 0
     for j,(e,t) in enumerate(zip(plan["events"],binding["events"]),1):
         require(e["event_index"] == t["event_index"] == j, "event order")
@@ -41,6 +46,8 @@ def compile_events(plan, binding):
         u,v = t["text_key_start"],t["text_key_end"]
         require(a == edge < b and end_key <= u < v <= binding["text_len"], "gaps or overlaps")
         line,slot = e["local_prompt"],0
+        if len(refs) == 3 and "<d>" not in line:
+            require(not re.search(r"<Audio [0-9]+>", line), "unspoken turn references a voice")
         if "<d>" in line or "</d>" in line:
             require(line.count("<d>") == line.count("</d>") == 1 and
                     re.search(r"<d>\[Chinese\][^<>]+</d>",line), "one utterance per turn")
@@ -49,12 +56,18 @@ def compile_events(plan, binding):
                 require(tags in ([],["1"]) and "(S1)" in line, "unbound solo")
                 role,slot = "S1",1
             else:
-                match = re.findall(r"\((S[12])\)[^()<>]*<Audio ([12])>",line)
+                digits = "123" if len(refs) == 3 else "12"
+                match = re.findall(rf"\((S[{digits}])\)[^()<>]*<Audio ([{digits}])>",line)
                 require(len(tags) == len(match) == 1, "ambiguous role")
                 role,slot = match[0][0],int(match[0][1])
                 require(f"{role} speaks only in the timbre of <Audio {slot}>" in plan["global_prompt"],
                         "inconsistent global voice tag")
-            require(owners.setdefault(role,len(owners)+1) == slot, "use first-speaker reference order")
+            if len(refs) == 3:
+                # Numbered inputs may start in any order. Repeated turns retain their slot.
+                require(role == f"S{slot}", "wrong reference for numbered speaker")
+                owners[role] = slot
+            else:
+                require(owners.setdefault(role,len(owners)+1) == slot, "use first-speaker reference order")
         rows.append((a,b,u,v,slot))
         edge,end_key = b,v
     require(len(owners) == len(refs) and edge == plan["frame_count"], "incomplete timeline")
@@ -121,6 +134,8 @@ def isolate(attn, h, rope, base, routing):
 
 
 class PPCRefineTurnIsolation:
+    DESCRIPTION = ("H3 per-turn isolation for one or two ordered references, or three "
+                   "explicitly numbered voices (numbered_three_v1).")
     CATEGORY = "PPC/H3"
     RETURN_TYPES = ("MODEL","PPC_TURN_TRACE")
     FUNCTION = "apply"

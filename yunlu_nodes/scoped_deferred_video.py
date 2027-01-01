@@ -171,12 +171,16 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
                   for k in ('room_plan', 'hold_plan')}
         optional = {**schema.get("optional", {}), "pack_references": ("BOOLEAN", {"default": False}), "pack_fields": ("BOOLEAN", {"default": False}), "reuse_strict_dual": ("BOOLEAN", {"default":False})}
         optional["reuse_dual_decode"] = ("BOOLEAN", {"default": False})
+        optional["reuse_person_on_continuous"] = ("BOOLEAN", {"default": False})
+        optional["reuse_continuous_pictures"] = ("BOOLEAN", {"default": False})
         optional['bind_spoken_blocks'] = ('BOOLEAN', {'default': False})
         optional["isolate_quiet_timbre"] = ("BOOLEAN", {"default": False})
+        optional["separate_spoken_text"] = ("BOOLEAN", {"default": False})
+        optional["respect_fixed_location"] = ("BOOLEAN", {"default": False})
         return {**schema, 'required': {**schema['required'], **fields}, 'optional': optional}
 
     def expand(self, merged, plan, room_plan, hold_plan, reuse_strict_dual=False, pack_references=False, pack_fields=False,
-               reuse_dual_decode=False, isolate_quiet_timbre=False, **flags):
+               reuse_dual_decode=False, reuse_person_on_continuous=False, reuse_continuous_pictures=False, isolate_quiet_timbre=False, separate_spoken_text=False, respect_fixed_location=False, **flags):
         result = super().expand(merged, plan, **flags)
         protected = {v[0] for v in result['result'] if _link(v)}
         selected = _delay(result['expand'], protected, room_plan, room, room.PPCDeferredRoomMix)
@@ -184,7 +188,18 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
         if reuse_strict_dual is True:
             selected = _reuse_visual(selected)
         elif reuse_dual_decode is True:
+            original = selected
             selected = _reuse_visual(selected, decode_only=True)
+            # The caller proves a single continuous fixed take, no external audio,
+            # no product file, no second scene. Never change explicit timbre routing.
+            if (reuse_person_on_continuous is True and isolate_quiet_timbre is False
+                    and selected is not original):
+                hits = [k for k,n in selected.items() if n["class_type"] == "PPCRefModDualReuseV1"]
+                if len(hits) == 1:
+                    k = hits[0]
+                    selected = {**selected, k: {**selected[k], "class_type": "PPCRefModPersonReuseV1"}}
+                    if reuse_continuous_pictures is True:
+                        selected = _cache_continuous_images(selected, k)
         if pack_references is True:
             selected = _pack_literals(selected, protected, typed=pack_fields is True)
         if isolate_quiet_timbre is True:
@@ -199,6 +214,17 @@ class PPCScopedDeferredVideoV1(PPCFixedLazyVideo8):
                 if fmt == '{{"count":{a},"segments":[{b}]}}':
                     tagged = '{{"isolate_quiet_timbre":true,' + fmt[2:]
                     selected = {**selected, key: {**n, "inputs": dict(n["inputs"], f_string=tagged)}}
+        if separate_spoken_text is True or respect_fixed_location is True:
+            # Modify only the opt-in consumers. Preserve frozen branch plans and all existing edges.
+            allowed = {"PPCRefModSingle", "PPCRefModMultiWindow", "PPCRefModDualReuseV1",
+                       "PPCRefModPersonReuseV1", "PPCRefModShotScopeV1"}
+            selected = {
+                k: {**n, "inputs": {**n["inputs"],
+                    **({"separate_spoken_text": True} if separate_spoken_text is True else {}),
+                    **({"respect_fixed_location": True} if respect_fixed_location is True and n["class_type"] != "PPCRefModSingle" else {})}}
+                if n["class_type"] in allowed and "use_character" in n["inputs"] else n
+                for k, n in selected.items()
+            }
         return {**result, 'expand': selected}
 
 
@@ -219,3 +245,24 @@ def _reuse_visual(graph, *, decode_only=False):
 
 
 NODE_CLASS_MAPPINGS = {'PPCScopedDeferredVideoV1': PPCScopedDeferredVideoV1}
+
+
+def _cache_continuous_images(graph, key):
+    # Wrap this reference consumer only. Leave the sampler and decoder independent.
+    if not key.endswith(".9482140"):
+        return graph
+    prefix = key[:-len("9482140")]
+    test, wrap = prefix+"939270001", prefix+"939270002"
+    node = graph[key]
+    src = node["inputs"]
+    if (node["class_type"] != "PPCRefModPersonReuseV1" or test in graph or wrap in graph
+            or src.get("vae") != ["227",0] or src.get("window_count") != [prefix+"409604",0]
+            or src.get("use_character") != ["9482000",0] or src.get("use_product") != ["9482090",0]
+            or prefix+"409604" not in graph):
+        return graph
+    return {**graph,
+            test: {"class_type":"ComfyMathExpression", "inputs":{
+                "expression":"a > 1", "values.a":src["window_count"]}},
+            wrap: {"class_type":"PPCOrderImageReferenceVAEV1",
+                   "inputs":{"vae":src["vae"], "enabled":[test,2]}},
+            key: {**node,"inputs":{**src,"vae":[wrap,0]}}}

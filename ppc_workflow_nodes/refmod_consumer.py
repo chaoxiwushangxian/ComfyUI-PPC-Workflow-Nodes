@@ -765,14 +765,26 @@ def _vip_entry(cache=None, visual_role="", reuse_decode=False, authored_hold=Fal
                 cache[memo_key] = _WindowVAE(vae)
             values["vae"] = cache[memo_key]
         return _vip_product_bundle(values, model_prompt, scene_slot, use is True, visual_role)
-    preface = "subject_definitions:\n{{character_ref}}: 本镜人物身份与外貌只来自人物一致性文件，不要换成其他人。\n"
-    preface += "台词约束：只说出提示词里已经写明的台词原文，不要增删、重复或改写任何字词，不要插入台词之外的音节、语气词或口头禅。句与句之间只按提示词标注的停顿保持静音，静音期间不要出声。\n"
-    if authored_hold:
-        preface += "画面约束：只展示本镜明确指定的物品，按原稿安排双手动作和收尾，不添加其他道具。\n"
+    # Opt-in. Keep production directions outside quoted speech. Never rewrite the dialogue.
+    if (g.get("separate_spoken_text") is True and not guided_host and not quiet_timbre
+            and re.search(r"<d>\[Chinese\][^<>]+</d>", model_prompt)):
+        preface = "subject_definitions:\n{{character_ref}}: Keep the supplied identity, appearance and clothing.\n"
+        if scene_slot is not None:
+            preface += "<Picture %d>: Environment, layout and lighting only. No additional people.\n" % scene_slot
+        if authored_hold or ordinary_images:
+            preface += "Keep only the specified objects and the described hand positions. No extra props.\n"
+        else:
+            preface += "Keep the hands empty and the surface clear. No props.\n"
+        preface += "Audio: only the words inside dialogue tags, once in order. Silent pauses.\n"
     else:
-        preface += "画面约束：桌面和画面中不要出现任何道具（包括手机、杯子、文具或其他可拿的物品），双手保持空着，桌面保持空手。\n"
-    if scene_slot is not None:
-        preface += "<Picture %d>: 本镜场景环境参考，只使用其中的背景、空间、陈设和光线；人物身份与外貌只来自人物一致性文件，不要出现场景图里的任何人物。\n" % scene_slot
+        preface = "subject_definitions:\n{{character_ref}}: 本镜人物身份与外貌只来自人物一致性文件，不要换成其他人。\n"
+        preface += "台词约束：只说出提示词里已经写明的台词原文，不要增删、重复或改写任何字词，不要插入台词之外的音节、语气词或口头禅。句与句之间只按提示词标注的停顿保持静音，静音期间不要出声。\n"
+        if authored_hold:
+            preface += "画面约束：只展示本镜明确指定的物品，按原稿安排双手动作和收尾，不添加其他道具。\n"
+        else:
+            preface += "画面约束：桌面和画面中不要出现任何道具（包括手机、杯子、文具或其他可拿的物品），双手保持空着，桌面保持空手。\n"
+        if scene_slot is not None:
+            preface += "<Picture %d>: 本镜场景环境参考，只使用其中的背景、空间、陈设和光线；人物身份与外貌只来自人物一致性文件，不要出现场景图里的任何人物。\n" % scene_slot
     if guided_host and g.get("vip_in_multi_window") and use is True and not prod and not wardrobe and scene_slot == 2 and ordinary_images == [1]:
         preface = ("subject_definitions:\n{{character_ref}}: Preserve the same presenter, face, hair and clothing throughout.\n"
                    "<Picture 2>: Use the supplied location for the background and light only. Keep the framing, lens and viewpoint fixed.\n")
@@ -1173,6 +1185,40 @@ def _window_caption_rule(caption_mode, base):
     return None
 
 
+def _fixed_location_from_pictures(authored, windows, mapping):
+    """Require a matching fixed setting in source and delivered prompts; never infer from products."""
+    import re
+    if (not isinstance(authored, str) or not 2 <= len(windows) <= 10 or
+            not mapping or any(k != v for k, v in mapping.items())):
+        return None
+    if re.search(r'(?i)\b(?:new angle|cutaway|change of scene|zoom|pan|dolly|another view|tracking|insert|close-up|transition|deliberate cut)\b|切镜|换景|移动镜头', authored):
+        return None
+    shot = r'(?m)^\[Shot \d+\][ \t]*\r?\n([^\r\n]+)'
+    view = r'^(Fixed|Static|Locked|Same) (medium shot|medium close shot|waist-up shot|chest-up shot) in <Picture ([1-9])>\.'
+    original = re.findall(shot, authored)
+    if len(original) < len(windows) or len(original) != len(re.findall(r'(?m)^\[Shot ', authored)):
+        return None
+    first = re.match(view, original[0])
+    if not first or first[1] == "Same":
+        return None
+    slot = int(first[3])
+    if slot not in mapping:
+        return None
+    def agreed(row):
+        m = re.match(view, row)
+        return bool(m and m.groups()[1:] == first.groups()[1:])
+    if not all(agreed(row) for row in original):
+        return None
+    for s in windows:
+        if s.get("visual_only") or s.get("raw_passthrough") or slot not in (s.get("original_slots") or []):
+            return None
+        text = s.get("prompt") or ""
+        rows = re.findall(shot, text)
+        if len(rows) != 1 or not agreed(rows[0]):
+            return None
+    return slot
+
+
 def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_scope=False):
     cache = {}
     import builtins, json, re, traceback
@@ -1314,6 +1360,12 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
             and img_map == {1: 1} and aud_map == {1: 1} and n_scene == 1):
         from .guided_host import guided_view
         performance = guided_view(plan, authored)
+    fixed_location = None
+    if (g.get("respect_fixed_location") is True and use and not prod and not n_scene
+            and not vids and not auds and not wardrobe and not visual and not single_take
+            and reference_context is None and not g.get("reference_routing_json")
+            and performance is None and scoped is None):
+        fixed_location = _fixed_location_from_pictures(authored, segs, img_map)
     positives = []
     for i, seg in enumerate(segs):
         base = seg.get("prompt") or ""
@@ -1368,6 +1420,8 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
                 lines.append(_vip_wardrobe_line(slot))
         if same_take:
             lines.append("Continue the authored single take with the same camera position, framing, scene and person. No cutaway or change of camera.")
+        elif fixed_location is not None:
+            lines.append("Maintain the specified fixed viewpoint, framing and posture. No change of camera angle.")
         elif i > 0 and scoped is not None:
             lines.append("Open directly on the specified setting for this shot with a clean cut.")
         elif i > 0:
@@ -1386,7 +1440,9 @@ def _vip_mw_main(visual=False, reuse_decode=False, isolate_scene=False, shot_sco
         caption_rule = _window_caption_rule(caption_mode, base)
         if caption_rule:
             lines.append(caption_rule)
-        if primary_label is not None:
+        if fixed_location is not None:
+            lines.append("<Picture %d>: Use this supplied setting for layout, background and light only. Keep the same environment throughout." % fixed_location)
+        elif primary_label is not None:
             lines.append("The room is only the supplied environment reference; do not invent new furniture, walls, windows or a different room.")
         else:
             lines.append("No environment reference is supplied: keep the environment consistent with the character reference; do not invent a different room or add furniture, walls or windows that are not shown.")
@@ -1540,6 +1596,7 @@ class PPCRefModSingle:
         contract = _types(cls._FIELDS)
         contract["optional"] = {"authored_prompt": ("STRING", {"forceInput": True}),
                                 "reference_routing_json": ("STRING", {"forceInput": True})}
+        contract["optional"]["separate_spoken_text"] = ("BOOLEAN", {"default": False})
         return contract
 
     RETURN_TYPES = ("*",)
@@ -1577,6 +1634,8 @@ class PPCRefModMultiWindow:
     def INPUT_TYPES(cls):
         contract = _types(cls._FIELDS)
         contract["optional"] = {"authored_prompt": ("STRING", {"forceInput": True})}
+        contract["optional"]["separate_spoken_text"] = ("BOOLEAN", {"default": False})
+        contract["optional"]["respect_fixed_location"] = ("BOOLEAN", {"default": False})
         return contract
 
     RETURN_TYPES = ("*", "STRING")

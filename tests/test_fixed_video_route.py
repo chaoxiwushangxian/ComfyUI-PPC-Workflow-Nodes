@@ -72,6 +72,53 @@ class RouteTest(unittest.TestCase):
         with patch.object(route, "_PLAN_SHA256", digest(self.plan)):
             return self.obj.assemble(self.plan, self.outer, "x", **self.flags)
 
+    def test_scoped_reduced_control_keeps_existing_paths(self):
+        pin = route._SCOPED_REDUCED_CONTROL_SHA256
+        self.assertEqual(pin, "cdefb0fff4fa2f6210830253126f68b468f4d8d0766f10e069571b27448b30f9")
+        self.assertIn(pin, self.obj.DESCRIPTION)
+        self.assertNotEqual(pin, route._SCOPED_CONCISE_SHA256)
+        outer = {
+            "x": {"class_type": "Fixture", "inputs": {"plan": ""}},
+            "relay": {"class_type": "Relay", "inputs": {"value": ["x", 0]}},
+            "sink": {"class_type": "Store", "inputs": {"result": ["relay", 0]}},
+        }
+        spec = json.loads(self.plan)
+        spec["base"]["early"] = ["Flag", {}]
+        spec["base"]["guard"] = ["Choice", {"flag1": ["early", 0], "flag2": ["early", 1],
+                                             "fallback": ["early", 2]}]
+        for index in range(64):
+            bits = format(index, "06b")
+            selected = "a" if bits[4] == "1" else "b"
+            spec["routes"][bits] = {
+                "order": [selected, "c"],
+                "links": {"c": {"image": [selected, 0]}},
+                "end": ["c", 0],
+            }
+        for branch in spec["routes"].values():
+            branch["order"].extend(["early", "guard"])
+        normalized = {k: [n["class_type"], n["inputs"]] for k, n in outer.items()}
+        spec["outer"] = digest(json.dumps(normalized, sort_keys=True, separators=(",", ":")))
+        plan = json.dumps(spec)
+        outer["x"]["inputs"]["plan"] = plan
+        with self.assertRaisesRegex(ValueError, "Unrecognized video plan"):
+            self.obj.assemble(plan, outer, "x", **self.flags)
+        with patch.object(route, "_SCOPED_REDUCED_CONTROL_SHA256", digest(plan)):
+            for index in range(64):
+                flags = {f"flag{i}": bit == "1" for i, bit in enumerate(format(index, "06b"))}
+                result = self.obj.assemble(plan, outer, "x", **flags)
+                self.assertEqual(result["result"], (["local.c", 0],))
+                self.assertNotIn("b" if index & 2 else "a", result["expand"])
+                self.assertNotIn("relay", result["expand"])
+                self.assertNotIn("sink", result["expand"])
+                self.assertEqual(result["expand"]["guard"].inputs["flag1"], ["local.early", 0])
+                self.assertEqual(result["expand"]["guard"].inputs["flag2"], ["local.early", 1])
+                self.assertEqual(result["expand"]["c"].inputs["image"],
+                                 ["local.a", 0] if index & 2 else ["local.b", 0])
+            for end in (["x", 0], ["relay", 1], ["relay", False]):
+                outer["sink"]["inputs"]["result"] = end
+                with self.assertRaisesRegex(ValueError, "Unexpected exterior graph"):
+                    self.obj.assemble(plan, outer, "x", **self.flags)
+
     def test_scoped_concise_retains_prior_routes(self):
         pin = route._SCOPED_CONCISE_SHA256
         self.assertEqual(pin, "0f2bd1f0c625b93e6a0c910f523693822ca093bb0d2ac5e902e516ba549ecc07")

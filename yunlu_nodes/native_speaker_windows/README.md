@@ -165,11 +165,11 @@ written over the speech results. This preserves the original 64/128-row
 query neighborhoods. It does not guarantee identical results in later
 layers or on other quantization layouts.
 
-### Experimental refinement-only turn isolation
+### Experimental turn isolation
 
 Connect PPCRefineTurnIsolation to the sparse H3 refinement model, the
 applied Relay model, its exact routed plan and its paired positive
-conditioning. Use the returned model only on the refinement path. The
+conditioning. In the default audio_only mode, use the returned model on the refinement path. The
 normal low-resolution path remains unchanged. Connect PPCRefineTurnReport
 to the trace and the completed sampler latent. Retain the report and
 compare observed passes with the intended refinement schedule.
@@ -187,6 +187,33 @@ previous denoising steps and later cross-modal interaction can carry
 indirect information. This is not a transcript or identity guarantee.
 Host validation is required for memory, runtime, routing and quality.
 Restore the original refinement input and remove both nodes to revert.
+
+Two optional context_scope settings isolate rows that can carry other
+speakers' features into later attention blocks. In refine_closed mode
+use the output on the refinement path. In relay_closed mode use a separate
+instance on the low-resolution path. Feed that instance the same sparse
+model, bound Relay model, routed plan and positive conditioning. It clones
+the bound Relay model and requires the paired attention override. Keep
+each stage's trace separate. Verify that both traces report the expected
+pass counts and that the host still routes visual queries.
+
+In these two modes, use matching S1 and S2 declarations for a numbered
+pair. Either may speak first. Shared text reads shared text. Local text
+reads only its event. Each reference reads only itself. Target audio reads
+its dialogue event and its assigned voice, excluding shared scene text.
+For unspoken events, target audio retains self-attention in both channels
+but does not read event text or voice references. This does not mute, trim,
+or splice the audio. Encoded
+inputs may already carry context. These modes cannot guarantee that
+the speaker or the transcript in the final audio will be correct.
+Visual rows come
+from the original producer in the current block. Later blocks may produce
+different visuals as they consume the updated hidden states. This does
+not remove signal already in the input to a block or guarantee voice
+identity. The larger attention mask can increase memory and latency.
+Test host compatibility before deployment. To revert, restore the original
+Relay connection for the low-resolution path and choose audio_only for
+refinement.
 
 ### Optional solo guidance at the native refinement boundary
 
@@ -219,7 +246,7 @@ To revert, select `solo_end_v1`. The original graph schema remains valid.
 ### Three numbered voice references
 
 The existing turn isolation and pause anchor share the event compiler.
-One or two reference inputs retain the previous ordering rules. For three
+In the default mode, one or two references retain the prior ordering rules. For three
 standalone references, declare each binding exactly once in the global
 prompt as in "S3 speaks only in the timbre of <Audio 3>." Use one numbered
 speaker and its matching audio tag per spoken turn. The order may vary
@@ -228,3 +255,11 @@ The static pause anchor supports these turns with feedback off. The
 two-speaker feedback mode remains restricted to two speakers. No new
 dependencies or input fields are required. The isolation node description
 includes the compatibility marker numbered_three_v1.
+
+
+On a low-resolution relay block using native attention, relay_closed reuses the
+native query, key and value projections. The bound visual producer is
+called once. An active sparse producer keeps its separate projection. The low
+relay report counts reused and separate calls across all passes and layers. This does not isolate information already mixed in conditioning.
+Stacked attention advisories may still be emitted. Validate actual speech
+and timing on the intended runtime before adopting the optional modes.

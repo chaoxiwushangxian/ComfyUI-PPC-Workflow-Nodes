@@ -24,7 +24,7 @@ def check_hash(data, field):
     return expected
 
 
-def compile_events(plan, binding):
+def compile_events(plan, binding, *, numbered_pair=False):
     require(check_hash(plan, "plan_hash") == binding["plan_hash"], "wrong plan")
     check_hash(binding, "binding_hash")
     require(binding["task"] == "ref2va" and plan["fps"] == 24, "Ref2VA 24 fps only")
@@ -39,6 +39,11 @@ def compile_events(plan, binding):
                               plan["global_prompt"])
         require(sorted(declared) == [("S1", "1"), ("S2", "2"), ("S3", "3")],
                 "three distinct numbered bindings required")
+    if numbered_pair and len(refs) == 2:
+        declared = re.findall(r"\b(S[0-9]+) speaks only in the timbre of <Audio ([0-9]+)>",
+                              plan["global_prompt"])
+        require(sorted(declared) == [("S1", "1"), ("S2", "2")],
+                "two distinct numbered bindings required")
     rows, owners, edge, end_key = [], {}, 0, 0
     for j,(e,t) in enumerate(zip(plan["events"],binding["events"]),1):
         require(e["event_index"] == t["event_index"] == j, "event order")
@@ -62,7 +67,7 @@ def compile_events(plan, binding):
                 role,slot = match[0][0],int(match[0][1])
                 require(f"{role} speaks only in the timbre of <Audio {slot}>" in plan["global_prompt"],
                         "inconsistent global voice tag")
-            if len(refs) == 3:
+            if len(refs) == 3 or (numbered_pair and len(refs) == 2):
                 # Numbered inputs may start in any order. Repeated turns retain their slot.
                 require(role == f"S{slot}", "wrong reference for numbered speaker")
                 owners[role] = slot
@@ -74,7 +79,7 @@ def compile_events(plan, binding):
     return tuple(rows),tuple(refs),binding["text_len"]
 
 
-def compact(layout, spec, device):
+def compact(layout, spec, device, *, close_context=False):
     import torch
     events, ref_sizes, nt = spec
     seg = list(layout.segments)
@@ -109,33 +114,93 @@ def compact(layout, spec, device):
     slots = torch.tensor(slots+[0]*(2*n),device=device)
     visible = ((labels == 0) | (labels == turns[:,None]) |
                ((owner[:,None] != 0) & (slots == owner[:,None])))
+    if close_context:
+        # Keep scene instructions on the visual path. A local text token
+        # must not relay scene tokens back to audio on the next layer.
+        # Each reference reads only its own contiguous rows, without a mask.
+        text = labels[:nt]
+        # A non-speaking cue may contain a scene description. Keep audio
+        # self-attention in both channels, but do not read those words.
+        visible[:,:nt] &= (text != 0) & (owner[:,None] != 0)
+        text_mask = text[:,None] == text
+        visible = (visible,text_mask,ref_sizes)
     return torch.tensor(packed,device=device),visible,start,stop
 
 
-def isolate(attn, h, rope, base, routing):
+def _packed_attention(q,k,v,mask,count):
     from torch.nn.functional import scaled_dot_product_attention
+    context = isinstance(mask,tuple)
+    if context:
+        mask,text_mask,ref_sizes = mask
+        nt = text_mask.shape[0]
+        require(nt+sum(ref_sizes)+count == q.shape[2], "invalid context boundaries")
+    y = scaled_dot_product_attention(q[:,:,-count:],k,v,attn_mask=mask)
+    out = q.new_zeros(q.shape)
+    out[:,:,-count:] = y
+    if context:
+        out[:,:,:nt] = scaled_dot_product_attention(
+            q[:,:,:nt],k[:,:,:nt],v[:,:,:nt],attn_mask=text_mask)
+        a = nt
+        for size in ref_sizes:
+            b = a + size
+            out[:,:,a:b] = scaled_dot_product_attention(q[:,:,a:b],k[:,:,a:b],v[:,:,a:b])
+            a = b
+    return out.transpose(1,2).flatten(2)
+
+
+def _relay_single_pass(attn, h, rope, options, routing, expected):
+    """Reuse the native QKV tensors on the ordinary low-resolution path."""
+    idx,mask,start,stop = routing
+    require(rope.ndim == 6 and rope.shape[1] == len(h), "unsupported core")
+    require(options.get("optimized_attention_override") is expected, "relay producer changed")
+    called = []
+    def read(original,q,k,v,heads,*,skip_reshape=False,**kw):
+        require(skip_reshape and not kw.get("skip_output_reshape") and kw.get("mask") is None
+                and q.ndim == 4 and q.shape == k.shape == v.shape and q.shape[:3] == (1,heads,len(h)),
+                "relay QKV layout")
+        called.append(True)
+        # Preserve the installed relay and its layout, timestep and memory options.
+        if "transformer_options" in kw:
+            kw["transformer_options"] = dict(kw["transformer_options"],optimized_attention_override=expected)
+        base = expected(original,q,k,v,heads,skip_reshape=True,**kw)
+        require(base.shape == (1,len(h),heads*q.shape[-1]), "relay output layout")
+        packed = [t.index_select(2,idx) for t in (q,k,v)]
+        local = _packed_attention(*packed,mask,stop-start)
+        base.index_copy_(1,idx,local.to(base.dtype))
+        return base
+    result = attn(h,rope_freqs=rope,transformer_options=dict(options,optimized_attention_override=read))
+    require(len(called)==1, "native backend ignored relay isolation")
+    return result
+
+
+def isolate(attn, h, rope, base, routing):
     idx,mask,start,stop = routing
     require(rope.ndim == 6 and rope.shape[1] == len(h) and base.shape == h.shape, "unsupported core")
     count = stop-start
+    context = isinstance(mask,tuple)
     calls = []
     def read(_original,q,k,v,heads,*,skip_reshape=False,**kw):
         require(skip_reshape and kw.get("mask") is None and q.ndim == 4 and
                 q.shape == k.shape == v.shape and q.shape[2] == idx.numel(), "QKV layout")
         calls.append(True)
-        y = scaled_dot_product_attention(q[:,:,-count:],k,v,attn_mask=mask)
-        out = q.new_zeros(q.shape)
-        out[:,:,-count:] = y
-        return out.transpose(1,2).flatten(2)
+        return _packed_attention(q,k,v,mask,count)
     local = attn(h.index_select(0,idx),rope_freqs=rope.index_select(1,idx),
                  transformer_options={"optimized_attention_override":read})
     require(len(calls)==1, "native backend ignored isolation")
-    base[start:stop].copy_(local[-count:])
+    if not context:
+        base[start:stop].copy_(local[-count:])
+    else:
+        base.index_copy_(0,idx,local)
     return base
+
+
+def _native_block(args,callbacks):
+    return callbacks["original_block"](args)
 
 
 class PPCRefineTurnIsolation:
     DESCRIPTION = ("H3 per-turn isolation for one or two ordered references, or three "
-                   "explicitly numbered voices (numbered_three_v1).")
+                   "explicitly numbered voices (numbered_three_v1). Optional refine_closed and relay_closed protect cross-layer context.")
     CATEGORY = "PPC/H3"
     RETURN_TYPES = ("MODEL","PPC_TURN_TRACE")
     FUNCTION = "apply"
@@ -143,24 +208,36 @@ class PPCRefineTurnIsolation:
     @classmethod
     def INPUT_TYPES(cls):
         return {"required":{"model":("MODEL",),"relay_model":("MODEL",),
-                            "plan":("H3_T8_PROMPT_RELAY_PLAN",),"positive":("CONDITIONING",)}}
+                            "plan":("H3_T8_PROMPT_RELAY_PLAN",),"positive":("CONDITIONING",)},
+                "optional":{"context_scope":(["audio_only","refine_closed","relay_closed"],
+                                              {"default":"audio_only"})}}
 
     @classmethod
     def IS_CHANGED(cls,**kwargs):
         return float("nan")
 
-    def apply(self,model,relay_model,plan,positive):
+    def apply(self,model,relay_model,plan,positive,context_scope="audio_only"):
+        require(context_scope in ("audio_only","refine_closed","relay_closed"), "invalid context scope")
         attachment = relay_model.get_attachment("t8_prompt_relay_v1")
         require(attachment and model is not relay_model, "separate refinement model required")
         binding = attachment["binding"]
-        spec = compile_events(plan,binding)
+        spec = compile_events(plan,binding,numbered_pair=context_scope != "audio_only")
         require(attachment["binding_hash"] == binding["binding_hash"] and positive and all(
             m["model_conds"]["t8_prompt_relay_binding_hash"].cond == binding["binding_hash"] and
             t.shape[1] == spec[2] for t,m in positive), "unpaired conditioning")
-        clone = model.clone()
+        early = context_scope == "relay_closed"
+        closed = context_scope != "audio_only"
+        clone = (relay_model if early else model).clone()
+        if early:
+            options = clone.model_options.get("transformer_options",{})
+            override = options.get("optimized_attention_override")
+            require(callable(override) and getattr(override,"_t8_prompt_relay_binding_hash",None)
+                    == binding["binding_hash"], "expected bound relay attention producer")
         patches = clone.model_options["transformer_options"].get("patches_replace",{}).get("dit",{})
         blocks = clone.get_model_object("diffusion_model").blocks
         trace = {"layers":len(blocks),"calls":Counter(),"turns":[x[-1] for x in spec[0]]}
+        if early:
+            trace["reused"] = 0
         cache = {}
         def wrap(args, callbacks, *, index, previous):
             flags = args["transformer_options"].get("cond_or_uncond")
@@ -175,9 +252,15 @@ class PPCRefineTurnIsolation:
                     key = (tuple(layout.signature),tuple(layout.segments),h.device)
                     if key not in cache:
                         cache.clear()
-                        cache[key] = compact(layout,spec,h.device)
-                    base = producer(h,rope_freqs=rope_freqs,transformer_options=transformer_options)
-                    out = isolate(native,h,rope_freqs,base,cache[key])
+                        cache[key] = compact(layout,spec,h.device,close_context=closed)
+                    if (early and actual.get("attention") is None and
+                            (previous is _native_block or
+                             transformer_options.get("optimized_attention_override") is override)):
+                        out = _relay_single_pass(native,h,rope_freqs,transformer_options,cache[key],override)
+                        trace["reused"] += 1
+                    else:
+                        base = producer(h,rope_freqs=rope_freqs,transformer_options=transformer_options)
+                        out = isolate(native,h,rope_freqs,base,cache[key])
                     trace["calls"][index] += 1
                     return out
                 return callbacks["original_block"]({**actual,"attention":filtered})
@@ -187,8 +270,12 @@ class PPCRefineTurnIsolation:
             return result
         for i in range(len(blocks)):
             prev = patches.get(("double_block",i))
-            require(callable(prev) and getattr(prev,"__name__","")=="block_patch" and
-                    "make_h3_block_patch" in getattr(prev,"__qualname__",""), "expected H3 sparse producer")
+            if prev is None and early:
+                # Relay owns the attention override on the unpatched block.
+                # Keep the original producer and its options for all visual rows.
+                prev = _native_block
+            require(prev is _native_block or (callable(prev) and getattr(prev,"__name__","")=="block_patch" and
+                    "make_h3_block_patch" in getattr(prev,"__qualname__","")), "expected H3 sparse producer")
             clone.set_model_patch_replace(partial(wrap,index=i,previous=prev),"dit","double_block",i)
         return clone,trace
 
@@ -205,4 +292,9 @@ class PPCRefineTurnReport:
     def report(self,trace,sampled_latent):
         counts = [trace["calls"][i] for i in range(trace["layers"])]
         require(counts and min(counts)>0 and len(set(counts))==1,"incomplete sampling trace")
-        return (json.dumps(dict(layers=len(counts),passes=counts[0],turns=trace["turns"])),)
+        result = dict(layers=len(counts),passes=counts[0],turns=trace["turns"])
+        if "reused" in trace:
+            reused = trace["reused"]
+            require(0 <= reused <= sum(counts), "invalid projection trace")
+            result.update(reused=reused,separate=sum(counts)-reused)
+        return (json.dumps(result),)

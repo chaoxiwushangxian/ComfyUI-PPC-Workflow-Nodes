@@ -7,7 +7,7 @@ This does not erase information already present in input hidden states.
 import hashlib
 import json
 import re
-from collections import Counter
+from collections import Counter, namedtuple
 from functools import partial
 
 
@@ -79,7 +79,7 @@ def compile_events(plan, binding, *, numbered_pair=False):
     return tuple(rows),tuple(refs),binding["text_len"]
 
 
-def compact(layout, spec, device, *, close_context=False):
+def compact(layout, spec, device, *, close_context=False, per_turn=False):
     import torch
     events, ref_sizes, nt = spec
     seg = list(layout.segments)
@@ -108,6 +108,10 @@ def compact(layout, spec, device, *, close_context=False):
         require(len(time_ids) < end <= n, "empty audio window")
         time_ids.extend([j]*(end-len(time_ids)))
     packed.extend(range(start,stop))
+    if per_turn:
+        require(close_context and len(refs) == 2, "per-turn relay needs a numbered pair")
+        routes = _turn_routes(events, ref_sizes, nt, n, time_ids, device)
+        return torch.tensor(packed,device=device),routes,start,stop
     turns = torch.tensor(time_ids*2,device=device)
     labels = torch.tensor(labels+time_ids*2,device=device)
     owner = torch.tensor([0]+[x[-1] for x in events],device=device)[turns]
@@ -127,8 +131,79 @@ def compact(layout, spec, device, *, close_context=False):
     return torch.tensor(packed,device=device),visible,start,stop
 
 
+# Cached row indices only. Independent calls avoid a square attention mask.
+_TurnRoutes = namedtuple("_TurnRoutes", "queries inverse groups")
+
+
+def _turn_routes(events, ref_sizes, nt, n, time_ids, device):
+    import torch
+    # All indices refer to the compact text/reference/target-audio layout.
+    shared = []
+    prev = 0
+    for _, _, lo, hi, _ in events:
+        shared.extend(range(prev, lo))
+        prev = hi
+    shared.extend(range(prev, nt))
+    refs = {}
+    offset = nt
+    order, groups = [], []
+
+    def route(rows, keys):
+        if rows:
+            order.extend(rows)
+            groups.append((len(rows), torch.tensor(keys, dtype=torch.long, device=device)))
+
+    # One-way conditioning: neither global text nor an uploaded voice reads
+    # the generated conversation. Reusing a voice cannot relay a past line.
+    route(shared, shared)
+    for slot, size in enumerate(ref_sizes, 1):
+        refs[slot] = list(range(offset, offset + size))
+        route(refs[slot], refs[slot])
+        offset += size
+    start = 0
+    for j, (_, _, lo, hi, slot) in enumerate(events, 1):
+        stop = start
+        while stop < n and time_ids[stop] == j:
+            stop += 1
+        words = list(range(lo, hi))
+        sound = [offset + ch*n + t for ch in (0, 1) for t in range(start, stop)]
+        if slot:
+            # Current text and both audio channels may interact. References
+            # and shared keys are read-only to all turns.
+            rows = words + sound
+            route(rows, shared + refs[slot] + rows)
+        else:
+            # Direction text remains available to picture rows. Let target
+            # audio retain common ambience instructions and its own state.
+            route(words, shared + words)
+            route(sound, shared + sound)
+        start = stop
+    require(start == n and sorted(order) == list(range(offset + 2*n)), "incomplete relay partition")
+    inverse = [0]*len(order)
+    for i, row in enumerate(order):
+        inverse[row] = i
+    return _TurnRoutes(torch.tensor(order,device=device),torch.tensor(inverse,device=device),groups)
+
+
+def _turn_attention(q, k, v, routes):
+    from torch.nn.functional import scaled_dot_product_attention
+    require(q.shape == k.shape == v.shape and q.shape[2] == routes.queries.numel(),
+            "per-turn QKV length")
+    permuted = q.index_select(2, routes.queries)
+    result = q.new_empty(q.shape)
+    start = 0
+    for count, keys in routes.groups:
+        end = start + count
+        result[:,:,start:end] = scaled_dot_product_attention(
+            permuted[:,:,start:end], k.index_select(2,keys), v.index_select(2,keys))
+        start = end
+    return result.index_select(2,routes.inverse).transpose(1,2).flatten(2)
+
+
 def _packed_attention(q,k,v,mask,count):
     from torch.nn.functional import scaled_dot_product_attention
+    if isinstance(mask,_TurnRoutes):
+        return _turn_attention(q,k,v,mask)
     context = isinstance(mask,tuple)
     if context:
         mask,text_mask,ref_sizes = mask
@@ -146,6 +221,20 @@ def _packed_attention(q,k,v,mask,count):
             out[:,:,a:b] = scaled_dot_product_attention(q[:,:,a:b],k[:,:,a:b],v[:,:,a:b])
             a = b
     return out.transpose(1,2).flatten(2)
+
+
+def _wraps_bound_relay(current, expected):
+    # The sparse sampler can install its override after the T8 binding.
+    # Reuse only the exact, direct delegation to this bound relay.
+    from types import FunctionType
+    if (not isinstance(current, FunctionType) or
+            current.__qualname__ != "make_attention_override.<locals>.override"):
+        return False
+    try:
+        names = current.__code__.co_freevars
+        return current.__closure__[names.index("previous")].cell_contents is expected
+    except (ValueError, IndexError, TypeError):
+        return False
 
 
 def _relay_single_pass(attn, h, rope, options, routing, expected):
@@ -200,7 +289,8 @@ def _native_block(args,callbacks):
 
 class PPCRefineTurnIsolation:
     DESCRIPTION = ("H3 per-turn isolation for one or two ordered references, or three "
-                   "explicitly numbered voices (numbered_three_v1). Optional refine_closed and relay_closed protect cross-layer context.")
+                   "explicitly numbered voices (numbered_three_v1). Optional refine_closed and relay_closed protect cross-layer context. "
+                   "relay_turns keeps shared context and couples each spoken line only to its own audio and numbered voice.")
     CATEGORY = "PPC/H3"
     RETURN_TYPES = ("MODEL","PPC_TURN_TRACE")
     FUNCTION = "apply"
@@ -209,7 +299,7 @@ class PPCRefineTurnIsolation:
     def INPUT_TYPES(cls):
         return {"required":{"model":("MODEL",),"relay_model":("MODEL",),
                             "plan":("H3_T8_PROMPT_RELAY_PLAN",),"positive":("CONDITIONING",)},
-                "optional":{"context_scope":(["audio_only","refine_closed","relay_closed"],
+                "optional":{"context_scope":(["audio_only","refine_closed","relay_closed","relay_turns"],
                                               {"default":"audio_only"})}}
 
     @classmethod
@@ -217,7 +307,7 @@ class PPCRefineTurnIsolation:
         return float("nan")
 
     def apply(self,model,relay_model,plan,positive,context_scope="audio_only"):
-        require(context_scope in ("audio_only","refine_closed","relay_closed"), "invalid context scope")
+        require(context_scope in ("audio_only","refine_closed","relay_closed","relay_turns"), "invalid context scope")
         attachment = relay_model.get_attachment("t8_prompt_relay_v1")
         require(attachment and model is not relay_model, "separate refinement model required")
         binding = attachment["binding"]
@@ -225,7 +315,10 @@ class PPCRefineTurnIsolation:
         require(attachment["binding_hash"] == binding["binding_hash"] and positive and all(
             m["model_conds"]["t8_prompt_relay_binding_hash"].cond == binding["binding_hash"] and
             t.shape[1] == spec[2] for t,m in positive), "unpaired conditioning")
-        early = context_scope == "relay_closed"
+        per_turn = context_scope == "relay_turns"
+        if per_turn:
+            require(len(spec[1]) == 2, "per-turn relay needs a numbered pair")
+        early = per_turn or context_scope == "relay_closed"
         closed = context_scope != "audio_only"
         clone = (relay_model if early else model).clone()
         if early:
@@ -236,6 +329,8 @@ class PPCRefineTurnIsolation:
         patches = clone.model_options["transformer_options"].get("patches_replace",{}).get("dit",{})
         blocks = clone.get_model_object("diffusion_model").blocks
         trace = {"layers":len(blocks),"calls":Counter(),"turns":[x[-1] for x in spec[0]]}
+        if per_turn:
+            trace.update(scope=context_scope, wrapped=0, producer=0)
         if early:
             trace["reused"] = 0
         cache = {}
@@ -252,15 +347,23 @@ class PPCRefineTurnIsolation:
                     key = (tuple(layout.signature),tuple(layout.segments),h.device)
                     if key not in cache:
                         cache.clear()
-                        cache[key] = compact(layout,spec,h.device,close_context=closed)
-                    if (early and actual.get("attention") is None and
-                            (previous is _native_block or
-                             transformer_options.get("optimized_attention_override") is override)):
-                        out = _relay_single_pass(native,h,rope_freqs,transformer_options,cache[key],override)
+                        cache[key] = compact(layout,spec,h.device,close_context=closed,per_turn=per_turn)
+                    current = transformer_options.get("optimized_attention_override") if early else None
+                    direct = actual.get("attention") is None
+                    wrapped = (per_turn and direct and previous is not _native_block and
+                               _wraps_bound_relay(current, override))
+                    if early and direct and (previous is _native_block or current is override or wrapped):
+                        # Delegate the visual computation to the *installed* producer.
+                        out = _relay_single_pass(native,h,rope_freqs,transformer_options,cache[key],
+                                                 current if wrapped else override)
                         trace["reused"] += 1
+                        if wrapped:
+                            trace["wrapped"] += 1
                     else:
                         base = producer(h,rope_freqs=rope_freqs,transformer_options=transformer_options)
                         out = isolate(native,h,rope_freqs,base,cache[key])
+                        if per_turn and not direct:
+                            trace["producer"] += 1
                     trace["calls"][index] += 1
                     return out
                 return callbacks["original_block"]({**actual,"attention":filtered})
@@ -293,6 +396,12 @@ class PPCRefineTurnReport:
         counts = [trace["calls"][i] for i in range(trace["layers"])]
         require(counts and min(counts)>0 and len(set(counts))==1,"incomplete sampling trace")
         result = dict(layers=len(counts),passes=counts[0],turns=trace["turns"])
+        if trace.get("scope") == "relay_turns":
+            require(0 <= trace["wrapped"] <= trace["reused"] and
+                    0 <= trace["producer"] <= sum(counts)-trace["reused"], "invalid producer breakdown")
+            result.update(scope=trace["scope"], wrapped=trace["wrapped"],
+                          producer=trace["producer"],
+                          fallback=sum(counts)-trace["reused"]-trace["producer"])
         if "reused" in trace:
             reused = trace["reused"]
             require(0 <= reused <= sum(counts), "invalid projection trace")

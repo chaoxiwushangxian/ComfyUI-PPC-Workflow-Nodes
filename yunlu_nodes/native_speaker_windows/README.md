@@ -263,3 +263,30 @@ called once. An active sparse producer keeps its separate projection. The low
 relay report counts reused and separate calls across all passes and layers. This does not isolate information already mixed in conditioning.
 Stacked attention advisories may still be emitted. Validate actual speech
 and timing on the intended runtime before adopting the optional modes.
+
+### Optional per-turn low-resolution relay
+
+Select `relay_turns` in the existing context scope for a numbered pair on
+the low-resolution path. The global prompt is shared. Keep it limited to
+speaker definitions and scene-wide instructions without dialogue. Put each
+spoken line in its own numbered turn. Non-speaking local cues remain
+available to the visual producer. A silent turn retains shared context
+and its own stereo audio without reading local directions or voice references.
+
+Within each block, a spoken turn can use its text, both channels of its
+own audio, the shared instructions and its numbered reference. Global
+text and each reference only attend to themselves. There is no audio
+replacement or forced mute. The optional report identifies this mode by
+its scope field. Existing modes and their reports retain their defaults.
+For a compatible high-resolution stage retain `refine_closed`. To revert,
+restore the previous low-resolution connection or scope.
+
+This controls direct attention paths. It cannot undo information already
+mixed by an encoder, the input latent or a different layer outside the hook.
+Verify speech, motion and runtime on the target system.
+
+Only in relay_turns, the dense branch of a known sparse wrapper directly
+delegating to the bound relay may reuse its projection. The installed wrapper
+still runs. Explicit attention producers stay on the separate path.
+The report counts wrapped reuse within reused, and splits separate calls
+into producer and fallback. These are call counts, not timing estimates.
